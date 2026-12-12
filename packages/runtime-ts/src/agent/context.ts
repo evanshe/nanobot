@@ -47,6 +47,10 @@ export function appendRuntimeContext(content: Json, blocks: readonly RuntimeCont
 export class ContextBuilder {
   readonly workspace: string; readonly #options: ContextBuilderOptions;
   constructor(workspace: string, options: ContextBuilderOptions = {}) { this.workspace = workspace; this.#options = { ...options }; }
+  async memoryResourcePaths(): Promise<readonly string[]> {
+    const agent = await canonical(this.workspace), builtin = await canonical(this.#options.builtinSkillsDirectory ?? join(resourceRoot, 'skills'));
+    return [join(agent, 'SOUL.md'), join(agent, 'USER.md'), join(agent, 'memory'), join(agent, 'skills/memory'), join(builtin, 'memory')];
+  }
   async #skills(workspace: string): Promise<AgentSkillsSnapshot> { return AgentSkillsSnapshot.load({ ...this.#options, workspace, builtinDirectory: await canonical(this.#options.builtinSkillsDirectory ?? join(resourceRoot, 'skills')) }); }
   #excluded(options: ContextOptions): Set<string> { return new Set([...(options.includeMemory === false ? ['memory'] : []), ...(options.hasCron === false ? ['cron'] : [])]); }
   async #isDefault(content: string, name: string): Promise<boolean> {

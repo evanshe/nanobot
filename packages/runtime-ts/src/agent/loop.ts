@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { withFileExclusions } from '../execution/files.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { InboundMessage, EventSink, MessageBus, RuntimeEventPublisher, RuntimeBusyError } from '../bus/index.ts';
 import type { AgentEvent, EventMap, OutboundMessage, Metadata, LLMUsage } from '../bus/index.ts';
@@ -238,12 +240,12 @@ export class AgentLoop {
       if (restoreRuntimeCheckpoint(draft) || (!options.resume && restorePendingInterruption(draft))) await state.restoreInterruption(draft);
       const scope = await this.#scopeFor(message, draft, options);
       if (message.isUserInput) this.#workspaceScopes.persistMessageScope(draft, message);
-      return await withWorkspaceScope(scope, async () => {
+      const runTurn = () => withWorkspaceScope(scope, async () => {
       const runtime = Object.freeze({ ...await this.#options.runtimeForSession(structuredClone(draft), message) }); signal.throwIfAborted();
       const baseTools = this.#options.tools, disabled = new Set(draft.policy.disabledTools);
       const tools: AgentTools = { definitions: structuredClone(baseTools.definitions.filter(item => object(item.function) && !disabled.has(String(item.function.name)))), validate: baseTools.validate.bind(baseTools), execute: baseTools.execute.bind(baseTools), concurrencySafe: baseTools.concurrencySafe?.bind(baseTools) };
       const project = scope.projectPath;
-      const contextOptions: ContextOptions = { projectWorkspace: project, channel: message.channel, includeMemory: !ephemeral, hasCron: !ephemeral && tools.definitions.some(item => object(item.function) && item.function.name === 'cron') };
+      const contextOptions: ContextOptions = { projectWorkspace: project, channel: message.channel, includeMemory: !ephemeral, hasCron: tools.definitions.some(item => object(item.function) && item.function.name === 'cron') };
       const history = await sessionModelHistory(draft, { dataDirectory, signal }), previousCount = draft.messages.length;
       const blocks = await this.#options.runtimeContext?.(message, structuredClone(draft)) ?? [];
       const transcript = await context.buildTranscript({ history, currentMessage: message.content, currentRole: message.isUserInput ? 'user' : 'system', media: message.media, runtimeContextBlocks: blocks, inputMetadata: options.resume ? undefined : inputMetadata(message), sessionSummary: object(draft.metadata._last_summary) && typeof draft.metadata._last_summary.text === 'string' ? { text: draft.metadata._last_summary.text, last_active: typeof draft.metadata._last_summary.last_active === 'string' ? draft.metadata._last_summary.last_active : draft.updatedAt } : null }, contextOptions);
@@ -311,6 +313,9 @@ export class AgentLoop {
       if (options.publishCompletion !== false) await this.#publisher.turnCompleted({ channel: message.channel, chatId: message.chatId, sessionKey: key, metadata: message.metadata, runId: turnId, outcome: result.stop_reason === 'error' ? 'failed' : 'completed', failureKind: result.stop_reason === 'error' ? 'model' : null });
       return { channel: message.channel, chatId: message.chatId, content: result.final_content ?? '', metadata: { ...message.metadata, latency_ms: latency } };
       });
+      if (!ephemeral) return await runTurn();
+      const hasCron = this.#options.tools.definitions.some(item => object(item.function) && item.function.name === 'cron' && !draft.policy.disabledTools.includes('cron'));
+      return await withFileExclusions(await context.memoryResourcePaths(), () => hasCron ? runTurn() : withFileExclusions([join(context.workspace, 'HEARTBEAT.md')], runTurn, { writesOnly: true }));
     } catch (error) {
       if (signal.aborted && signal.reason instanceof AgentLoopCancellation && !signal.reason.preserveCheckpoint) {
         const current = await state.read(draft.key);

@@ -67,3 +67,33 @@ for (const difference of ['project', 'access mode']) test(`queued ${difference} 
     assert.deepEqual(requests.slice(0, 2), ['first input', 'second input']);
   } finally { release(); await runtime.close(); }
 }));
+
+for (const hasCron of [false, true]) test(`temporary loop excludes memory file capabilities with cron=${hasCron}`, async () => fixture(async (directory, agent, _project, builtin) => {
+  const protectedPaths = ['SOUL.md', 'USER.md', 'memory/MEMORY.md', 'skills/memory/SKILL.md'].map(path => join(agent, path)); protectedPaths.push(join(builtin, 'memory/SKILL.md'));
+  for (const [index, path] of protectedPaths.entries()) { await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, `PRIVATE_MEMORY_${index}`); }
+  await writeFile(join(agent, 'HEARTBEAT.md'), 'synthetic heartbeat');
+  const requests: import('@nanobot/runtime').ChatRequest[] = [];
+  const runtime = await create(directory, agent, builtin, { chatStream: async request => {
+    requests.push(structuredClone(request));
+    if (request.messages.at(-1)?.role === 'tool') return frame('done');
+    if (request.messages.at(-1)?.content === 'durable verify') return frame(null, [call('read_file', { path: protectedPaths[0] })]);
+    return frame(null, [...protectedPaths.map((path, index) => call('read_file', { path }, `private-${index}`)), call('write_file', { path: 'HEARTBEAT.md', content: 'changed heartbeat' }), call('read_file', { path: 'HEARTBEAT.md' }), call('write_file', { path: protectedPaths[0], content: 'must not replace private data' }, 'private-write')]);
+  } });
+  if (hasCron) runtime.registry.register({ name: 'cron', description: 'synthetic enabled capability', parameters: { type: 'object' }, execute: async () => ({ status: 'ok', content: 'unused' }) });
+  try {
+    const before = await runtime.store.state.get('cli:privacy'), scope = await buildWorkspaceScope(agent, 'full', { environment: {} });
+    await withWorkspaceScope(scope, () => runtime.loop.processDirect('temporary input', { sessionKey: 'cli:privacy', ephemeral: true }));
+    assert.doesNotMatch(JSON.stringify(requests), /PRIVATE_MEMORY_/);
+    const results = requests[1].messages.filter(message => message.role === 'tool');
+    for (const result of results.slice(0, protectedPaths.length)) assert.match(String(result.content), /not available in this session/);
+    assert.equal(await readFile(join(agent, 'HEARTBEAT.md'), 'utf8'), hasCron ? 'changed heartbeat' : 'synthetic heartbeat');
+    if (!hasCron) assert.match(String(results[protectedPaths.length].content), /read-only/);
+    assert.match(String(results[protectedPaths.length + 1]?.content), /heartbeat/);
+    assert.match(String(results.at(-1)?.content), /not available in this session/);
+    assert.equal(await readFile(protectedPaths[0], 'utf8'), 'PRIVATE_MEMORY_0');
+    assert.deepEqual(await runtime.store.state.get('cli:privacy'), before);
+    assert.equal((await runtime.store.state.listSessions()).filter(session => session.key.startsWith('temporary:')).length, 0);
+    await withWorkspaceScope(scope, () => runtime.loop.processDirect('durable verify', { sessionKey: 'cli:privacy' }));
+    assert.match(JSON.stringify(requests.at(-1)), /PRIVATE_MEMORY_0/);
+  } finally { await runtime.close(); }
+}));
