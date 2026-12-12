@@ -50,6 +50,7 @@ export interface RuntimeTool {
 export class ToolRegistry implements AgentTools {
   readonly #tools = new Map<string, RuntimeTool>();
   readonly #active = new Set<Promise<AgentToolResult>>();
+  readonly #closing = new AbortController();
   #closed = false;
   constructor(tools: readonly RuntimeTool[] = []) { for (const tool of tools) this.register(tool); }
   register(tool: RuntimeTool): void {
@@ -68,7 +69,7 @@ export class ToolRegistry implements AgentTools {
     return validateToolArguments(args, { ...tool.parameters, type: 'object' });
   }
   execute(name: string, args: ConfigObject, signal: AbortSignal): Promise<AgentToolResult> {
-    const work = this.#execute(name, args, signal);
+    const work = this.#execute(name, args, AbortSignal.any([signal, this.#closing.signal]));
     this.#active.add(work);
     void work.then(() => this.#active.delete(work), () => this.#active.delete(work));
     return work;
@@ -83,6 +84,7 @@ export class ToolRegistry implements AgentTools {
   }
   async close(): Promise<void> {
     this.#closed = true;
+    this.#closing.abort(new Error('Tool registry closed'));
     const results = await Promise.allSettled([...this.#tools.values()].map(tool => tool.close?.()));
     await Promise.allSettled([...this.#active]);
     const failed = results.find(item => item.status === 'rejected');
