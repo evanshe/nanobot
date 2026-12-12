@@ -15,12 +15,15 @@ import { RetryingAgentModel } from './retry.ts';
 import type { AgentRetryOptions } from './retry.ts';
 import { sessionModelHistory } from './history.ts';
 import { persistAgentMessages } from './persistence.ts';
+import { WorkspaceScopeResolver, buildWorkspaceScope, currentWorkspaceScope, withWorkspaceScope } from '../security/workspace.ts';
+import type { WorkspaceScope } from '../security/workspace.ts';
 export type AgentRuntime = Readonly<{ runtimeId: string; modelName: string; model: AgentModel; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset?: string | null }>;
 export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean };
 export type AgentLoopOptions = {
   bus: MessageBus<AgentRuntime>; state: SessionState; context: ContextBuilder; dataDirectory: string; tools: AgentTools;
   runtimeForSession: (session: SessionRecord, message: InboundMessage) => Promise<AgentRuntime>;
   maxIterations?: number; maxToolResultChars?: number; retry?: AgentRetryOptions;
+  workspaceScopes?: WorkspaceScopeResolver;
   resolveProject?: (message: InboundMessage, session: SessionRecord) => Promise<string>;
   runtimeContext?: (message: InboundMessage, session: SessionRecord) => Promise<readonly RuntimeContextBlock[]>;
   consolidateHistory?: AgentRunSpec['consolidateHistory'];
@@ -49,16 +52,17 @@ export class AgentLoopCancellation extends Error {
 const CONTINUATION = 'Continue the interrupted request from the saved conversation context. Do not repeat completed work or mention the restart unless it affects the answer.';
 function recoveryFingerprint(session: SessionRecord): string { return createHash('sha256').update(JSON.stringify({ generation: session.generation, messages: session.messages, metadata: session.metadata })).digest('hex'); }
 export type AgentRecoveryCandidate = { recoveryId: string; canContinue: boolean; key: string; generation: string; phase: string | null; checkpointValid: boolean; pendingInput: boolean; pendingFollowups: number; unfinishedDisplayTurn: boolean; requiresConfirmation: boolean };
+type TurnOptions = DirectTurnOptions & { resume?: boolean; workspaceScope?: WorkspaceScope | null };
 type InboxEntry = { message: InboundMessage; ready: Promise<void>; started: boolean; injected: boolean; durable: boolean; injectable: boolean; rejectedScope: boolean };
 export class AgentLoop {
-  readonly #options: AgentLoopOptions; readonly #publisher: RuntimeEventPublisher<AgentRuntime>;
+  readonly #options: AgentLoopOptions; readonly #workspaceScopes: WorkspaceScopeResolver; readonly #publisher: RuntimeEventPublisher<AgentRuntime>;
   readonly #inboxes = new Map<string, InboxEntry[]>();
   readonly #deliveries = new Set<Promise<void>>(); #intake: AbortController | null = null; #intakeDone: Promise<void> | null = null;
   readonly #tails = new Map<string, Promise<unknown>>(); readonly #pending = new Set<Promise<unknown>>();
   readonly #acceptedGenerations = new WeakMap<AbortController, string>();
   readonly #tickets = new Map<string, { id: string; fingerprint: string }>(); readonly #activeResume = new Map<string, { controller: AbortController; generation: string }>();
   readonly #jobs = new Map<string, Set<{ controller: AbortController; task: Promise<unknown> }>>(); readonly #controlling = new Set<string>(); #closed = false;
-  constructor(options: AgentLoopOptions) { this.#options = { ...options }; this.#publisher = new RuntimeEventPublisher(options.bus); }
+  constructor(options: AgentLoopOptions) { this.#options = { ...options }; this.#workspaceScopes = options.workspaceScopes ?? new WorkspaceScopeResolver({ defaultWorkspace: options.context.workspace, defaultRestrictToWorkspace: true }); this.#publisher = new RuntimeEventPublisher(options.bus); }
   #serial<T>(key: string, operation: (controller: AbortController) => Promise<T>, signal?: AbortSignal, accept?: (controller: AbortController) => Promise<unknown>): Promise<T> {
     if (this.#closed) return Promise.reject(new Error('Agent loop is closed'));
     if (this.#controlling.has(key)) return Promise.reject(new RuntimeBusyError('Session control is active'));
@@ -185,7 +189,7 @@ export class AgentLoop {
     return this.processMessage(new InboundMessage({ channel: options.channel ?? 'cli', chatId: options.chatId ?? 'direct', senderId: options.senderId ?? 'user', content, media: options.media, metadata: options.metadata, sessionKeyOverride: options.sessionKey ?? 'cli:direct' }), { ...options, publishCompletion: options.publishCompletion ?? false, publishAcceptance: options.publishAcceptance ?? false });
   }
   processMessage(input: InboundMessage, options: DirectTurnOptions = {}): Promise<OutboundMessage<AgentRuntime> | null> {
-    const message = cloneRecoveryInbound(input), captured = { ...options }, key = message.sessionKey;
+    const message = cloneRecoveryInbound(input), captured = { ...options, workspaceScope: currentWorkspaceScope() }, key = message.sessionKey;
     if (message.isUserInput && message.content.trim() === '/stop') return this.stopSession(key, { expectedGeneration: message.sessionGeneration ?? undefined }).then(() => ({ channel: message.channel, chatId: message.chatId, content: '', metadata: { ...message.metadata }, event: { kind: 'command_result' as const, command: '/stop', parts: [{ key: 'stop.done', values: {} }], outcome: 'stopped' as const } }));
     const entry: InboxEntry = { message, ready: Promise.resolve(), started: false, injected: false, durable: false, rejectedScope: false, injectable: options.allowInjection === true && !options.ephemeral && message.isUserInput && !message.content.trimStart().startsWith('/') };
     const task = this.#serial(key, controller => { entry.started = true; return entry.rejectedScope || entry.injected && entry.durable ? Promise.resolve(null) : this.#turn(message, { ...captured, signal: controller.signal }); }, options.signal, async controller => {
@@ -210,7 +214,12 @@ export class AgentLoop {
     const result = task.finally(() => { const inbox = this.#inboxes.get(key); if (inbox) { const index = inbox.indexOf(entry); if (index >= 0) inbox.splice(index, 1); if (!inbox.length) this.#inboxes.delete(key); } });
     void result.catch(() => {}); return result;
   }
-  async #turn(message: InboundMessage, options: DirectTurnOptions & { resume?: boolean }): Promise<OutboundMessage<AgentRuntime> | null> {
+  async #scopeFor(message: InboundMessage, session: SessionRecord, options: TurnOptions): Promise<WorkspaceScope> {
+    const base = message.channel === 'websocket' && Object.hasOwn(message.metadata, 'workspace_scope') ? await this.#workspaceScopes.forTurn(message.channel, message.metadata, session.metadata) : options.workspaceScope ?? await this.#workspaceScopes.forTurn(message.channel, message.metadata, session.metadata);
+    const project = options.projectWorkspace ?? await this.#options.resolveProject?.(message, structuredClone(session));
+    return project === undefined ? base : buildWorkspaceScope(project, base.accessMode, { sourceChannel: base.sourceChannel });
+  }
+  async #turn(message: InboundMessage, options: TurnOptions): Promise<OutboundMessage<AgentRuntime> | null> {
     const { state, bus, context, dataDirectory } = this.#options, key = message.sessionKey, turnId = randomUUID().replaceAll('-', ''), started = performance.now(), signal = options.signal ?? new AbortController().signal;
     let draft: SessionRecord, temporaryKey: string | null = null;
     if (options.ephemeral) {
@@ -227,10 +236,13 @@ export class AgentLoop {
     try {
       signal.throwIfAborted();
       if (restoreRuntimeCheckpoint(draft) || (!options.resume && restorePendingInterruption(draft))) await state.restoreInterruption(draft);
+      const scope = await this.#scopeFor(message, draft, options);
+      if (message.isUserInput) this.#workspaceScopes.persistMessageScope(draft, message);
+      return await withWorkspaceScope(scope, async () => {
       const runtime = Object.freeze({ ...await this.#options.runtimeForSession(structuredClone(draft), message) }); signal.throwIfAborted();
       const baseTools = this.#options.tools, disabled = new Set(draft.policy.disabledTools);
       const tools: AgentTools = { definitions: structuredClone(baseTools.definitions.filter(item => object(item.function) && !disabled.has(String(item.function.name)))), validate: baseTools.validate.bind(baseTools), execute: baseTools.execute.bind(baseTools), concurrencySafe: baseTools.concurrencySafe?.bind(baseTools) };
-      const project = options.projectWorkspace ?? await this.#options.resolveProject?.(message, structuredClone(draft)) ?? context.workspace;
+      const project = scope.projectPath;
       const contextOptions: ContextOptions = { projectWorkspace: project, channel: message.channel, includeMemory: !ephemeral, hasCron: !ephemeral && tools.definitions.some(item => object(item.function) && item.function.name === 'cron') };
       const history = await sessionModelHistory(draft, { dataDirectory, signal }), previousCount = draft.messages.length;
       const blocks = await this.#options.runtimeContext?.(message, structuredClone(draft)) ?? [];
@@ -296,6 +308,7 @@ export class AgentLoop {
       if (!ephemeral) await this.#publisher.sessionTurnPersisted(message, key, turnId);
       if (options.publishCompletion !== false) await this.#publisher.turnCompleted({ channel: message.channel, chatId: message.chatId, sessionKey: key, metadata: message.metadata, runId: turnId, outcome: result.stop_reason === 'error' ? 'failed' : 'completed', failureKind: result.stop_reason === 'error' ? 'model' : null });
       return { channel: message.channel, chatId: message.chatId, content: result.final_content ?? '', metadata: { ...message.metadata, latency_ms: latency } };
+      });
     } catch (error) {
       if (signal.aborted && signal.reason instanceof AgentLoopCancellation && !signal.reason.preserveCheckpoint) {
         const current = await state.read(draft.key);
