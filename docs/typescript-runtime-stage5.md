@@ -31,3 +31,9 @@ The earlier-stage findings remain deferred exactly as recorded at the end of the
 ## Small-batch execution
 
 Land independently verifiable changes in the order above. After focused checks pass, commit and push each batch, verify the explicit remote migration branch head, and record its evidence before starting the next. Client inventory verification is source evidence only; it must not be described as a usable pilot.
+
+## 5.2a identity and credentials evidence
+
+The loopback-only development HTTP adapter now serves authenticated `/webui/terminal`, `/webui/bootstrap` and `/auth/token`. Its explicit bootstrap secret is required; no implicit local-browser or trusted-proxy authorization mode is exposed. Terminal identity uses an independent protocol version and fresh process UUID. Bootstrap issues separate reusable owner API and one-use audience-bound WebSocket credentials with monotonic expiration and bounded outstanding capacity. No WebUI capabilities are advertised, no writable store is opened, and health remains degraded until a runtime is composed. API authentication rejects static/bootstrap secrets and WebSocket credentials; unimplemented authenticated routes return 404. This intentionally narrower development surface is not a completed Python gateway replacement or selectable pilot.
+
+Focused verification: `node --test packages/runtime-ts/test/gateway-smoke.test.ts` passed four real-listener/credential cases; `npm run typecheck --prefix packages/runtime-ts` passed. The cases cover missing/wrong/query/bootstrap-secret authentication, duplicate authorization headers, separate audience/capacity/expiry, terminal probes without credential allocation and credential/identity invalidation across listener restart. WebSocket upgrade remains unavailable and reads are the next independent batch.

@@ -36,3 +36,5 @@ export * from './tools/shell.ts';
 export * from './tools/http.ts';
 export * from './tools/mcp.ts';
 export * from './tools/patch.ts';
+export * from './gateway/auth.ts';
+export * from './gateway/http.ts';
