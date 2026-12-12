@@ -74,7 +74,7 @@ export function createFileTools(files: WorkspaceFiles): RuntimeTool[] {
         const matches: { start: number; end: number; line: number; lastLine: number }[] = [];
         for (let index = 0; (index = content.indexOf(oldText, index)) >= 0; index += oldText.length) {
           const line = content.slice(0, index).split('\n').length;
-          matches.push({ start: index, end: index + oldText.length, line, lastLine: line + oldText.split('\n').length - 1 });
+          matches.push({ start: index, end: index + oldText.length, line, lastLine: line + (oldText.endsWith('\n') ? oldText.slice(0, -1) : oldText).split('\n').length - 1 });
         }
         if (!matches.length) return error(`Error: old_text not found in ${args.path}. Re-read the file and provide exact text.`);
         if ([Boolean(args.replace_all), args.occurrence !== undefined, args.line_hint !== undefined].filter(Boolean).length > 1) return error('Error: occurrence, line_hint, and replace_all=true are mutually exclusive.');

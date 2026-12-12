@@ -76,3 +76,16 @@ test('UTF-8 text pagination preserves BOM, Unicode and Python splitlines behavio
     await assert.rejects(files.listDirectory('.', { recursive: true, ignored: new Set(), limit: 1, maxPaths: 1 }), /path budget/);
   } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+for (const [content, oldText, expected, status] of [['first\nsecond\n', 'first\n', 'first\nsecond\n', 'error'], ['foo\nfoo\n', 'foo\n', 'foo\nchanged\n', 'ok']] as const) test(`line_hint does not include the line after a matched trailing newline: ${content.split('\n')[0]}`, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-line-hint-')), path = join(directory, 'file.md');
+  const registry = new ToolRegistry(createFileTools(new WorkspaceFiles({ workspace: directory, allowedDirectory: directory, mediaDirectory: join(directory, 'media'), builtinSkillsDirectory: join(directory, 'builtin') })));
+  try {
+    await writeFile(path, content);
+    const result = await registry.execute('edit_file', { path: 'file.md', old_text: oldText, new_text: 'changed\n', line_hint: 2 }, new AbortController().signal);
+    assert.equal(result.status, status); assert.equal(await readFile(path, 'utf8'), expected);
+    await writeFile(path, content); const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const python = spawnSync(process.env.NANOBOT_TEST_PYTHON ?? `${root}.venv/bin/python`, ['-c', 'import asyncio,json,sys;from pathlib import Path;from nanobot.agent.tools.filesystem import EditFileTool;ws=Path(sys.argv[1]);result=asyncio.run(EditFileTool(workspace=ws,allowed_dir=ws).execute(path="file.md",old_text=sys.argv[2],new_text="changed\\n",line_hint=2));print(json.dumps({"error":getattr(result,"is_error",False),"text":(ws/"file.md").read_text()}))', directory, oldText], { cwd: root, env: { ...process.env, PYTHONPATH: root }, encoding: 'utf8' });
+    assert.equal(python.status, 0, python.stderr); assert.deepEqual(JSON.parse(python.stdout), { error: status === 'error', text: expected });
+  } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
+});
