@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, mkdir, readFile, rm, writeFile, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, chmod, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ToolRegistry, createShellTool, buildWorkspaceScope, withWorkspaceScope, shellSegments, guardShellCommand, OutboundNetworkPolicy } from '@nanobot/runtime';
+import { ToolRegistry, createShellTool, buildWorkspaceScope, withWorkspaceScope, shellSegments, guardShellCommand, OutboundNetworkPolicy, shellAbsolutePaths } from '@nanobot/runtime';
 
 test('shell application guards enforce command segments, paths, DNS and explicit access scope', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-shellguard-'));
@@ -39,5 +39,21 @@ test('normal registered shell runs selected interpreter inside real sandbox and 
     void active.catch(() => {});
     await new Promise(resolve => setTimeout(resolve, 50)); await registry.close();
     await assert.rejects(active, /closed/);
+  } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('compact nested shell strings are recursively checked before process launch', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-nested-shell-')), workspace = join(directory, 'workspace'), outside = join(directory, 'outside');
+  await Promise.all([mkdir(workspace), mkdir(outside)]);
+  const link = join(workspace, 'secret-link'); await symlink(outside, link); await writeFile(join(outside, 'canary'), 'synthetic unchanged');
+  const registry = new ToolRegistry([createShellTool({ workspace, mediaDirectory: join(directory, 'media'), restrictToWorkspace: true })]);
+  try {
+    for (const flag of ['-c', '-lc', '--command']) {
+      const command = String.raw`sh ${flag} "x=${link};cat \"$x\""`;
+      assert.ok(shellAbsolutePaths(command).includes(link), command);
+      const result = await registry.execute('exec', { command }, new AbortController().signal);
+      assert.equal(result.status, 'error'); assert.match(String(result.content), /path is outside working dir/);
+    }
+    assert.equal(await readFile(join(outside, 'canary'), 'utf8'), 'synthetic unchanged');
   } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
 });

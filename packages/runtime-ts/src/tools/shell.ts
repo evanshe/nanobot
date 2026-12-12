@@ -42,9 +42,11 @@ function shellTokens(command: string): string[] {
   if (quote || escaped) return [command];
   if (current) result.push(current); return result;
 }
-export function shellAbsolutePaths(command: string): string[] {
+export function shellAbsolutePaths(command: string, depth = 0): string[] {
+  if (depth >= 64) throw new Error('Nested shell command depth exceeds limit');
   const result = new Set<string>(command.match(/(?<![A-Za-z])(?:[A-Za-z]:[^\s"'|><;]*|\\\\[^\s"'|><;]+(?:\\[^\s"'|><;]+)*)/g) ?? []);
-  for (const token of shellTokens(command)) {
+  const tokens = shellTokens(command);
+  for (const [tokenIndex, token] of tokens.entries()) {
     for (const match of token.matchAll(/file:\/\/(?:[^/\s"']+)?(\/[^\s"'<>|;&]*)/gi)) {
       let path = match[1].split(/[?#]/)[0];
       try { path = decodeURIComponent(path); } catch { /* keep invalid URI conservative */ }
@@ -68,6 +70,7 @@ export function shellAbsolutePaths(command: string): string[] {
       }
       const path = token.slice(index, end); if (path) result.add(path); index = Math.max(index, end - 1);
     }
+    if (tokenIndex > 0 && ['-c', '-lc', '--command'].includes(tokens[tokenIndex - 1])) for (const path of shellAbsolutePaths(token, depth + 1)) result.add(path);
   }
   return [...result];
 }
