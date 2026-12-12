@@ -35,3 +35,4 @@ export * from './tools/files.ts';
 export * from './tools/shell.ts';
 export * from './tools/http.ts';
 export * from './tools/mcp.ts';
+export * from './tools/patch.ts';

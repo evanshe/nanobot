@@ -2,6 +2,7 @@ import { basename, extname, join, matchesGlob } from 'node:path';
 import type { ConfigObject } from '../config/decoder.ts';
 import type { RuntimeTool } from './registry.ts';
 import type { AgentToolResult } from '../agent/runner.ts';
+import { createPatchTool } from './patch.ts';
 import { WorkspaceFiles } from '../execution/files.ts';
 
 const ignored = new Set(['.git', 'node_modules', '__pycache__', '.venv', 'venv', 'dist', 'build', '.tox', '.mypy_cache', '.pytest_cache', '.ruff_cache', '.coverage', 'htmlcov']);
@@ -23,6 +24,7 @@ function lines(content: string): string[] {
 /** Text-only pilot tools. All effects stay behind WorkspaceFiles authorization. */
 export function createFileTools(files: WorkspaceFiles): RuntimeTool[] {
   return [
+    createPatchTool(files),
     {
       name: 'read_file', description: 'Read a UTF-8 text file with line numbers and optional pagination.', concurrencySafe: true,
       parameters: schema({ path: { ...string, minLength: 1 }, offset: positive, limit: { ...positive, maximum: 100000 } }, ['path']),

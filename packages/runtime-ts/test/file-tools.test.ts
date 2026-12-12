@@ -39,3 +39,23 @@ test('registered file tools preserve scope, text reads, edits, search and cancel
     await assert.rejects(readFile(join(ws, 'cancelled')), { code: 'ENOENT' });
   } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('structured patch stages all targets, supports dry run and applies ordered edits with Python file parity', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-patchtool-')), workspace = join(directory, 'ts'), reference = join(directory, 'python');
+  await Promise.all([mkdir(workspace), mkdir(reference)]);
+  await Promise.all([writeFile(join(workspace, 'existing'), 'first\r\nsecond\r\n'), writeFile(join(reference, 'existing'), 'first\r\nsecond\r\n')]);
+  const registry = new ToolRegistry(createFileTools(new WorkspaceFiles({ workspace, allowedDirectory: workspace, mediaDirectory: join(directory, 'media'), builtinSkillsDirectory: join(directory, 'builtin') })));
+  const signal = new AbortController().signal;
+  const edits: ConfigObject[] = [{ path: 'existing', action: 'replace', old_text: 'second', new_text: 'changed' }, { path: 'existing', action: 'add', new_text: 'appended' }, { path: 'created/file', action: 'add', new_text: 'synthetic' }];
+  try {
+    assert.equal((await registry.execute('apply_patch', { edits, dry_run: true }, signal)).status, 'ok');
+    assert.equal(await readFile(join(workspace, 'existing'), 'utf8'), 'first\r\nsecond\r\n'); await assert.rejects(readFile(join(workspace, 'created/file')), { code: 'ENOENT' });
+    assert.equal((await registry.execute('apply_patch', { edits: [...edits, { path: '../denied', action: 'add', new_text: 'denied' }] }, signal)).status, 'error');
+    assert.equal(await readFile(join(workspace, 'existing'), 'utf8'), 'first\r\nsecond\r\n');
+    assert.equal((await registry.execute('apply_patch', { edits }, signal)).status, 'ok');
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const python = spawnSync(process.env.NANOBOT_TEST_PYTHON ?? `${root}.venv/bin/python`, ['-c', 'import asyncio,json,sys;from pathlib import Path;from nanobot.agent.tools.apply_patch import ApplyPatchTool;ws=Path(sys.argv[1]);result=asyncio.run(ApplyPatchTool(workspace=ws,allowed_dir=ws).execute(edits=json.load(sys.stdin)));assert not getattr(result,"is_error",False),result', reference], { cwd: root, env: { ...process.env, PYTHONPATH: root }, input: JSON.stringify(edits), encoding: 'utf8' });
+    assert.equal(python.status, 0, python.stderr);
+    for (const path of ['existing', 'created/file']) assert.deepEqual(await readFile(join(workspace, path)), await readFile(join(reference, path)));
+  } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
+});
