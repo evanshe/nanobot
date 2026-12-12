@@ -72,7 +72,8 @@ export class WorkspaceFiles {
     if (info.isDirectory()) target = await this.#readPath(target, false, authorization); else if (!info.isFile()) throw new NotRegularFileError();
     return new FileSearch(target, info.isDirectory(), authorize, authorization.excluded);
   }
-  async listDirectory(path: string, options: { recursive: boolean; ignored: ReadonlySet<string>; limit: number; signal?: AbortSignal }): Promise<{ entries: { path: string; isDirectory: boolean }[]; total: number }> {
+  async listDirectory(path: string, options: { recursive: boolean; ignored: ReadonlySet<string>; limit: number; maxPaths?: number; signal?: AbortSignal }): Promise<{ entries: { path: string; isDirectory: boolean }[]; total: number }> {
+    if (options.maxPaths !== undefined && (!Number.isSafeInteger(options.maxPaths) || options.maxPaths < 1)) throw new RangeError('Path budget must be a positive integer');
     if (!Number.isSafeInteger(options.limit)) throw new RangeError('Directory limit must be an integer');
     const tree = await this.searchTree(path); if (!tree.isDirectory) { const error = new Error(`Not a directory: ${path}`) as NodeJS.ErrnoException; error.code = 'ENOTDIR'; throw error; }
     const ignored = new Set(options.ignored), recursive = options.recursive, pending = [tree.root], retained: { path: string; isDirectory: boolean }[] = [], limit = Math.max(0, options.limit); let total = 0;
@@ -89,7 +90,7 @@ export class WorkspaceFiles {
     };
     while (pending.length) {
       const directory = pending.pop()!, before = retained.slice(), previousTotal = total, previousPending = pending.length; options.signal?.throwIfAborted();
-      try { for await (const entry of tree.entries(directory, options)) { if (ignored.has(entry.name)) continue; const child = join(directory, entry.name); if (recursive && entry.isDirectory && !entry.isDirectoryLink) pending.push(child); total++; retain({ path: relative(tree.root, child), isDirectory: entry.isDirectory }); } }
+      try { for await (const entry of tree.entries(directory, options)) { if (ignored.has(entry.name)) continue; const child = join(directory, entry.name); if (recursive && entry.isDirectory && !entry.isDirectoryLink) pending.push(child); total++; if (options.maxPaths !== undefined && total > options.maxPaths) throw new RangeError('Search path budget exceeded'); retain({ path: relative(tree.root, child), isDirectory: entry.isDirectory }); } }
       catch (error) { options.signal?.throwIfAborted(); if (!recursive || !['EACCES', 'EPERM'].includes(fileErrorCode(error) ?? '')) throw error; retained.splice(0, retained.length, ...before); total = previousTotal; pending.length = previousPending; }
     }
     return { entries: retained.sort((a, b) => compare(a.path, b.path)), total };

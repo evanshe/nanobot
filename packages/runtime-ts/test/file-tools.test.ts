@@ -59,3 +59,20 @@ test('structured patch stages all targets, supports dry run and applies ordered 
     for (const path of ['existing', 'created/file']) assert.deepEqual(await readFile(join(workspace, path)), await readFile(join(reference, path)));
   } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('UTF-8 text pagination preserves BOM, Unicode and Python splitlines behavior', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-text-contract-'));
+  const registry = new ToolRegistry(createFileTools(new WorkspaceFiles({ workspace: directory, allowedDirectory: directory, mediaDirectory: join(directory, 'media'), builtinSkillsDirectory: join(directory, 'builtin') })));
+  const examples = ['\ufefffirst\r\r\nsecond\u2028third\n', '\ufeff', '🙂'.repeat(100) + '\n北京'];
+  try {
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    for (const [index, content] of examples.entries()) {
+      const path = `text-${index}`; await writeFile(join(directory, path), content);
+      const result = await registry.execute('read_file', { path }, new AbortController().signal);
+      const oracle = spawnSync(process.env.NANOBOT_TEST_PYTHON ?? `${root}.venv/bin/python`, ['-c', 'import asyncio,json,sys;from pathlib import Path;from nanobot.agent.tools.filesystem import ReadFileTool;ws=Path(sys.argv[1]);print(json.dumps(asyncio.run(ReadFileTool(workspace=ws,allowed_dir=ws).execute(path=sys.argv[2])),ensure_ascii=False))', directory, path], { cwd: root, env: { ...process.env, PYTHONPATH: root }, encoding: 'utf8' });
+      assert.equal(oracle.status, 0, oracle.stderr); assert.equal(result.content, JSON.parse(oracle.stdout));
+    }
+    const files = new WorkspaceFiles({ workspace: directory, allowedDirectory: directory, mediaDirectory: join(directory, 'media'), builtinSkillsDirectory: join(directory, 'builtin') });
+    await assert.rejects(files.listDirectory('.', { recursive: true, ignored: new Set(), limit: 1, maxPaths: 1 }), /path budget/);
+  } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
+});

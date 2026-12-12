@@ -17,7 +17,7 @@ function text(bytes: Buffer): string {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 function lines(content: string): string[] {
-  const values = content.replaceAll('\r\n', '\n').split(/[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u);
+  const values = content.replaceAll('\r\n', '\n').split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u);
   if (values.at(-1) === '') values.pop();
   return values;
 }
@@ -32,16 +32,17 @@ export function createFileTools(files: WorkspaceFiles): RuntimeTool[] {
         const path = args.path as string, offset = (args.offset as number | undefined) ?? 1, limit = (args.limit as number | undefined) ?? 2000;
         const source = await files.readFile(path), raw = await source.readBytes({ maxBytes: 100 * 1024 * 1024, signal });
         if (!raw.length) return ok(`(Empty file: ${path})`);
-        const content = lines(text(raw));
+        const content = lines(text(raw).replace(/^\uFEFF/, ''));
+        if (!content.length) return ok(`(Empty file: ${path})`);
         if (offset > content.length) return error(`Error: offset ${offset} is beyond end of file (${content.length} lines)`);
         const selected: string[] = []; let size = 0;
         for (let index = offset - 1; index < Math.min(content.length, offset - 1 + limit); index++) {
           signal.throwIfAborted(); const line = `${index + 1}| ${content[index]}`;
-          if (size + line.length + (selected.length ? 1 : 0) > 128000) {
-            if (!selected.length) return ok(line.slice(0, 128000) + `\n\n(Line ${offset} truncated; its remaining characters are not shown. Use exec with a targeted command to inspect the omitted content.)\n\n(Showing lines ${offset}-${offset} of ${content.length}. Use offset=${offset + 1} to continue.)`);
+          if (size + [...line].length + (selected.length ? 1 : 0) > 128000) {
+            if (!selected.length) return ok([...line].slice(0, 128000).join('') + `\n\n(Line ${offset} truncated; its remaining characters are not shown. Use exec with a targeted command to inspect the omitted content.)\n\n(Showing lines ${offset}-${offset} of ${content.length}. Use offset=${offset + 1} to continue.)`);
             break;
           }
-          selected.push(line); size += line.length + (selected.length > 1 ? 1 : 0);
+          selected.push(line); size += [...line].length + (selected.length > 1 ? 1 : 0);
         }
         const end = offset - 1 + selected.length;
         return ok(selected.join('\n') + (end < content.length ? `\n\n(Showing lines ${offset}-${end} of ${content.length}. Use offset=${end + 1} to continue.)` : `\n\n(End of file — ${content.length} lines total)`));
@@ -106,7 +107,7 @@ export function createFileTools(files: WorkspaceFiles): RuntimeTool[] {
       name: 'find_files', description: 'Find files by a relative path glob in the workspace. Results are bounded and sorted by path.', concurrencySafe: true,
       parameters: schema({ path: string, glob: string, include_dirs: boolean, head_limit: { ...positive, maximum: 10000 } }, []),
       async execute(args, signal) {
-        const result = await files.listDirectory((args.path as string | undefined) ?? '.', { recursive: true, ignored, limit: 100000, signal });
+        const result = await files.listDirectory((args.path as string | undefined) ?? '.', { recursive: true, ignored, limit: 100000, maxPaths: 100000, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]) });
         if (result.total > 100000) return error('Error: search path budget exceeded');
         const pattern = (args.glob as string | undefined) ?? '**/*';
         const selected = result.entries.filter(entry => (args.include_dirs || !entry.isDirectory) && (matchesGlob(entry.path, pattern) || matchesGlob(basename(entry.path), pattern)));
@@ -118,7 +119,7 @@ export function createFileTools(files: WorkspaceFiles): RuntimeTool[] {
       parameters: schema({ path: string, pattern: string, case_insensitive: boolean, glob: string, head_limit: { ...positive, maximum: 10000 } }, ['pattern']),
       async execute(args, signal) {
         const tree = await files.searchTree((args.path as string | undefined) ?? '.'), cap = (args.head_limit as number | undefined) ?? 250;
-        const entries = tree.isDirectory ? (await files.listDirectory((args.path as string | undefined) ?? '.', { recursive: true, ignored, limit: 100000, signal })).entries.filter(entry => !entry.isDirectory).map(entry => entry.path) : [basename(tree.root)];
+        const entries = tree.isDirectory ? (await files.listDirectory((args.path as string | undefined) ?? '.', { recursive: true, ignored, limit: 100000, maxPaths: 100000, signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]) })).entries.filter(entry => !entry.isDirectory).map(entry => entry.path) : [basename(tree.root)];
         let outputChars = 0;
         const results: string[] = [], query = args.case_insensitive ? (args.pattern as string).toLowerCase() : args.pattern as string;
         if (entries.length >= 100000) return error('Error: search path budget exceeded');
