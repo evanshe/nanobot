@@ -26,3 +26,5 @@ export { persistAgentMessages } from './agent/persistence.ts';
 export * from './security/paths.ts';
 export * from './security/workspace.ts';
 export * from './execution/files.ts';
+export * from './security/network.ts';
+export * from './execution/http.ts';
