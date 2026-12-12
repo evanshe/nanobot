@@ -269,3 +269,19 @@ The file registry now includes Python's structured `apply_patch` contract (order
 ### Batch 4 text boundary verification increment
 
 Additional public Python read-tool comparisons cover a UTF-8 BOM, BOM-only empty content, CR-CR-LF/Unicode separators and astral text. Text pagination strips the read BOM and treats normalized CRLF as one line boundary; displayed character budgets count Unicode code points. Search traversal now accepts an owner-enforced path budget, so find/grep stop during enumeration rather than only noticing excess paths after the entire tree was scanned; these tools also apply a ten-second enumeration deadline. Six focused file/search/Runner cases, both strict TS programs and diff checks passed. The raw listing operation retains its existing exact-total semantics when no path budget is supplied.
+
+### Batch 4 Linux pilot verification and review handoff
+
+The implemented execution surface spans ordinarily pushed commits `96c959c0b` through `39277420c`, following the existing workspace/file/traversal increments through `bcd1f3872`. The independent increments cover outbound policy/HTTP, POSIX process lifetime, trusted sandboxes, schema/registry ownership, text file tools, PID-namespace cleanup, guarded Shell, direct web fetch, MCP tool transports, structured multi-file patches, the real Runner/tool/model path and text/search boundary corrections. Every implementation increment was tested and pushed separately without rewriting history. The Runner integration is independently committed as `2c98dab44`; it verifies actual tool feedback and that failed durable admission prevents the corresponding file effect.
+
+Final verification at `39277420c` on Linux x86_64/Node 24.22.3: clean `npm --prefix packages/runtime-ts ci --no-audit --no-fund` rebuilt the namespace addon, and the complete `npm --prefix packages/runtime-ts test` suite passed **229 tests**, with no skips or failures. Both strict TypeScript programs, the five exporter `--check` commands, Ruff for the three new Python fixtures/oracles, local documentation links and `git diff --check bcd1f3872` passed. The seven Python reference suites below passed **200 tests**, with **6 conditional platform skips**. Logs and build/test artifacts stay outside tracked source; only synthetic temporary roots, controlled local endpoints and fixed models/tool servers were used.
+
+```bash
+PYTHONPATH="$PWD/tests:$PWD" uv run --no-sync python -m pytest -q \
+  tests/security/test_workspace_policy.py tests/security/test_security_network.py \
+  tests/tools/test_sandbox_shell_boundary.py tests/tools/test_sandbox.py \
+  tests/tools/test_shell_reap.py tests/tools/test_exec_platform.py \
+  tests/tools/test_mcp_schema_integration.py
+```
+
+The review baseline is a Linux pilot execution/tool surface, not complete Python tool or release-platform parity. Environment acceptance gaps are Windows process Job Objects and native Windows/stdio verification, macOS descriptor-search and Seatbelt runtime/lifecycle verification, and other release architectures. Disabled development gaps are interactive exec/idle sessions, media/PDF/Office readers, receipt deduplication, fuzzy edit and regex/document search, display diff metadata, configured search/Jina forwarding, proxy routes, older JSON Schema dialects, and MCP OAuth/legacy SSE/reconnect/optional client capabilities. These omissions are not silently accepted tool parameters and are not waived by passing tests. The coordinator must account for this scope before calling all of batch 4 complete or enabling a broader pilot. Python remains the production runtime, all earlier-stage deferred findings remain unchanged, and batch 5 has not started. Independent review has not been performed by this implementing agent.

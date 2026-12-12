@@ -158,3 +158,24 @@ Four Node cases compare 21 Python authorized read/edit/preview decisions and exe
 `FileSearch` and directory listing now use a separate descriptor owner. On the verified Linux host, directories are pinned through no-follow handles and child descriptors via `/proc/self/fd`; the authorized path identity is checked before results are committed. Entry traversal is incremental, directory links are not recursive, and a bounded Path-order prefix retains exact listing totals without materializing all file entries. Search readers authorize link targets, bound/growth-check regular-file reads, serialize accepted requests, verify moved parents and drain/close before returning or propagating cancellation. Their captured policy/exclusions cannot be widened by a later request scope. Handle primitives live in `execution/file-handles.ts`, separate from workspace authorization.
 
 Two Node search cases compare eleven Python listing/search/mtime scenarios and exercise parent replacement, queued reads, cancellation, escaped-reader rejection and unchanged `/proc/self/fd` counts; the four foundational file cases and three policy/scope cases still pass. Twelve focused Python search security/handle tests pass. Directory-descriptor search currently requires the verified Linux `/proc` interface and explicitly rejects unsupported hosts; it does not silently substitute a weaker backend or claim macOS/Windows verification. Real file tool registration remains separate.
+
+## Linux execution pilot APIs (batch 4)
+
+The normal package entry now exports policy/execution owners and opt-in tool factories. Python remains the production runtime; these exports do not register tools in a running gateway or enable a pilot automatically.
+
+| API | Owned behavior |
+| --- | --- |
+| `OutboundNetworkPolicy`, `ScopedHttpClient` | URL/DNS/private-network policy, per-request DNS pinning, bounded direct HTTP and redirect/response lifetime |
+| `ProcessSupervisor` | POSIX process groups, bounded output/runtime, stdin, cancellation and drained close |
+| `buildSandboxArgv`, `resolveSandboxLauncher` | Trusted host launcher, bwrap mounts/PID namespace and Seatbelt profile construction |
+| `ToolRegistry` | Non-coercing tool schema validation, argument snapshots, admitted-call cancellation and drain |
+| `createFileTools`, `createPatchTool` | UTF-8 text read/write/exact edit, structured multi-file patches, directory listing, glob finding and literal grep |
+| `createShellTool` | Effective workspace, application command guards, curated environment and completion-oriented confined shell execution |
+| `createHttpTool` | Direct readable web fetch with explicit untrusted-content metadata |
+| `McpStdioTransport`, `McpHttpTransport`, `connectMcpTools` | MCP tool handshake/discovery, generated schemas, calls and transport cleanup |
+
+Factories require explicit instance-owned workspace/media/builtin roots. The effective `withWorkspaceScope` still resolves at execution. Application path/command checks are not OS confinement; the tested restricted Linux Shell uses bwrap with a PID namespace. A configured backend that cannot start fails rather than running without isolation. Unlike Python's current bwrap argv, TS adds `--unshare-pid` after real shutdown testing found that `--new-session` can leave a sleep descendant holding stdout. Kernels without the required namespace capability cannot enable this sandbox surface.
+
+The [execution policy integration test](./test/execution-policy.test.ts) sends real file, sandbox and loopback HTTP results back through the normal Runner and proves a failed pre-tool checkpoint prevents the write. [MCP tests](./test/mcp-tools.test.ts) launch a real FastMCP stdio server with synthetic data and verify generated decimal/Unicode schemas and cancellation; HTTP fixtures test session headers, live-SSE result settlement and rejection of credential-bearing POST redirects. No test opens a real profile, external site/model or production tool server.
+
+These APIs currently provide a Linux pilot subset. Windows process/stdio execution is explicitly rejected pending native Job Objects; descriptor-backed directory search requires Linux `/proc`; Seatbelt construction has not passed macOS runtime acceptance. Interactive exec sessions/idle reports, file media/Office readers, fuzzy replacement and regex/document search, display diff metadata, Jina/search-provider integrations, proxy transport, MCP OAuth/legacy SSE/reconnect and optional prompts/resources/client capabilities are not enabled. HTML extraction uses JS libraries and has no arbitrary-page byte-equivalence claim against Python. JSON Schema 2020-12, 2019-09 and draft-07 are supported; older dialects and incompatible pattern syntax fail validation. See the [migration evidence](../../docs/typescript-runtime-migration-plan.md#batch-4--port-execution-policy-and-tools) for focused test identities and the unchanged earlier-stage deferred findings.
