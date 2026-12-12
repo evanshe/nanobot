@@ -285,3 +285,16 @@ PYTHONPATH="$PWD/tests:$PWD" uv run --no-sync python -m pytest -q \
 ```
 
 The review baseline is a Linux pilot execution/tool surface, not complete Python tool or release-platform parity. Environment acceptance gaps are Windows process Job Objects and native Windows/stdio verification, macOS descriptor-search and Seatbelt runtime/lifecycle verification, and other release architectures. Disabled development gaps are interactive exec/idle sessions, media/PDF/Office readers, receipt deduplication, fuzzy edit and regex/document search, display diff metadata, configured search/Jina forwarding, proxy routes, older JSON Schema dialects, and MCP OAuth/legacy SSE/reconnect/optional client capabilities. These omissions are not silently accepted tool parameters and are not waived by passing tests. The coordinator must account for this scope before calling all of batch 4 complete or enabling a broader pilot. Python remains the production runtime, all earlier-stage deferred findings remain unchanged, and batch 5 has not started. Independent review has not been performed by this implementing agent.
+
+The coordinator has scoped independent batch-4 review to the supported Linux pilot operations and their denial/cleanup behavior. Unported features must remain unenabled; passing this scoped review does not establish parity for them. Follow-up ownership is explicit:
+
+| Follow-up | Owner and enablement gate |
+| --- | --- |
+| Windows Job Objects/PowerShell/stdio, macOS directory descriptors and Seatbelt cleanup, other native platforms | Batch-4 execution/platform owners; real native process/search/sandbox evidence is required before that platform's capability is enabled. |
+| Interactive exec and idle/session controls | Batch-4 process/session-tool owners; add schema, stream/session ownership and cancellation/shutdown tests before registration. |
+| Media/PDF/Office reads, receipts, fuzzy replacement, regex/document search, full edit diff facts | Batch-4 file/search-tool owners; compare public Python behavior through authorized operations before advertising the additional parameters. |
+| Edit activity transport/display projection | Batch-5 gateway adapters; consume authorized tool diff facts and preserve client wire contracts without adding file effects in the adapter. |
+| Older schema dialects and incompatible pattern syntax | Batch-4 schema owner; implement and oracle-test the dialect rather than weakening validation. |
+| Proxy routes and MCP OAuth/legacy SSE/reconnect/optional capabilities | Network/MCP integration owners; connection setup, every request/redirect, credential handling and cancellation/cleanup need dedicated policy tests before composition. |
+| Jina forwarding and configured search-provider integrations | Feature/provider owners in the later supported-feature matrix; explicit disclosure/credential and policy evidence is required before exposing these routes. |
+| Production composition and capability advertisement | Batch-5 gateway owner; select only verified supported operations, retain Python as default, and keep all rows above disabled until their acceptance gates pass. |
