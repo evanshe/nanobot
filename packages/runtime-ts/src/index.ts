@@ -28,3 +28,4 @@ export * from './security/workspace.ts';
 export * from './execution/files.ts';
 export * from './security/network.ts';
 export * from './execution/http.ts';
+export * from './execution/processes.ts';
