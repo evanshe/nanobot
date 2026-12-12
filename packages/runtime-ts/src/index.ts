@@ -29,3 +29,4 @@ export * from './execution/files.ts';
 export * from './security/network.ts';
 export * from './execution/http.ts';
 export * from './execution/processes.ts';
+export * from './execution/sandbox.ts';
