@@ -35,17 +35,17 @@ export function createFileTools(files: WorkspaceFiles): RuntimeTool[] {
         const content = lines(text(raw).replace(/^\uFEFF/, ''));
         if (!content.length) return ok(`(Empty file: ${path})`);
         if (offset > content.length) return error(`Error: offset ${offset} is beyond end of file (${content.length} lines)`);
-        const selected: string[] = []; let size = 0;
+        const selected: string[] = []; let size = 0, lineTruncated = false;
         for (let index = offset - 1; index < Math.min(content.length, offset - 1 + limit); index++) {
           signal.throwIfAborted(); const line = `${index + 1}| ${content[index]}`;
           if (size + [...line].length + (selected.length ? 1 : 0) > 128000) {
-            if (!selected.length) return ok([...line].slice(0, 128000).join('') + `\n\n(Line ${offset} truncated; its remaining characters are not shown. Use exec with a targeted command to inspect the omitted content.)\n\n(Showing lines ${offset}-${offset} of ${content.length}. Use offset=${offset + 1} to continue.)`);
+            if (!selected.length) { selected.push([...line].slice(0, 128000).join('')); lineTruncated = true; }
             break;
           }
           selected.push(line); size += [...line].length + (selected.length > 1 ? 1 : 0);
         }
         const end = offset - 1 + selected.length;
-        return ok(selected.join('\n') + (end < content.length ? `\n\n(Showing lines ${offset}-${end} of ${content.length}. Use offset=${end + 1} to continue.)` : `\n\n(End of file — ${content.length} lines total)`));
+        return ok(selected.join('\n') + (lineTruncated ? `\n\n(Line ${offset} truncated; its remaining characters are not shown. Use exec with a targeted command to inspect the omitted content.)` : '') + (end < content.length ? `\n\n(Showing lines ${offset}-${end} of ${content.length}. Use offset=${end + 1} to continue.)` : `\n\n(End of file — ${content.length} lines total)`));
       },
     },
     {

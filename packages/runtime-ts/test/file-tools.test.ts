@@ -63,7 +63,7 @@ test('structured patch stages all targets, supports dry run and applies ordered 
 test('UTF-8 text pagination preserves BOM, Unicode and Python splitlines behavior', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-text-contract-'));
   const registry = new ToolRegistry(createFileTools(new WorkspaceFiles({ workspace: directory, allowedDirectory: directory, mediaDirectory: join(directory, 'media'), builtinSkillsDirectory: join(directory, 'builtin') })));
-  const examples = ['\ufefffirst\r\r\nsecond\u2028third\n', '\ufeff', '🙂'.repeat(100) + '\n北京'];
+  const examples = ['\ufefffirst\r\r\nsecond\u2028third\n', '\ufeff', '🙂'.repeat(100) + '\n北京', '🙂'.repeat(128100)];
   try {
     const root = fileURLToPath(new URL('../../../', import.meta.url));
     for (const [index, content] of examples.entries()) {
