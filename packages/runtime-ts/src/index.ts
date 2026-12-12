@@ -30,3 +30,4 @@ export * from './security/network.ts';
 export * from './execution/http.ts';
 export * from './execution/processes.ts';
 export * from './execution/sandbox.ts';
+export * from './tools/registry.ts';
