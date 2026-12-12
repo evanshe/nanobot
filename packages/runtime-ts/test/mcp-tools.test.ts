@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { McpStdioTransport, McpHttpTransport, connectMcpTools, ToolRegistry, OutboundNetworkPolicy } from '@nanobot/runtime';
+
+test('real FastMCP stdio schemas gate execution and protocol cancellation settles the tool', { skip: process.platform === 'win32' ? 'Windows process owner is not enabled' : false, timeout: 8000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-mcp-')), log = join(directory, 'calls'), root = fileURLToPath(new URL('../../../', import.meta.url));
+  const transport = new McpStdioTransport([process.env.NANOBOT_TEST_PYTHON ?? `${root}.venv/bin/python`, fileURLToPath(new URL('./mcp-stdio-fixture.py', import.meta.url)), log], { cwd: directory, environment: { PATH: process.env.PATH, HOME: directory, PYTHONPATH: root } });
+  let registry: ToolRegistry | undefined;
+  try {
+    registry = new ToolRegistry(await connectMcpTools('synthetic', transport));
+    const signal = new AbortController().signal;
+    const accepted = await registry.execute('mcp_synthetic_amount', { value: 4.02, name: '北京' }, signal);
+    assert.equal(accepted.status, 'ok'); assert.equal(accepted.content, 'accepted 4.02 北京');
+    for (const args of [{ value: 4.021, name: '北京' }, { value: 4.02, name: '123' }]) assert.equal((await registry.execute('mcp_synthetic_amount', args, signal)).status, 'error');
+    assert.equal((await readFile(log, 'utf8')).trim().split('\n').length, 1);
+    const controller = new AbortController(), slow = registry.execute('mcp_synthetic_slow', {}, controller.signal); void slow.catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 80)); controller.abort(new Error('cancel MCP operation'));
+    await assert.rejects(slow, /cancel MCP operation/);
+    for (let attempt = 0; attempt < 100 && !(await readFile(log, 'utf8')).includes('slow settled'); attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.match(await readFile(log, 'utf8'), /slow settled/);
+  } finally { await registry?.close(); await transport.close(); await rm(directory, { recursive: true, force: true }); }
+});
+test('MCP HTTP validates every request, parses SSE result before EOF and deletes owned session', { timeout: 5000 }, async () => {
+  let calls = 0, deleted = 0, protocol = '', session = '';
+  const server = createServer(async (request, response) => {
+    if (request.method === 'DELETE') { deleted++; response.writeHead(204); response.end(); return; }
+    const chunks = []; for await (const chunk of request) chunks.push(chunk);
+    const message = JSON.parse(Buffer.concat(chunks).toString());
+    if (message.method === 'initialize') { response.setHeader('mcp-session-id', 'synthetic-session'); response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'local', version: '1' } } })); return; }
+    session = String(request.headers['mcp-session-id']); protocol = String(request.headers['mcp-protocol-version']);
+    if (!message.id) { response.writeHead(202); response.end(); return; }
+    if (message.method === 'tools/list') { response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] } }] } })); return; }
+    calls++;
+    if (message.params.arguments.value === 'hang') { response.writeHead(200, { 'content-type': 'text/event-stream' }); response.write(': still working\n\n'); return; }
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.write(`: keepalive\r\n\r\nevent: message\r\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: message.params.arguments.value }] } })}\r\n\r\n`);
+    // Intentionally retain the SSE connection; a matching result must settle it.
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening'); const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const url = `http://127.0.0.1:${address.port}/mcp`;
+  const denied = new McpHttpTransport(url), transport = new McpHttpTransport(url, { policy: new OutboundNetworkPolicy({ allowedCidrs: ['127.0.0.1/32'] }) });
+  let registry: ToolRegistry | undefined;
+  try {
+    await assert.rejects(connectMcpTools('denied', denied), /Blocked/);
+    registry = new ToolRegistry(await connectMcpTools('local', transport));
+    const result = await registry.execute('mcp_local_echo', { value: 'synthetic echo' }, new AbortController().signal);
+    assert.equal(result.content, 'synthetic echo'); assert.equal(calls, 1); assert.equal(protocol, '2025-03-26'); assert.equal(session, 'synthetic-session');
+    const pending = registry.execute('mcp_local_echo', { value: 'hang' }, new AbortController().signal); void pending.catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 20));
+    await registry.close(); await assert.rejects(pending, /closed/); assert.equal(deleted, 1);
+  } finally { await registry?.close(); await transport.close(); await denied.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test('MCP POST redirects return an error without forwarding tool payload or credentials', async () => {
+  let destinationHits = 0;
+  const destination = createServer((_request, response) => { destinationHits++; response.end('{}'); });
+  destination.listen(0, '127.0.0.1'); await once(destination, 'listening'); const dest = destination.address(); assert.ok(dest && typeof dest !== 'string');
+  const source = createServer((_request, response) => { response.writeHead(307, { location: `http://127.0.0.1:${dest.port}/sensitive` }); response.end(); });
+  source.listen(0, '127.0.0.1'); await once(source, 'listening'); const src = source.address(); assert.ok(src && typeof src !== 'string');
+  const transport = new McpHttpTransport(`http://127.0.0.1:${src.port}/mcp`, { policy: new OutboundNetworkPolicy({ allowedCidrs: ['127.0.0.1/32'] }), headers: { Authorization: 'Bearer synthetic-only' } });
+  try { await assert.rejects(transport.request('tools/call', { name: 'synthetic', arguments: { private: 'synthetic-only' } }), /redirects are not forwarded/); assert.equal(destinationHits, 0); }
+  finally { await transport.close(); source.closeAllConnections(); destination.closeAllConnections(); await Promise.all([new Promise<void>(resolve => source.close(() => resolve())), new Promise<void>(resolve => destination.close(() => resolve()))]); }
+});

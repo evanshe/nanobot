@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import type { Writable } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
 export interface ProcessResult { code: number | null; signal: NodeJS.Signals | null; stdout: Buffer; stderr: Buffer }
@@ -9,6 +10,10 @@ export interface ProcessOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
   input?: string | Buffer;
+  keepStdinOpen?: boolean;
+  onStart?: (stdin: Writable) => void;
+  onStdout?: (chunk: Buffer) => void;
+  retainOutput?: boolean;
 }
 /** Owns POSIX process groups until both root and captured streams have settled. */
 export class ProcessSupervisor {
@@ -40,12 +45,13 @@ export class ProcessSupervisor {
       options.signal?.addEventListener('abort', abort, { once: true });
       if (options.signal?.aborted) abort();
       const timer = options.timeoutMs === undefined ? undefined : setTimeout(() => stop(new Error('Process runtime exceeded')), options.timeoutMs);
-      const capture = (chunks: Buffer[]) => (data: Buffer) => {
+      const capture = (chunks: Buffer[], callback?: (chunk: Buffer) => void) => (data: Buffer) => {
         const available = Math.max(0, maxBytes - size);
-        chunks.push(data.subarray(0, available)); size += data.length;
-        if (size > maxBytes) stop(new Error('Process output exceeds byte budget'));
+        if (options.retainOutput !== false) chunks.push(data.subarray(0, available)); size += data.length;
+        if (size > maxBytes) { stop(new Error('Process output exceeds byte budget')); return; }
+        try { callback?.(data); } catch (error) { stop(error); }
       };
-      child.stdout.on('data', capture(stdout)); child.stderr.on('data', capture(stderr));
+      child.stdout.on('data', capture(stdout, options.onStdout)); child.stderr.on('data', capture(stderr));
       child.once('error', error => { failure ??= error; killTree(); });
       // Descendants may retain the root's pipe descriptors after it exits.
       child.once('exit', killTree);
@@ -58,7 +64,8 @@ export class ProcessSupervisor {
         else resolve({ code, signal, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
       });
       child.stdin.on('error', error => { if ((error as NodeJS.ErrnoException).code !== 'EPIPE') stop(error); });
-      child.stdin.end(options.input);
+      try { options.onStart?.(child.stdin); } catch (error) { stop(error); }
+      if (!options.keepStdinOpen) child.stdin.end(options.input);
     });
     this.#work.add(work);
     void work.then(() => this.#work.delete(work), () => this.#work.delete(work));

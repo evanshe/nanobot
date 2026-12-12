@@ -1,0 +1,171 @@
+import { randomUUID } from 'node:crypto';
+import type { Writable } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
+import type { ConfigObject, Json } from '../config/decoder.ts';
+import { ProcessSupervisor } from '../execution/processes.ts';
+import { ScopedHttpClient } from '../execution/http.ts';
+import { OutboundNetworkPolicy } from '../security/network.ts';
+import type { RuntimeTool } from './registry.ts';
+
+const record = (value: unknown): value is ConfigObject => value !== null && typeof value === 'object' && !Array.isArray(value);
+export interface McpTransport {
+  request(method: string, params: ConfigObject, signal?: AbortSignal): Promise<ConfigObject>;
+  notify(method: string, params: ConfigObject): Promise<void>;
+  close(): Promise<void>;
+}
+export class McpStdioTransport implements McpTransport {
+  readonly #owner = new ProcessSupervisor();
+  readonly #pending = new Map<string, { resolve: (result: ConfigObject) => void; reject: (error: unknown) => void }>();
+  readonly #completion: Promise<unknown>;
+  readonly #decoder = new StringDecoder('utf8');
+  #stdin!: Writable;
+  #buffer = '';
+  #closed = false;
+  constructor(argv: readonly string[], options: { cwd: string; environment?: NodeJS.ProcessEnv; maxBytes?: number }) {
+    // Environment is explicit, never the gateway's full secret-bearing environment.
+    const env = options.environment ?? { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG };
+    this.#completion = this.#owner.run(argv, { cwd: options.cwd, env, maxOutputBytes: options.maxBytes ?? 64 * 1024 * 1024, retainOutput: false, keepStdinOpen: true, onStart: stdin => { this.#stdin = stdin; }, onStdout: data => this.#receive(data) });
+    void this.#completion.then(() => this.#fail(new Error('MCP process exited')), error => this.#fail(error));
+  }
+  #fail(error: unknown): void { this.#closed = true; for (const pending of this.#pending.values()) pending.reject(error); this.#pending.clear(); }
+  #receive(data: Buffer): void {
+    this.#buffer += this.#decoder.write(data);
+    if (Buffer.byteLength(this.#buffer) > 8 * 1024 * 1024) throw new Error('MCP message exceeds byte budget');
+    for (let newline; (newline = this.#buffer.indexOf('\n')) >= 0;) {
+      const line = this.#buffer.slice(0, newline).replace(/\r$/, ''); this.#buffer = this.#buffer.slice(newline + 1);
+      if (!line) continue;
+      const message: unknown = JSON.parse(line);
+      if (!record(message) || message.jsonrpc !== '2.0') throw new Error('Invalid MCP JSON-RPC frame');
+      if (message.id !== undefined && (message.result !== undefined || message.error !== undefined)) {
+        const pending = this.#pending.get(String(message.id)); if (!pending) continue;
+        this.#pending.delete(String(message.id));
+        if (message.error !== undefined) pending.reject(new Error(`MCP error: ${JSON.stringify(message.error)}`));
+        else if (!record(message.result)) pending.reject(new Error('Invalid MCP result'));
+        else pending.resolve(message.result);
+      } else if (message.id !== undefined) {
+        // No client-side sampling/elicitation/root capabilities are advertised.
+        this.#send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'Method not supported' } });
+      }
+    }
+  }
+  #send(message: ConfigObject): void {
+    if (this.#closed || !this.#stdin || this.#stdin.destroyed) throw new Error('MCP transport is closed');
+    if (this.#stdin.writableLength > 8 * 1024 * 1024) throw new Error('MCP stdin exceeds byte budget');
+    this.#stdin.write(JSON.stringify(message) + '\n');
+  }
+  request(method: string, params: ConfigObject, signal?: AbortSignal): Promise<ConfigObject> {
+    signal = AbortSignal.any([AbortSignal.timeout(30000), ...(signal ? [signal] : [])]);
+    signal.throwIfAborted();
+    if (this.#pending.size >= 1000) return Promise.reject(new Error('MCP pending request budget exceeded'));
+    const id = randomUUID();
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        this.#pending.delete(id);
+        try { this.#send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id, reason: 'Caller cancelled' } }); } catch { /* closed owner already settles requests */ }
+        reject(signal!.reason);
+      };
+      const cleanup = () => signal?.removeEventListener('abort', abort);
+      this.#pending.set(id, { resolve: result => { cleanup(); resolve(result); }, reject: error => { cleanup(); reject(error); } });
+      signal?.addEventListener('abort', abort, { once: true });
+      try { this.#send({ jsonrpc: '2.0', id, method, params }); if (signal?.aborted) abort(); }
+      catch (error) { this.#pending.delete(id); cleanup(); reject(error); }
+    });
+  }
+  async notify(method: string, params: ConfigObject): Promise<void> { this.#send({ jsonrpc: '2.0', method, params }); }
+  async close(): Promise<void> { this.#fail(new Error('MCP transport closed')); await this.#owner.close(); await Promise.allSettled([this.#completion]); }
+}
+export class McpHttpTransport implements McpTransport {
+  readonly #client: ScopedHttpClient;
+  readonly #url: string;
+  readonly #headers: Readonly<Record<string, string>>;
+  readonly #policy: OutboundNetworkPolicy;
+  #closed = false;
+  #closing: Promise<void> | undefined;
+  #session: string | undefined;
+  #protocol: string | undefined;
+  constructor(url: string, options: { policy?: OutboundNetworkPolicy; headers?: Readonly<Record<string, string>> } = {}) {
+    this.#url = url; this.#policy = options.policy ?? new OutboundNetworkPolicy(); this.#client = new ScopedHttpClient(this.#policy); this.#headers = { ...options.headers };
+  }
+  async #send(method: string, params: ConfigObject, id?: string, signal?: AbortSignal): Promise<ConfigObject> {
+    if (this.#closed) throw new Error('MCP transport is closed');
+    const headers: Record<string, string> = { ...this.#headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+    if (this.#session) headers['mcp-session-id'] = this.#session;
+    if (this.#protocol) headers['mcp-protocol-version'] = this.#protocol;
+    const decoder = new StringDecoder('utf8'); let line = '', skipLf = false, firstText = true, message: ConfigObject | undefined;
+    let dataLines: string[] = [];
+    const response = await this.#client.request(this.#url, {
+      method: 'POST', headers, signal, body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, params }),
+      stopWhen: chunk => {
+        let text = decoder.write(chunk);
+        if (firstText && text) { firstText = false; text = text.replace(/^\uFEFF/, ''); }
+        for (const char of text) {
+          if (skipLf) { skipLf = false; if (char === '\n') continue; }
+          if (char !== '\r' && char !== '\n') { line += char; continue; }
+          skipLf = char === '\r';
+          if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+          if (line === '' && dataLines.length) {
+            const value: unknown = JSON.parse(dataLines.join('\n')); dataLines = [];
+            if (record(value) && value.id === id && (value.result !== undefined || value.error !== undefined)) { message = value; return true; }
+          }
+          line = '';
+        }
+        return false;
+      },
+    });
+    if (response.status >= 300) throw new Error(`MCP HTTP ${response.status}; redirects are not forwarded`);
+    const session = response.headers['mcp-session-id']; if (typeof session === 'string') this.#session = session;
+    if (!id) return {};
+    const value: unknown = message ?? JSON.parse(response.body.toString());
+    if (!record(value) || value.jsonrpc !== '2.0' || value.id !== id) throw new Error('Invalid MCP response');
+    if (value.error !== undefined) throw new Error(`MCP error: ${JSON.stringify(value.error)}`);
+    if (!record(value.result)) throw new Error('Invalid MCP result');
+    if (method === 'initialize' && typeof value.result.protocolVersion === 'string') this.#protocol = value.result.protocolVersion;
+    return value.result;
+  }
+  request(method: string, params: ConfigObject, signal?: AbortSignal): Promise<ConfigObject> { return this.#send(method, params, randomUUID(), signal); }
+  async notify(method: string, params: ConfigObject): Promise<void> { await this.#send(method, params); }
+  close(): Promise<void> {
+    if (this.#closing) return this.#closing;
+    this.#closed = true; this.#client.close();
+    this.#closing = (async () => {
+      if (!this.#session) return;
+      const cleanup = new ScopedHttpClient(this.#policy);
+      try { await cleanup.request(this.#url, { method: 'DELETE', headers: { ...this.#headers, 'mcp-session-id': this.#session, ...(this.#protocol ? { 'mcp-protocol-version': this.#protocol } : {}) }, maxBytes: 4096, timeoutMs: 2000 }); }
+      catch { /* Remote session deletion is best effort after local ownership settles. */ }
+      finally { cleanup.close(); }
+    })();
+    return this.#closing;
+  }
+}
+export async function connectMcpTools(serverName: string, transport: McpTransport, signal?: AbortSignal): Promise<RuntimeTool[]> {
+  try {
+    const initialized = await transport.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanobot-runtime-ts', version: '0.0.0' } }, signal);
+    if (!['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'].includes(String(initialized.protocolVersion))) throw new Error('Unsupported MCP protocol version');
+    await transport.notify('notifications/initialized', {});
+    const tools: RuntimeTool[] = [], names = new Set<string>(), cursors = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const result = await transport.request('tools/list', cursor ? { cursor } : {}, signal);
+      if (!Array.isArray(result.tools)) throw new Error('Invalid MCP tools list');
+      for (const definition of result.tools) {
+        if (!record(definition) || typeof definition.name !== 'string' || !record(definition.inputSchema)) throw new Error('Invalid MCP tool definition');
+        const remoteName = definition.name, name = `mcp_${serverName}_${remoteName}`.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_+/g, '_');
+        if (names.has(name)) throw new Error(`MCP tool name collision: ${name}`); names.add(name);
+        tools.push({ name, description: typeof definition.description === 'string' ? definition.description : remoteName, parameters: structuredClone(definition.inputSchema),
+          async execute(args, operationSignal) {
+            const result = await transport.request('tools/call', { name: remoteName, arguments: args }, operationSignal);
+            if (!Array.isArray(result.content)) throw new Error('Invalid MCP tool result');
+            const content: Json = result.content.map(block => record(block) && block.type === 'text' && typeof block.text === 'string' ? block.text : block);
+            return { status: result.isError ? 'error' : 'ok', content: content.every(block => typeof block === 'string') ? content.join('\n') : content };
+          }, close: () => transport.close(),
+        });
+      }
+      if (result.nextCursor !== undefined && typeof result.nextCursor !== 'string') throw new Error('Invalid MCP cursor');
+      cursor = result.nextCursor as string | undefined;
+      if (cursor && cursors.has(cursor)) throw new Error('Repeated MCP cursor'); if (cursor) cursors.add(cursor);
+      if (tools.length > 10000 || cursors.size > 100) throw new Error('MCP discovery exceeds budget');
+    } while (cursor);
+    if (!tools.length) await transport.close();
+    return tools;
+  } catch (error) { await transport.close(); throw error; }
+}
