@@ -338,3 +338,36 @@ Review P2 reproduced using a real FastMCP tool name longer than the provider's 6
 ### Batch 4 first-review correction: unknown MCP side effects
 
 Review P2 reproduced for non-idempotent POST calls whose controlled server recorded the effect and then closed before headers or midway through the response body. MCP transport-loss errors now retain an uncertain-response classification; discovered tools without explicit read-only/idempotent annotations return Python's actionable outcome-unknown warning: the operation may have completed, was not replayed, and its outcome must be checked before retrying to avoid duplicate effects. Stdio process loss also retains this classification. Caller cancellation still propagates rather than being converted to an ordinary tool result, and no automatic replay was added. Two actual HTTP failure regressions prove the warning and exactly one server call. All ten registry/MCP Node cases, both strict TS programs and diff checks passed; before/after evidence remains under `/tmp/nanobot-stage4-review-outcome-{before,after}.log`.
+
+### Batch 4 first-review corrective verification
+
+The ten independently reported findings were corrected in ten ordinary, independently tested and pushed commits, preserving the `09b3a58b1` baseline and each before/after reproduction. The table identifies the correction rather than claiming an independent review pass.
+
+| Priority | Corrected contract | Commit |
+| --- | --- | --- |
+| P1 | Same effective project/authority for loop prompt and tools, plus WebSocket scope persistence | `e974280ab` |
+| P1 | Scope-changing follow-ups retain FIFO ownership and execute separately | `b9833e651` |
+| P1 | Temporary turns exclude memory file capabilities; cron-dependent HEARTBEAT write guard | `0653af41a` |
+| P1 | Recursive embedded-shell path checks | `c8509e1a6` |
+| P1 | Correct line-hint extent for newline-terminated matches | `3895e2f83` |
+| P2 | Verbatim CRLF on empty-text create/rewrite | `829e4b54f` |
+| P2 | Cancellation through a blocked MCP initialized notification | `997ef5695` |
+| P1 | Original object-root schema validation before MCP side effects | `fd0eb2798` |
+| P2 | Python-compatible bounded, hashed MCP names | `a555ad660` |
+| P2 | Unknown non-idempotent response-loss outcome, without replay | `f2d7e7931` |
+
+Final implementation verification at `f2d7e7931` passed the complete Node package: **247 tests, no failures or skips**. Both strict TS programs, all five exporter `--check` commands, Ruff for the new fixtures/oracles, local documentation links and `git diff --check 09b3a58b1` passed. The expanded Python selection below passed **584 tests with 6 conditional platform skips**. Dependency/build evidence from the prior clean install remains applicable because these corrections changed no dependency manifest, lockfile or native implementation. Raw synthetic before/after and final logs remain outside source under `/tmp/nanobot-stage4-review-*.log`.
+
+```bash
+PYTHONPATH="$PWD/tests:$PWD" uv run --no-sync python -m pytest -q \
+  tests/agent/test_workspace_scope.py tests/agent/test_task_cancel.py \
+  tests/agent/test_runner_injections.py tests/agent/test_loop_runner_integration.py \
+  tests/agent/test_loop_recovery.py tests/security/test_workspace_policy.py \
+  tests/security/test_security_network.py tests/tools/test_sandbox_shell_boundary.py \
+  tests/tools/test_sandbox.py tests/tools/test_shell_reap.py \
+  tests/tools/test_exec_platform.py tests/tools/test_mcp_schema_integration.py \
+  tests/tools/test_exec_security.py tests/tools/test_file_edit_coding_enhancements.py \
+  tests/tools/test_edit_enhancements.py tests/tools/test_mcp_tool.py
+```
+
+These corrections do not resolve the earlier-stage deferred findings or expand the supported Linux pilot scope. Production remains Python, unported capabilities remain disabled and batch 5 has not started.
