@@ -70,7 +70,7 @@ export async function buildSandboxArgv(command: string, options: SandboxOptions)
   const executable = await resolveSandboxLauncher(options.backend, options.launcher, [ws, ...rw]);
   if (options.backend === 'bwrap') {
     const optional = ['/bin', '/lib', '/lib64', '/etc/alternatives', '/etc/ssl/certs', '/etc/pki/tls/certs', '/etc/pki/ca-trust', '/etc/crypto-policies', '/etc/resolv.conf', '/etc/ld.so.cache'];
-    return [executable, '--new-session', '--die-with-parent', '--setenv', 'HOME', ws, '--ro-bind', '/usr', '/usr',
+    return [executable, '--unshare-pid', '--new-session', '--die-with-parent', '--setenv', 'HOME', ws, '--ro-bind', '/usr', '/usr',
       ...optional.flatMap(path => ['--ro-bind-try', path, path]), '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', dirname(ws), '--dir', ws, '--bind', ws, ws, '--ro-bind-try', media, media,
       ...ro.flatMap(path => ['--ro-bind-try', path, path]), ...rw.flatMap(path => ['--bind-try', path, path]), '--chdir', cwd, '--', 'sh', '-c', command];
   }
