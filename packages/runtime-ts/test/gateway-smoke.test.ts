@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
+import { once } from 'node:events';
 import { test } from 'node:test';
 import { GatewayCredentials, startGatewayHttp } from '@nanobot/runtime';
 const secret = 'synthetic-bootstrap-secret';
@@ -60,7 +61,7 @@ test('development listener refuses missing authentication configuration', async 
 test('authenticated SQLite reads project complete text turns with Python identities and paging', async () => {
   const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
-  const { spawn } = await import('node:child_process'); const { once } = await import('node:events');
+  const { spawn } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
   const { openSessionStore, GatewayReads, HistoryFact } = await import('@nanobot/runtime');
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-http-')), workspace = join(directory, 'workspace');
