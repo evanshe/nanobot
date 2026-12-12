@@ -53,7 +53,7 @@ const CONTINUATION = 'Continue the interrupted request from the saved conversati
 function recoveryFingerprint(session: SessionRecord): string { return createHash('sha256').update(JSON.stringify({ generation: session.generation, messages: session.messages, metadata: session.metadata })).digest('hex'); }
 export type AgentRecoveryCandidate = { recoveryId: string; canContinue: boolean; key: string; generation: string; phase: string | null; checkpointValid: boolean; pendingInput: boolean; pendingFollowups: number; unfinishedDisplayTurn: boolean; requiresConfirmation: boolean };
 type TurnOptions = DirectTurnOptions & { resume?: boolean; workspaceScope?: WorkspaceScope | null };
-type InboxEntry = { message: InboundMessage; ready: Promise<void>; started: boolean; injected: boolean; durable: boolean; injectable: boolean; rejectedScope: boolean };
+type InboxEntry = { options: TurnOptions; message: InboundMessage; ready: Promise<void>; started: boolean; injected: boolean; durable: boolean; injectable: boolean; rejectedScope: boolean };
 export class AgentLoop {
   readonly #options: AgentLoopOptions; readonly #workspaceScopes: WorkspaceScopeResolver; readonly #publisher: RuntimeEventPublisher<AgentRuntime>;
   readonly #inboxes = new Map<string, InboxEntry[]>();
@@ -191,7 +191,7 @@ export class AgentLoop {
   processMessage(input: InboundMessage, options: DirectTurnOptions = {}): Promise<OutboundMessage<AgentRuntime> | null> {
     const message = cloneRecoveryInbound(input), captured = { ...options, workspaceScope: currentWorkspaceScope() }, key = message.sessionKey;
     if (message.isUserInput && message.content.trim() === '/stop') return this.stopSession(key, { expectedGeneration: message.sessionGeneration ?? undefined }).then(() => ({ channel: message.channel, chatId: message.chatId, content: '', metadata: { ...message.metadata }, event: { kind: 'command_result' as const, command: '/stop', parts: [{ key: 'stop.done', values: {} }], outcome: 'stopped' as const } }));
-    const entry: InboxEntry = { message, ready: Promise.resolve(), started: false, injected: false, durable: false, rejectedScope: false, injectable: options.allowInjection === true && !options.ephemeral && message.isUserInput && !message.content.trimStart().startsWith('/') };
+    const entry: InboxEntry = { options: captured, message, ready: Promise.resolve(), started: false, injected: false, durable: false, rejectedScope: false, injectable: options.allowInjection === true && !options.ephemeral && message.isUserInput && !message.content.trimStart().startsWith('/') };
     const task = this.#serial(key, controller => { entry.started = true; return entry.rejectedScope || entry.injected && entry.durable ? Promise.resolve(null) : this.#turn(message, { ...captured, signal: controller.signal }); }, options.signal, async controller => {
       const inbox = this.#inboxes.get(key) ?? []; inbox.push(entry); this.#inboxes.set(key, inbox);
       entry.ready = (async () => {
@@ -271,6 +271,8 @@ export class AgentLoop {
           await entry.ready; signal.throwIfAborted();
           const input = entry.message;
           if (input.sessionGeneration !== null && input.sessionGeneration !== draft.generation) break;
+          const inputScope = await this.#scopeFor(input, draft, entry.options);
+          if (inputScope.projectPath !== scope.projectPath || inputScope.accessMode !== scope.accessMode || inputScope.sourceChannel !== scope.sourceChannel || JSON.stringify(inputScope.sandboxStatus) !== JSON.stringify(scope.sandboxStatus)) break;
           const extra = await this.#options.runtimeContext?.(input, structuredClone(draft)) ?? [];
           const converted = await context.buildTranscript({ history: [], currentMessage: input.content, currentRole: 'user', media: input.media, runtimeContextBlocks: extra, inputMetadata: inputMetadata(input) }, contextOptions);
           const row = converted.at(-1)!;

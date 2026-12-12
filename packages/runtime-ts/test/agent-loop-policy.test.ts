@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AgentLoop, ContextBuilder, MessageBus, openSessionStore, WorkspaceFiles, ToolRegistry, createFileTools } from '@nanobot/runtime';
+import { AgentLoop, ContextBuilder, MessageBus, openSessionStore, WorkspaceFiles, ToolRegistry, createFileTools, buildWorkspaceScope, withWorkspaceScope } from '@nanobot/runtime';
 import type { AgentRuntime, AgentModel, AgentLoopOptions, ChatResponse, ChatToolCall, ConfigObject } from '@nanobot/runtime';
 const frame = (content: string | null, tool_calls: ChatToolCall[] = []): ChatResponse => ({ content, finish_reason: tool_calls.length ? 'tool_calls' : 'stop', reasoning_content: null, tool_calls, usage: null });
 const call = (name: string, args: ConfigObject, id = name): ChatToolCall => ({ id, name, arguments: args, extra_content: null, provider_specific_fields: null, function_provider_specific_fields: null });
@@ -36,4 +36,34 @@ for (const selection of ['direct project', 'project resolver', 'persisted websoc
       assert.equal(await readFile(join(project, 'demo-2'), 'utf8'), 'controlled project write'); await assert.rejects(readFile(join(agent, 'demo-2')), { code: 'ENOENT' });
     }
   } finally { await runtime.close(); }
+}));
+
+for (const difference of ['project', 'access mode']) test(`queued ${difference} changes form a FIFO injection barrier`, async () => fixture(async (directory, agent, project, builtin) => {
+  const target = difference === 'project' ? project : agent;
+  let started!: () => void, release!: () => void;
+  const reached = new Promise<void>(resolve => { started = resolve; }), held = new Promise<void>(resolve => { release = resolve; });
+  const requests: string[] = [];
+  const runtime = await create(directory, agent, builtin, { chatStream: async request => {
+    const last = request.messages.at(-1)!; requests.push(String(last.content));
+    if (last.role === 'tool') return frame('second answer');
+    if (last.content === 'first input') { started(); await held; return frame('first answer'); }
+    return frame(null, [call('write_file', { path: 'sample', content: 'second scope' }), call('write_file', { path: '../outside', content: 'must be denied' }, 'escape')]);
+  } });
+  try {
+    const firstScope = await buildWorkspaceScope(agent, 'full', { sourceChannel: 'websocket', environment: {} }), secondScope = await buildWorkspaceScope(target, 'restricted', { sourceChannel: 'websocket', environment: {} });
+    const first = withWorkspaceScope(firstScope, () => runtime.loop.processDirect('first input', { sessionKey: 'websocket:barrier', channel: 'websocket', allowInjection: true }));
+    await reached;
+    const second = withWorkspaceScope(secondScope, () => runtime.loop.processDirect('second input', { sessionKey: 'websocket:barrier', channel: 'websocket', allowInjection: true }));
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const row = await runtime.store.state.read('websocket:barrier');
+      if (Array.isArray(row?.metadata.pending_user_followups) && row.metadata.pending_user_followups.length) break;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    release();
+    assert.equal((await first)?.content, 'first answer'); assert.equal((await second)?.content, 'second answer');
+    assert.equal(await readFile(join(target, 'sample'), 'utf8'), 'second scope');
+    if (target !== agent) await assert.rejects(readFile(join(agent, 'sample')), { code: 'ENOENT' });
+    await assert.rejects(readFile(join(directory, 'outside')), { code: 'ENOENT' });
+    assert.deepEqual(requests.slice(0, 2), ['first input', 'second input']);
+  } finally { release(); await runtime.close(); }
 }));
