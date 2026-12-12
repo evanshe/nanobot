@@ -55,7 +55,7 @@ export class ToolRegistry implements AgentTools {
   register(tool: RuntimeTool): void {
     if (this.#closed) throw new Error('Tool registry is closed');
     if (!/^[A-Za-z0-9_-]+$/.test(tool.name) || this.#tools.has(tool.name)) throw new Error(`Invalid or duplicate tool name: ${tool.name}`);
-    this.#tools.set(tool.name, { ...tool, parameters: structuredClone(tool.parameters), execute: tool.execute.bind(tool), close: tool.close?.bind(tool) });
+    this.#tools.set(tool.name, { name: tool.name, description: tool.description, concurrencySafe: tool.concurrencySafe, parameters: structuredClone(tool.parameters), execute: tool.execute.bind(tool), close: tool.close?.bind(tool) });
   }
   get definitions(): readonly ConfigObject[] {
     return [...this.#tools.values()].map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: structuredClone(tool.parameters) } }));

@@ -31,3 +31,4 @@ export * from './execution/http.ts';
 export * from './execution/processes.ts';
 export * from './execution/sandbox.ts';
 export * from './tools/registry.ts';
+export * from './tools/files.ts';

@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { ToolRegistry, WorkspaceFiles, createFileTools, buildWorkspaceScope, withWorkspaceScope } from '@nanobot/runtime';
+import type { ConfigObject } from '@nanobot/runtime';
+
+test('registered file tools preserve scope, text reads, edits, search and cancellation', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-filetools-')), ws = join(directory, 'workspace'), other = join(directory, 'other');
+  await Promise.all([mkdir(ws), mkdir(other)]);
+  const registry = new ToolRegistry(createFileTools(new WorkspaceFiles({ workspace: ws, allowedDirectory: ws, mediaDirectory: join(directory, 'media'), builtinSkillsDirectory: join(directory, 'builtin') })));
+  const signal = new AbortController().signal;
+  const call = (name: string, args: ConfigObject) => registry.execute(name, args, signal);
+  try {
+    assert.equal((await call('write_file', { path: 'sub/a.txt', content: 'first\r\nsecond\r\nsecond\r\n' })).status, 'ok');
+    const read = await call('read_file', { path: 'sub/a.txt', offset: 2, limit: 1 });
+    assert.equal(read.content, '2| second\n\n(Showing lines 2-2 of 3. Use offset=3 to continue.)');
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const oracle = spawnSync(process.env.NANOBOT_TEST_PYTHON ?? `${root}.venv/bin/python`, ['-c', 'import asyncio,json,sys;from pathlib import Path;from nanobot.agent.tools.filesystem import ReadFileTool,ListDirTool;ws=Path(sys.argv[1]);print(json.dumps([asyncio.run(ReadFileTool(workspace=ws,allowed_dir=ws).execute(path="sub/a.txt",offset=2,limit=1)),asyncio.run(ListDirTool(workspace=ws,allowed_dir=ws).execute(path=".",recursive=True))]))', ws], { cwd: root, env: { ...process.env, PYTHONPATH: root }, encoding: 'utf8' });
+    assert.equal(oracle.status, 0, oracle.stderr);
+    assert.deepEqual([read.content, (await call('list_dir', { path: '.', recursive: true })).content], JSON.parse(oracle.stdout));
+    assert.match(String((await call('edit_file', { path: 'sub/a.txt', old_text: 'second', new_text: 'changed' })).content), /Warning/);
+    assert.equal((await call('edit_file', { path: 'sub/a.txt', old_text: 'second', new_text: 'changed', occurrence: 2, expected_replacements: 1 })).status, 'ok');
+    assert.equal(await readFile(join(ws, 'sub/a.txt'), 'utf8'), 'first\r\nsecond\r\nchanged\r\n');
+    assert.match(String((await call('find_files', { glob: '*.txt' })).content), /sub\/a.txt/);
+    assert.equal((await call('grep', { pattern: 'changed' })).content, 'sub/a.txt:3:changed');
+    await writeFile(join(other, 'private'), 'private'); await symlink(join(other, 'private'), join(ws, 'escape'));
+    for (const [name, args] of [['read_file', { path: '../other/private' }], ['write_file', { path: '../other/private', content: 'denied' }], ['read_file', { path: 'escape' }]] as const) assert.equal((await call(name, args)).status, 'error');
+    assert.equal((await call('grep', { pattern: 'private' })).content, 'No matches found.');
+    const scope = await buildWorkspaceScope(other, 'restricted', { environment: {} });
+    assert.equal((await withWorkspaceScope(scope, () => call('write_file', { path: 'scoped', content: 'scope' }))).status, 'ok');
+    assert.equal(await readFile(join(other, 'scoped'), 'utf8'), 'scope');
+    assert.equal((await call('write_file', { path: 'invalid', content: 7 })).status, 'error');
+    const controller = new AbortController(); controller.abort(new Error('cancel before write'));
+    await assert.rejects(registry.execute('write_file', { path: 'cancelled', content: 'denied' }, controller.signal), /cancel before write/);
+    await assert.rejects(readFile(join(ws, 'cancelled')), { code: 'ENOENT' });
+  } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
+});
