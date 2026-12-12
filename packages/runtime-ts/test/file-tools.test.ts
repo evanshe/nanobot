@@ -89,3 +89,17 @@ for (const [content, oldText, expected, status] of [['first\nsecond\n', 'first\n
     assert.equal(python.status, 0, python.stderr); assert.deepEqual(JSON.parse(python.stdout), { error: status === 'error', text: expected });
   } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+for (const initial of [null, '', ' \r\n']) test(`empty-old-text edit preserves supplied CRLF for initial=${JSON.stringify(initial)}`, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-edit-create-')), path = join(directory, 'file.txt'), content = 'alpha\r\nbeta\r\n';
+  const registry = new ToolRegistry(createFileTools(new WorkspaceFiles({ workspace: directory, allowedDirectory: directory, mediaDirectory: join(directory, 'media'), builtinSkillsDirectory: join(directory, 'builtin') })));
+  try {
+    if (initial !== null) await writeFile(path, initial);
+    assert.equal((await registry.execute('edit_file', { path: 'file.txt', old_text: '', new_text: content }, new AbortController().signal)).status, 'ok');
+    assert.equal(await readFile(path, 'utf8'), content);
+    if (initial === null) await rm(path); else await writeFile(path, initial);
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const python = spawnSync(process.env.NANOBOT_TEST_PYTHON ?? `${root}.venv/bin/python`, ['-c', 'import asyncio,sys;from pathlib import Path;from nanobot.agent.tools.filesystem import EditFileTool;ws=Path(sys.argv[1]);result=asyncio.run(EditFileTool(workspace=ws,allowed_dir=ws).execute(path="file.txt",old_text="",new_text=sys.argv[2]));assert not getattr(result,"is_error",False),result', directory, content], { cwd: root, env: { ...process.env, PYTHONPATH: root }, encoding: 'utf8' });
+    assert.equal(python.status, 0, python.stderr); assert.equal(await readFile(path, 'utf8'), content);
+  } finally { await registry.close(); await rm(directory, { recursive: true, force: true }); }
+});

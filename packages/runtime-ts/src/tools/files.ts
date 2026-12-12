@@ -69,7 +69,7 @@ export function createFileTools(files: WorkspaceFiles): RuntimeTool[] {
         const original = text(raw), content = original.replaceAll('\r\n', '\n');
         if (!oldText) {
           if (content.trim()) return error(`Error: Cannot create file — ${args.path} already exists and is not empty.`);
-          await target.write(newText, { createParents: true, signal }); return ok(`Patch applied:\n- ${exists ? 'update' : 'add'} ${args.path}`);
+          await target.write(args.new_text as string, { createParents: true, signal }); return ok(`Patch applied:\n- ${exists ? 'update' : 'add'} ${args.path}`);
         }
         const matches: { start: number; end: number; line: number; lastLine: number }[] = [];
         for (let index = 0; (index = content.indexOf(oldText, index)) >= 0; index += oldText.length) {

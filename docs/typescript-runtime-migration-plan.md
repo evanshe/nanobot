@@ -318,3 +318,7 @@ Review P1 used the existing Python compact-shell symlink fixture: a command foll
 ### Batch 4 first-review correction: edit line-hint extent
 
 Review P1 reproduced for both a unique newline-terminated match incorrectly covering the following line and two repeated newline-terminated matches incorrectly appearing ambiguous. The exact edit matcher now excludes the trailing separator when calculating the covered final line, matching Python `_match_end_line`. Two normal-registry tests compare public Python edit status and actual file contents: an out-of-region hint is denied without mutation, while the second repeated line is selected once. Five Node file-tool cases, focused Python line-hint references, both strict TS programs and diff checks passed. Before/after evidence remains under `/tmp/nanobot-stage4-review-hint-{before,after}.log`.
+
+### Batch 4 first-review correction: empty-text creation newlines
+
+Review P2 reproduced for a missing file, an empty existing file and a whitespace-only existing file: `edit_file(old_text='')` must write the supplied new text verbatim rather than applying replacement-path newline normalization. The create/empty rewrite branch now passes the original string to the authorized write owner. Three normal-registry cases compare actual CRLF bytes against public Python `EditFileTool` behavior. All eight Node file-tool cases, both strict TS programs and diff checks passed; before/after evidence remains under `/tmp/nanobot-stage4-review-crlf-{before,after}.log`.
