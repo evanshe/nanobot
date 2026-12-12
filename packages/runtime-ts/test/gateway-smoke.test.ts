@@ -56,3 +56,55 @@ test('monotonic expiry, capacity, credential clear and process identity protect 
 test('development listener refuses missing authentication configuration', async () => {
   await assert.rejects(startGatewayHttp({ secret: ' ', version: 'same-release' }), /explicit bootstrap secret/);
 });
+
+test('authenticated SQLite reads project complete text turns with Python identities and paging', async () => {
+  const { mkdtemp, mkdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const { spawn } = await import('node:child_process'); const { once } = await import('node:events');
+  const { fileURLToPath } = await import('node:url');
+  const { openSessionStore, GatewayReads, HistoryFact } = await import('@nanobot/runtime');
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-http-')), workspace = join(directory, 'workspace');
+  await mkdir(workspace); const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') });
+  const key = 'websocket:synthetic', session = await store.state.get(key);
+  session.messages.push({ role: 'user', content: 'synthetic one', timestamp: '2026-01-01T00:00:00' });
+  await store.state.prepareInput(session);
+  for (let turn = 0; turn < 2; turn++) await store.state.appendHistory(key, [
+    new HistoryFact('input', { text: `synthetic ${turn}`, input_id: `input-${turn}` }, { turnId: `turn-${turn}`, phase: 'user', sequence: 1, createdAtMs: 1000 + turn * 100 }),
+    new HistoryFact('reasoning', { text: 'synthetic reason' }, { turnId: `turn-${turn}`, phase: 'reasoning', sequence: 2, createdAtMs: 1010 + turn * 100 }),
+    new HistoryFact('answer', { text: 'synthetic answer' }, { turnId: `turn-${turn}`, phase: 'answer', sequence: 3, createdAtMs: 1020 + turn * 100 }),
+    new HistoryFact('completion', { outcome: 'completed' }, { turnId: `turn-${turn}`, phase: 'complete', sequence: 4, createdAtMs: 1030 + turn * 100 }),
+  ], session.generation);
+  const privateSession = await store.state.get('websocket:private'); privateSession.metadata.session_type = 'subagent'; await store.state.prepareInput(privateSession);
+  const gateway = await startGatewayHttp({ secret, version: 'same-release', reads: new GatewayReads(store.state, { defaultWorkspace: workspace, defaultRestrictToWorkspace: true }) });
+  try {
+    const bootstrap = await (await get(`${gateway.url}/webui/bootstrap`, secret)).json();
+    const headers = { Authorization: `Bearer ${bootstrap.api_token}` };
+    const rows = await (await fetch(`${gateway.url}/api/sessions`, { headers })).json();
+    assert.deepEqual(rows.sessions.map((row: { key: string }) => row.key), [key]);
+    assert.equal(rows.sessions[0].path, undefined); assert.equal(rows.sessions[0].metadata, undefined);
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    async function expected(query: object) {
+      const child = spawn(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-read-reference.py', import.meta.url))], { cwd: root, env: { ...process.env, PYTHONPATH: root } });
+      let output = '', errors = ''; child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { errors += data; });
+      child.stdin.end(JSON.stringify({ database: join(store.location.sessionsDirectory, 'sessions.sqlite3'), key, ...query }));
+      const [status] = await once(child, 'close'); assert.equal(status, 0, errors); return JSON.parse(output);
+    }
+    let before: string | undefined;
+    for (let page = 0; page < 2; page++) {
+      const query = new URLSearchParams({ limit: '1', include_model_requests: '1', ...(before ? { before } : {}) });
+      const response = await fetch(`${gateway.url}/api/sessions/${encodeURIComponent(key)}/webui-thread?${query}`, { headers });
+      assert.equal(response.status, 200); const actual = await response.json(); delete actual.workspace_scope;
+      assert.deepEqual(actual, await expected({ limit: 1, ...(before ? { before } : {}) }));
+      before = actual.page.before_cursor;
+    }
+    assert.equal(before, null);
+    for (const suffix of ['?limit=no', '?direction=oldest', '?after=bad&before=bad']) assert.equal((await fetch(`${gateway.url}/api/sessions/${encodeURIComponent(key)}/webui-thread${suffix}`, { headers })).status, 400);
+    assert.equal((await fetch(`${gateway.url}/api/sessions/cli%3Asecret/webui-thread`, { headers })).status, 404);
+    assert.equal((await fetch(`${gateway.url}/api/sessions/websocket%3Aprivate/webui-thread`, { headers })).status, 404);
+    assert.equal((await fetch(`${gateway.url}/api/sessions/websocket%3Amissing/webui-thread`, { headers })).status, 404);
+    assert.equal((await store.state.listSessions()).length, 2);
+    await store.state.appendHistory(key, [new HistoryFact('answer', { text: 'media', media: ['/synthetic/private.png'] }, { turnId: 'media' })], session.generation);
+    const unsupported = await fetch(`${gateway.url}/api/sessions/${encodeURIComponent(key)}/webui-thread`, { headers });
+    assert.equal(unsupported.status, 501); assert.doesNotMatch(await unsupported.text(), /private.png/);
+  } finally { await gateway.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
+});

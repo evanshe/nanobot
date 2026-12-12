@@ -1,0 +1,107 @@
+import { createHash } from 'node:crypto';
+import { object } from '../config/decoder.ts';
+import type { ConfigObject } from '../config/decoder.ts';
+import type { SessionState } from '../session/state.ts';
+import { parseObject } from '../session/records.ts';
+import { HistoryReader, integer, string } from '../session/history.ts';
+import type { HistoryFact, HistoryTurn } from '../session/history.ts';
+import { recoveryStateFromMetadata } from '../session/recovery.ts';
+import { workspaceScopeFromMetadata } from '../security/workspace.ts';
+import type { WorkspaceDefaults } from '../security/workspace.ts';
+export class GatewayReadError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+export function websocketSessionKey(key: string): boolean { return /^websocket:[A-Za-z0-9_:-]{1,64}$/.test(key); }
+const cursor = (turn: number) => Buffer.from(JSON.stringify({ before_turn: turn })).toString('base64url');
+function decodeCursor(value: string): number {
+  try {
+    if (!/^[A-Za-z0-9_-]{1,512}$/.test(value)) throw new Error();
+    const decoded: unknown = JSON.parse(Buffer.from(value, 'base64url').toString());
+    if (!object(decoded) || !Number.isSafeInteger(decoded.before_turn) || Number(decoded.before_turn) < 0 || decoded.position !== undefined && decoded.position !== 0) throw new Error();
+    return Number(decoded.before_turn);
+  } catch { throw new GatewayReadError(400, 'invalid navigation cursor'); }
+}
+const eventForKind: Record<string, string> = { input: 'user_message', answer: 'message', answer_segment: 'stream_end', reasoning: 'message', reasoning_segment: 'reasoning_end', progress: 'message', tool_activity: 'message', file_activity: 'file_edit', completion: 'turn_end', model_request: 'model_request', answer_fragment: 'delta', reasoning_fragment: 'reasoning_delta' };
+function projectFact(key: string, ordinal: number, position: number, fact: HistoryFact): ConfigObject {
+  const event = eventForKind[fact.kind], content = fact.content;
+  if (!event || ['media_paths', 'media', 'media_urls', '_local_media', 'context_graph', 'context_snapshot', 'tool_events', 'source', 'session_message', 'cli_apps', 'mcp_presets', 'session_mentions'].some(name => Object.hasOwn(content, name)) || content.transcript_incomplete === true) throw new GatewayReadError(501, 'history projection requires an unimplemented gateway interface');
+  const chat = key.slice('websocket:'.length), identity = fact.kind === 'input' && typeof content.input_id === 'string' && content.input_id ? `input:${chat}:${content.input_id}` : `turn:${ordinal}:record:${position}`;
+  const result: ConfigObject = { event, chat_id: chat, projection_id: `history-${createHash('sha256').update(`event\0${identity}`).digest('hex').slice(0, 20)}`, created_at_ms: fact.createdAtMs };
+  if (fact.turnId) result.turn_id = fact.turnId;
+  if (fact.phase && ['user', 'reasoning', 'activity', 'answer', 'complete'].includes(fact.phase)) result.turn_phase = fact.phase;
+  if (fact.sequence !== null) result.turn_seq = fact.sequence;
+  if (typeof content.input_id === 'string') result.input_id = content.input_id;
+  if (event === 'user_message') { result.text = typeof content.text === 'string' ? content.text : ''; result.starts_turn = true; }
+  else if (['message', 'delta', 'stream_end', 'reasoning_delta', 'reasoning_end'].includes(event)) {
+    if (typeof content.text === 'string' || event === 'message') result.text = typeof content.text === 'string' ? content.text : '';
+    for (const name of ['stream_id', 'text_from_seq', 'response_input_ids', 'response_sources']) if (content[name] !== undefined) result[name] = content[name];
+    for (const name of ['resuming', 'merge_next', 'side_channel']) if (content[name] === true) result[name] = true;
+    if (content.render_as === 'text') result.render_as = 'text';
+    if (['reasoning', 'progress', 'tool_activity'].includes(fact.kind)) result.kind = fact.kind === 'tool_activity' ? 'tool_hint' : fact.kind;
+  } else if (event === 'file_edit') result.edits = Array.isArray(content.edits) ? content.edits.filter(object) : [];
+  else if (event === 'model_request') {
+    if (typeof content.request_id !== 'string' || !content.request_id || typeof content.run_id !== 'string' || !content.run_id || !Number.isSafeInteger(content.sequence) || Number(content.sequence) < 1 || !['started', 'completed', 'failed', 'cancelled'].includes(String(content.phase))) throw new GatewayReadError(501, 'invalid stored model request');
+    for (const name of ['request_id', 'run_id', 'sequence', 'phase', 'request_usage', 'response_input_ids']) if (content[name] !== undefined) result[name] = content[name];
+  }
+  for (const name of ['latency_ms', 'usage', 'round_usages', 'context_window_tokens', 'outcome', 'failure_kind', 'failure_error_kind', 'failure_attempts', 'failure_message', 'goal_state']) if (content[name] !== undefined && ['message', 'model_request', 'turn_end'].includes(event)) result[name] = content[name];
+  return result;
+}
+/** Read adapter supports bounded complete-turn text history; other projections fail explicitly. */
+export class GatewayReads {
+  readonly #state: SessionState; readonly #defaults: WorkspaceDefaults;
+  constructor(state: SessionState, defaults: WorkspaceDefaults) { this.#state = state; this.#defaults = defaults; }
+  async sessions(signal?: AbortSignal): Promise<ConfigObject> {
+    const rows = await this.#state.snapshot(snapshot => snapshot.all('SELECT s.key,s.created_at,s.updated_at,s.visible_updated_at,s.title,s.preview,s.metadata,coalesce(h.updated_at_ms,0) AS history_time,coalesce(h.preview,\'\') AS history_preview FROM sessions s LEFT JOIN history_heads h ON s.key=h.session_key'), signal);
+    const sessions: ConfigObject[] = [];
+    for (const row of rows) {
+      const key = string(row, 'key'), metadata = parseObject(row.metadata);
+      if (!websocketSessionKey(key) || metadata._webui_preset_draft || metadata.session_type !== undefined && metadata.session_type !== 'conversation') continue;
+      const local = metadata._nanobot_session_preset;
+      const preset = object(local) ? local.base_preset ?? null : metadata._nanobot_model_preset ?? null;
+      const options = object(local) && object(local.overrides) ? local.overrides : object(metadata._nanobot_model_options) ? metadata._nanobot_model_options : {};
+      const activity = integer(row, 'history_time'), visible = typeof row.visible_updated_at === 'string' ? row.visible_updated_at : '';
+      const historyTime = activity ? new Date(activity).toISOString().replace('Z', '').replace(/\.000$/, '') : '';
+      const updated = activity > (Date.parse(visible) || 0) ? historyTime : visible;
+      const result: ConfigObject = { key, created_at: string(row, 'created_at'), updated_at: updated || string(row, 'updated_at'), title: string(row, 'title'), preview: string(row, 'preview') || string(row, 'history_preview'), model_preset: preset, model_options: { reasoning_effort: options.reasoning_effort ?? null, codex_fast_mode: options.codex_fast_mode ?? null }, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), project_locked: true };
+      const recovery = recoveryStateFromMetadata(metadata); if (recovery) result.recovery_state = recovery;
+      const handle = metadata.session_handle; if (object(handle) && typeof handle.id === 'string' && /^handle_[a-f0-9]{32}$/.test(handle.id) && typeof handle.name === 'string' && /^[\p{L}\p{N}_-]+$/u.test(handle.name)) result.handle = { id: handle.id, name: handle.name };
+      sessions.push(result);
+    }
+    sessions.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+    return { sessions };
+  }
+  async thread(key: string, query: URLSearchParams, signal?: AbortSignal): Promise<ConfigObject> {
+    if (!websocketSessionKey(key)) throw new GatewayReadError(404, 'session not found');
+    const rawLimit = query.get('limit');
+    if (rawLimit !== null && rawLimit.trim() && !/^[+-]?\d+$/.test(rawLimit.trim())) throw new GatewayReadError(400, 'invalid limit');
+    if (query.has('direction') && query.get('direction') !== 'latest') throw new GatewayReadError(400, 'invalid direction');
+    if (query.has('after') && (query.has('before') || query.has('direction'))) throw new GatewayReadError(400, 'invalid navigation cursor');
+    const before = query.has('before') ? decodeCursor(query.get('before')!) : undefined, after = query.has('after') ? decodeCursor(query.get('after')!) : undefined;
+    const limit = Math.max(1, Math.min(1000, Number(rawLimit?.trim() || 160)));
+    // Resolve metadata and history in the same read snapshot; never create a session on a read.
+    return this.#state.snapshot(async snapshot => {
+      const row = (await snapshot.all('SELECT metadata FROM sessions WHERE key=?', [key]))[0];
+      if (!row) throw new GatewayReadError(404, 'webui thread not found');
+      const metadata = parseObject(row.metadata);
+      if (metadata.session_type !== undefined && metadata.session_type !== 'conversation' || metadata._webui_preset_draft) throw new GatewayReadError(404, 'webui thread not found');
+      const reader = new HistoryReader(snapshot, key), total = await reader.turnCount(), selected: { turn: HistoryTurn; events: ConfigObject[] }[] = [];
+      let count = 0, bytes = 0, records = 0;
+      for (const turn of await reader.turns({ before: before === undefined ? total : Math.min(before, total), after: after ?? 0, reverse: after === undefined })) {
+        if (records + turn.recordCount > 4000 || bytes + turn.byteCount > 20 * 1024 * 1024) throw new GatewayReadError(501, 'fragmented history paging is not implemented');
+        if (await reader.hasMissingInputReferences(turn.ordinal) || turn.userCount === 0 && await reader.hasNavigationAnswer(turn.ordinal)) throw new GatewayReadError(501, 'canonical history backfill is not implemented');
+        const entries = await reader.readEntries(turn.ordinal), events = entries.map(([position, fact]) => projectFact(key, turn.ordinal, position, fact));
+        selected.push({ turn, events }); records += turn.recordCount; bytes += turn.byteCount; count += Math.max(1, events.length);
+        if (count >= limit) break;
+      }
+      if (!selected.length) throw new GatewayReadError(404, 'webui thread not found');
+      if (after === undefined) selected.reverse();
+      const first = selected[0].turn.ordinal, last = selected.at(-1)!.turn.ordinal;
+      const allEvents = selected.flatMap(item => item.events), completed = [...new Set(allEvents.filter(event => event.event === 'turn_end' && typeof event.turn_id === 'string').map(event => event.turn_id))];
+      const events = query.get('include_model_requests') === '1' ? allEvents : allEvents.filter(event => event.event !== 'model_request');
+      const tail = [...allEvents].reverse().find(event => ['turn_end', 'user_message', 'message', 'delta', 'stream_end', 'reasoning_delta', 'reasoning_end', 'file_edit'].includes(String(event.event)));
+      const pending = tail ? tail.event === 'message' ? ['tool_hint', 'progress', 'reasoning'].includes(String(tail.kind)) : !['turn_end', 'user_message'].includes(String(tail.event)) : false;
+      return { schemaVersion: 3, sessionKey: key, completed_turn_ids: completed, has_pending_tool_calls: pending, active_turn_id: null, projection: 'events', events, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), page: { history_generation: (await reader.revision())![0], before_cursor: first > 0 ? cursor(first) : null, has_more_before: first > 0, after_cursor: last + 1 < total ? cursor(last + 1) : null, has_more_after: last + 1 < total, loaded_event_count: events.length, user_message_offset: await reader.userCountBefore(first) } };
+    }, signal);
+  }
+}

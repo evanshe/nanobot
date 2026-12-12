@@ -1,8 +1,10 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { GatewayCredentials, secretMatches } from './auth.ts';
+import { GatewayReadError } from './reads.ts';
+import type { GatewayReads } from './reads.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number };
+export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -28,6 +30,12 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: [] } };
   let url = '';
   const server = createServer((request, response) => {
+    void dispatch(request, response).catch(error => {
+      if (response.destroyed) return;
+      jsonResponse(response, error instanceof GatewayReadError ? error.status : 500, { error: error instanceof GatewayReadError ? error.message : 'gateway read failed' });
+    });
+  });
+  async function dispatch(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const parsed = new URL(request.url ?? '/', 'http://gateway.invalid');
     if (request.method !== 'GET') { jsonResponse(response, 405, { error: 'Method not allowed' }); return; }
     if (parsed.pathname === '/health') { jsonResponse(response, 503, { status: 'degraded', ready: false, process: 'alive' }); return; }
@@ -42,9 +50,24 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
     if (parsed.pathname.startsWith('/api/')) {
       const values = parsed.searchParams.getAll('token'), token = bearer(request) || (values.length === 1 ? values[0] : '');
       if (!credentials.checkApi(token || '')) { jsonResponse(response, 401, { error: 'Unauthorized' }); return; }
+      const controller = new AbortController();
+      const abort = () => { if (!response.writableEnded) controller.abort(); };
+      response.once('close', abort);
+      try {
+        if (parsed.pathname === '/api/sessions') {
+          if (!options.reads) throw new GatewayReadError(503, 'session manager unavailable');
+          jsonResponse(response, 200, await options.reads.sessions(controller.signal)); return;
+        }
+        const thread = /^\/api\/sessions\/([^/]+)\/webui-thread$/.exec(parsed.pathname);
+        if (thread) {
+          if (!options.reads) throw new GatewayReadError(503, 'session manager unavailable');
+          let key: string; try { key = decodeURIComponent(thread[1]); } catch { throw new GatewayReadError(400, 'invalid session key'); }
+          jsonResponse(response, 200, await options.reads.thread(key, parsed.searchParams, controller.signal)); return;
+        }
+      } finally { response.off('close', abort); }
     }
     jsonResponse(response, 404, { error: 'API route not found' });
-  });
+  }
   server.on('upgrade', (_request, socket) => { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port ?? 0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
   const address = server.address();
