@@ -1,0 +1,33 @@
+# TypeScript gateway Stage 5 acceptance
+
+Python remains the default. Stage 5 is in progress; the TS gateway must not advertise `webui.core.v1` until the required same-release real-client acceptance below passes. The [generated client inventory](typescript-runtime-client-inventory.md) records every HTTP path expression, mutation call and wire action/event declaration found in the shipped WebUI, TUI, channel frontend and shared notification sources. It preserves dynamic expressions rather than guessing their expansions. Generate/check it with `node scripts/inventory_ts_gateway_clients.mjs [--check]` after installing the runtime package's development dependencies.
+
+## Interface checklist and evidence
+
+| Batch | Required observable acceptance | Status |
+| --- | --- | --- |
+| 5.1 | Inventory authenticated bootstrap, terminal probe, all reads/mutations, chat receipts/replay/completion, attachments and media from the actual shipped clients | Source inventory recorded; no real TS gateway acceptance yet |
+| 5.2 | Independently test terminal `protocolVersion` and process `gatewayId`; authenticate bootstrap with configured secret, issue separate API/one-use WS credentials, reject unauthorized and expired credentials, invalidate credentials/identity on restart | Pending |
+| 5.2 | `/api/sessions` and `/api/sessions/{key}/webui-thread` read real SQLite state with correct scope, history projection/paging and no internal paths; remaining inventoried reads require their owning implementation | Pending |
+| 5.3 | Real socket `ready`, correlated `new_chat`/temporary/fork, `attach`, `message`, receipts, user broadcast, stream/reasoning/progress, terminal events and error results; `/stop`; two subscribers cause exactly one execution | Pending |
+| 5.3 | Disconnect/reconnect catches up from persisted display history without executing a second model turn; restart revalidates identity, credentials and cached contract | Pending |
+| 5.4 | Real session/settings/workspace/sidebar/skill mutations persist; all required inventory mutation calls return correlated results and enforce owner authority | Pending |
+| 5.4 | Authenticated attachment ingress/reference ownership, scoped signed media egress, MIME safety and bounded input; expired/cross-owner/out-of-scope requests fail | Pending |
+| 5.5 | Separately launched Python/TS black-box checks with synthetic local provider; installed same-release WebUI/TUI; remote gateway data uses executable assets from local installation | Pending |
+| 5.5 | Explicit opt-in verifies canonical writable config/state/workspace roots disjoint from source, including aliases/ancestor overlap; defaults, background delivery and unported capabilities remain disabled | Pending |
+
+The generated inventory is deliberately a superset: repeated consumers remain separate provenance entries. A matching expression does not establish valid payload, authorization, state durability, event ordering or client rendering. Each acceptance must name its real-gateway test, synthetic inputs and result. No unimplemented request may return an empty success merely to satisfy a client.
+
+## Core and optional capability gates
+
+The existing `webui.core.v1` declaration covers authenticated reads, session/settings mutations, chat events and media. An inventoried call remains required core unless its owning client has a named optional capability gate on both the control and the request. The existing optional names and source of truth are `nanobot/webui/client_contract.py`; binary attachment ingress specifically uses `webui.attachments.binary.v1`. No capability is approved for TS by this inventory. Deferring a required interface needs a real client gate and observable unsupported result before the core acceptance can pass. Never use a package-version mismatch to reject same-protocol connections.
+
+Terminal identity probing is independent of WebUI compatibility. A truthful terminal identity may exist while WebUI reports missing core; this must block WebUI mutation admission. The local installation remains responsible for HTML/JS/CSS when a remote gateway supplies data.
+
+## Existing deferred findings and disabled paths
+
+The earlier-stage findings remain deferred exactly as recorded at the end of the [migration plan](typescript-runtime-migration-plan.md). In particular, affected write-capable confirmed-continuation routes must stay unenabled because Stage 4's recovery ticket does not preserve the accepted authority. Ordinary reconnect and committed-history recovery are separate and still require acceptance. The stdio MCP uncertain-timeout finding remains unresolved; the pilot must not expose that unverified capability. This stage does not authorize broader platform tools, real services, user profiles or credentials, a default switch, or Stage 6 ownership handoff.
+
+## Small-batch execution
+
+Land independently verifiable changes in the order above. After focused checks pass, commit and push each batch, verify the explicit remote migration branch head, and record its evidence before starting the next. Client inventory verification is source evidence only; it must not be described as a usable pilot.
