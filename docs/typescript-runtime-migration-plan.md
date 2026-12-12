@@ -322,3 +322,7 @@ Review P1 reproduced for both a unique newline-terminated match incorrectly cove
 ### Batch 4 first-review correction: empty-text creation newlines
 
 Review P2 reproduced for a missing file, an empty existing file and a whitespace-only existing file: `edit_file(old_text='')` must write the supplied new text verbatim rather than applying replacement-path newline normalization. The create/empty rewrite branch now passes the original string to the authorized write owner. Three normal-registry cases compare actual CRLF bytes against public Python `EditFileTool` behavior. All eight Node file-tool cases, both strict TS programs and diff checks passed; before/after evidence remains under `/tmp/nanobot-stage4-review-crlf-{before,after}.log`.
+
+### Batch 4 first-review correction: MCP initialization cancellation
+
+Review P2 reproduced against a controlled HTTP server that accepted `notifications/initialized` but never returned headers: caller cancellation previously waited for the transport's unrelated default deadline. The MCP notification contract now carries the caller signal through discovery initialization into both transports; stdio checks before sending and HTTP uses the same request cancellation path. The normal connection test aborts the blocked notification, settles within the bounded test window and verifies exactly one session DELETE. All four MCP Node cases, both strict TS programs and diff checks passed; before/after evidence remains under `/tmp/nanobot-stage4-review-notify-{before,after}.log`.

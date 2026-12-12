@@ -67,3 +67,23 @@ test('MCP POST redirects return an error without forwarding tool payload or cred
   try { await assert.rejects(transport.request('tools/call', { name: 'synthetic', arguments: { private: 'synthetic-only' } }), /redirects are not forwarded/); assert.equal(destinationHits, 0); }
   finally { await transport.close(); source.closeAllConnections(); destination.closeAllConnections(); await Promise.all([new Promise<void>(resolve => source.close(() => resolve())), new Promise<void>(resolve => destination.close(() => resolve()))]); }
 });
+
+test('cancelling a blocked initialized notification closes its request and deletes the session', { timeout: 3000 }, async () => {
+  let notifyStarted!: () => void, deleted = 0;
+  const reached = new Promise<void>(resolve => { notifyStarted = resolve; });
+  const server = createServer(async (request, response) => {
+    if (request.method === 'DELETE') { deleted++; response.writeHead(204); response.end(); return; }
+    const chunks = []; for await (const chunk of request) chunks.push(chunk);
+    const message = JSON.parse(Buffer.concat(chunks).toString());
+    if (message.method === 'initialize') { response.setHeader('mcp-session-id', 'blocked-notify-session'); response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'synthetic', version: '1' } } })); }
+    else if (message.method === 'notifications/initialized') notifyStarted();
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening'); const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const transport = new McpHttpTransport(`http://127.0.0.1:${address.port}/mcp`, { policy: new OutboundNetworkPolicy({ allowedCidrs: ['127.0.0.1/32'] }) });
+  const controller = new AbortController(), connecting = connectMcpTools('blocked', transport, controller.signal); void connecting.catch(() => {});
+  try {
+    await reached; controller.abort(new Error('cancel initialized notification'));
+    const outcome = await Promise.race([connecting.then(() => 'unexpected success', () => 'cancelled'), new Promise<string>(resolve => setTimeout(() => resolve('still blocked'), 300))]);
+    assert.equal(outcome, 'cancelled'); assert.equal(deleted, 1);
+  } finally { await transport.close(); await Promise.allSettled([connecting]); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});

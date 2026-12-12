@@ -10,7 +10,7 @@ import type { RuntimeTool } from './registry.ts';
 const record = (value: unknown): value is ConfigObject => value !== null && typeof value === 'object' && !Array.isArray(value);
 export interface McpTransport {
   request(method: string, params: ConfigObject, signal?: AbortSignal): Promise<ConfigObject>;
-  notify(method: string, params: ConfigObject): Promise<void>;
+  notify(method: string, params: ConfigObject, signal?: AbortSignal): Promise<void>;
   close(): Promise<void>;
 }
 export class McpStdioTransport implements McpTransport {
@@ -71,7 +71,7 @@ export class McpStdioTransport implements McpTransport {
       catch (error) { this.#pending.delete(id); cleanup(); reject(error); }
     });
   }
-  async notify(method: string, params: ConfigObject): Promise<void> { this.#send({ jsonrpc: '2.0', method, params }); }
+  async notify(method: string, params: ConfigObject, signal?: AbortSignal): Promise<void> { signal?.throwIfAborted(); this.#send({ jsonrpc: '2.0', method, params }); }
   async close(): Promise<void> { this.#fail(new Error('MCP transport closed')); await this.#owner.close(); await Promise.allSettled([this.#completion]); }
 }
 export class McpHttpTransport implements McpTransport {
@@ -123,7 +123,7 @@ export class McpHttpTransport implements McpTransport {
     return value.result;
   }
   request(method: string, params: ConfigObject, signal?: AbortSignal): Promise<ConfigObject> { return this.#send(method, params, randomUUID(), signal); }
-  async notify(method: string, params: ConfigObject): Promise<void> { await this.#send(method, params); }
+  async notify(method: string, params: ConfigObject, signal?: AbortSignal): Promise<void> { await this.#send(method, params, undefined, signal); }
   close(): Promise<void> {
     if (this.#closing) return this.#closing;
     this.#closed = true; this.#client.close();
@@ -141,7 +141,7 @@ export async function connectMcpTools(serverName: string, transport: McpTranspor
   try {
     const initialized = await transport.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanobot-runtime-ts', version: '0.0.0' } }, signal);
     if (!['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'].includes(String(initialized.protocolVersion))) throw new Error('Unsupported MCP protocol version');
-    await transport.notify('notifications/initialized', {});
+    await transport.notify('notifications/initialized', {}, signal);
     const tools: RuntimeTool[] = [], names = new Set<string>(), cursors = new Set<string>();
     let cursor: string | undefined;
     do {
@@ -167,5 +167,5 @@ export async function connectMcpTools(serverName: string, transport: McpTranspor
     } while (cursor);
     if (!tools.length) await transport.close();
     return tools;
-  } catch (error) { await transport.close(); throw error; }
+  } catch (error) { await transport.close(); signal?.throwIfAborted(); throw error; }
 }
