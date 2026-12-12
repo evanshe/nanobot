@@ -29,4 +29,9 @@ async def slow() -> str:
             stream.write('"slow settled"\n')
 
 
+@server.tool(name="tool-" + "very-long-name-" * 8)
+def long_name(value: str) -> str:
+    return f"long name accepted: {value}"
+
+
 server.run(transport="stdio")

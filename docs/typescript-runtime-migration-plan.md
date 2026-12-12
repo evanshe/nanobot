@@ -330,3 +330,7 @@ Review P2 reproduced against a controlled HTTP server that accepted `notificatio
 ### Batch 4 first-review correction: original tool schema roots
 
 Review P1 reproduced through an actual HTTP MCP server advertising an array-root input schema: overriding its type to object let `{}` execute a real `tools/call`. The registry now validates the original schema without overwriting its root and rejects unsupported non-object parameter roots; MCP discovery rejects input schemas without the required object root. Direct registry and real HTTP discovery regressions both prove zero tool side effects. All eight registry/MCP Node cases, both strict TS programs and diff checks passed. Before/after evidence remains under `/tmp/nanobot-stage4-review-schema-{before,after}.log`; schemas are never weakened to fit a provider declaration.
+
+### Batch 4 first-review correction: bounded MCP names
+
+Review P2 reproduced using a real FastMCP tool name longer than the provider's 64-character limit. Wrapped names now use Python's sanitize-then-limit rule: a 55-character prefix, underscore and eight SHA-1 hex characters; remote invocation still uses the complete original server name. The real stdio regression compares the wrapped name with the Python helper, then successfully invokes that bounded name through the registry. All five MCP Node cases, the exact Python limited-name reference, fixture Ruff, both strict TS programs and diff checks passed. Before/after evidence remains under `/tmp/nanobot-stage4-review-name-{before,after}.log`.

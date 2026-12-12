@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { McpStdioTransport, McpHttpTransport, connectMcpTools, ToolRegistry, OutboundNetworkPolicy } from '@nanobot/runtime';
@@ -15,6 +16,11 @@ test('real FastMCP stdio schemas gate execution and protocol cancellation settle
   try {
     registry = new ToolRegistry(await connectMcpTools('synthetic', transport));
     const signal = new AbortController().signal;
+    const longName = 'tool-' + 'very-long-name-'.repeat(8);
+    const oracle = spawnSync(process.env.NANOBOT_TEST_PYTHON ?? `${root}.venv/bin/python`, ['-c', 'import sys;from nanobot.agent.tools.mcp import _sanitize_mcp_tool_name;print(_sanitize_mcp_tool_name(sys.argv[1]))', `mcp_synthetic_${longName}`], { cwd: root, env: { ...process.env, PYTHONPATH: root }, encoding: 'utf8' });
+    assert.equal(oracle.status, 0, oracle.stderr); const limitedName = oracle.stdout.trim(); assert.equal(limitedName.length, 64);
+    assert.ok(registry.definitions.some(definition => (definition.function as { name: string }).name === limitedName));
+    assert.equal((await registry.execute(limitedName, { value: 'synthetic' }, signal)).content, 'long name accepted: synthetic');
     const accepted = await registry.execute('mcp_synthetic_amount', { value: 4.02, name: '北京' }, signal);
     assert.equal(accepted.status, 'ok'); assert.equal(accepted.content, 'accepted 4.02 北京');
     for (const args of [{ value: 4.021, name: '北京' }, { value: 4.02, name: '123' }]) assert.equal((await registry.execute('mcp_synthetic_amount', args, signal)).status, 'error');

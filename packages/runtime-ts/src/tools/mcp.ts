@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import type { ConfigObject, Json } from '../config/decoder.ts';
@@ -7,6 +7,10 @@ import { ScopedHttpClient } from '../execution/http.ts';
 import { OutboundNetworkPolicy } from '../security/network.ts';
 import type { RuntimeTool } from './registry.ts';
 
+function wrappedToolName(server: string, tool: string): string {
+  const name = `mcp_${server}_${tool}`.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_+/g, '_');
+  return name.length <= 64 ? name : `${name.slice(0, 55)}_${createHash('sha1').update(name).digest('hex').slice(0, 8)}`;
+}
 const record = (value: unknown): value is ConfigObject => value !== null && typeof value === 'object' && !Array.isArray(value);
 export interface McpTransport {
   request(method: string, params: ConfigObject, signal?: AbortSignal): Promise<ConfigObject>;
@@ -150,7 +154,7 @@ export async function connectMcpTools(serverName: string, transport: McpTranspor
       for (const definition of result.tools) {
         if (!record(definition) || typeof definition.name !== 'string' || !record(definition.inputSchema)) throw new Error('Invalid MCP tool definition');
         if (definition.inputSchema.type !== 'object') throw new Error('MCP tool input schema must have object root');
-        const remoteName = definition.name, name = `mcp_${serverName}_${remoteName}`.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_+/g, '_');
+        const remoteName = definition.name, name = wrappedToolName(serverName, remoteName);
         if (names.has(name)) throw new Error(`MCP tool name collision: ${name}`); names.add(name);
         tools.push({ name, description: typeof definition.description === 'string' ? definition.description : remoteName, parameters: structuredClone(definition.inputSchema),
           async execute(args, operationSignal) {
