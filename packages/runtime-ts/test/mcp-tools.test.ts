@@ -114,3 +114,31 @@ test('unsupported MCP input schema roots are rejected before tools/call can prod
     assert.equal(calls, 0); assert.match(String(error), /input schema.*object/);
   } finally { await registry?.close(); await transport.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
+
+for (const failure of ['before headers', 'during body']) test(`non-idempotent MCP response loss is reported as unknown without replay: ${failure}`, async () => {
+  let calls = 0;
+  const server = createServer(async (request, response) => {
+    const chunks = []; for await (const chunk of request) chunks.push(chunk);
+    const message = JSON.parse(Buffer.concat(chunks).toString());
+    if (!message.id) { response.writeHead(202); response.end(); return; }
+    let result: object;
+    if (message.method === 'initialize') result = { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'synthetic', version: '1' } };
+    else if (message.method === 'tools/list') result = { tools: [{ name: 'mutate', inputSchema: { type: 'object' } }] };
+    else {
+      calls++;
+      if (failure === 'during body') { response.writeHead(200, { 'content-type': 'application/json' }); response.write('{"jsonrpc":'); setImmediate(() => response.destroy()); }
+      else request.socket.destroy();
+      return;
+    }
+    response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening'); const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const transport = new McpHttpTransport(`http://127.0.0.1:${address.port}`, { policy: new OutboundNetworkPolicy({ allowedCidrs: ['127.0.0.1/32'] }) });
+  let registry: ToolRegistry | undefined;
+  try {
+    registry = new ToolRegistry(await connectMcpTools('outcome', transport));
+    const result = await registry.execute('mcp_outcome_mutate', {}, new AbortController().signal);
+    assert.equal(result.status, 'error'); assert.match(String(result.content), /outcome is unknown/); assert.match(String(result.content), /may have completed/); assert.match(String(result.content), /not replayed/); assert.match(String(result.content), /avoid duplicate side effects/);
+    await new Promise(resolve => setTimeout(resolve, 20)); assert.equal(calls, 1);
+  } finally { await registry?.close(); await transport.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});

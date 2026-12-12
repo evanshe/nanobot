@@ -3,6 +3,7 @@ import type { Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import { ProcessSupervisor } from '../execution/processes.ts';
+import type { HttpGetResult } from '../execution/http.ts';
 import { ScopedHttpClient } from '../execution/http.ts';
 import { OutboundNetworkPolicy } from '../security/network.ts';
 import type { RuntimeTool } from './registry.ts';
@@ -10,6 +11,9 @@ import type { RuntimeTool } from './registry.ts';
 function wrappedToolName(server: string, tool: string): string {
   const name = `mcp_${server}_${tool}`.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_+/g, '_');
   return name.length <= 64 ? name : `${name.slice(0, 55)}_${createHash('sha1').update(name).digest('hex').slice(0, 8)}`;
+}
+class McpResponseLostError extends Error {
+  constructor(cause: unknown) { super(`MCP response lost (${cause instanceof Error ? cause.name : 'transport failure'})`, { cause }); }
 }
 const record = (value: unknown): value is ConfigObject => value !== null && typeof value === 'object' && !Array.isArray(value);
 export interface McpTransport {
@@ -31,7 +35,7 @@ export class McpStdioTransport implements McpTransport {
     this.#completion = this.#owner.run(argv, { cwd: options.cwd, env, maxOutputBytes: options.maxBytes ?? 64 * 1024 * 1024, retainOutput: false, keepStdinOpen: true, onStart: stdin => { this.#stdin = stdin; }, onStdout: data => this.#receive(data) });
     void this.#completion.then(() => this.#fail(new Error('MCP process exited')), error => this.#fail(error));
   }
-  #fail(error: unknown): void { this.#closed = true; for (const pending of this.#pending.values()) pending.reject(error); this.#pending.clear(); }
+  #fail(error: unknown): void { this.#closed = true; for (const pending of this.#pending.values()) pending.reject(new McpResponseLostError(error)); this.#pending.clear(); }
   #receive(data: Buffer): void {
     this.#buffer += this.#decoder.write(data);
     if (Buffer.byteLength(this.#buffer) > 8 * 1024 * 1024) throw new Error('MCP message exceeds byte budget');
@@ -97,7 +101,8 @@ export class McpHttpTransport implements McpTransport {
     if (this.#protocol) headers['mcp-protocol-version'] = this.#protocol;
     const decoder = new StringDecoder('utf8'); let line = '', skipLf = false, firstText = true, message: ConfigObject | undefined;
     let dataLines: string[] = [];
-    const response = await this.#client.request(this.#url, {
+    let response: HttpGetResult;
+    try { response = await this.#client.request(this.#url, {
       method: 'POST', headers, signal, body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, params }),
       stopWhen: chunk => {
         let text = decoder.write(chunk);
@@ -116,6 +121,10 @@ export class McpHttpTransport implements McpTransport {
         return false;
       },
     });
+    } catch (error) {
+      if (method === 'tools/call' && error instanceof Error && 'code' in error && typeof error.code === 'string' && /^(?:E[A-Z0-9_]+|ABORT_ERR)$/.test(error.code)) throw new McpResponseLostError(error);
+      throw error;
+    }
     if (response.status >= 300) throw new Error(`MCP HTTP ${response.status}; redirects are not forwarded`);
     const session = response.headers['mcp-session-id']; if (typeof session === 'string') this.#session = session;
     if (!id) return {};
@@ -156,9 +165,16 @@ export async function connectMcpTools(serverName: string, transport: McpTranspor
         if (definition.inputSchema.type !== 'object') throw new Error('MCP tool input schema must have object root');
         const remoteName = definition.name, name = wrappedToolName(serverName, remoteName);
         if (names.has(name)) throw new Error(`MCP tool name collision: ${name}`); names.add(name);
+        const replaySafe = record(definition.annotations) && (definition.annotations.readOnlyHint === true || definition.annotations.idempotentHint === true);
         tools.push({ name, description: typeof definition.description === 'string' ? definition.description : remoteName, parameters: structuredClone(definition.inputSchema),
           async execute(args, operationSignal) {
-            const result = await transport.request('tools/call', { name: remoteName, arguments: args }, operationSignal);
+            let result: ConfigObject;
+            try { result = await transport.request('tools/call', { name: remoteName, arguments: args }, operationSignal); }
+            catch (error) {
+              operationSignal.throwIfAborted();
+              if (!replaySafe && error instanceof McpResponseLostError) return { status: 'error', content: '(MCP tool call outcome is unknown; lost its response. The operation may have completed and was not replayed after this failure. Check its outcome before retrying to avoid duplicate side effects.)' };
+              throw error;
+            }
             if (!Array.isArray(result.content)) throw new Error('Invalid MCP tool result');
             const content: Json = result.content.map(block => record(block) && block.type === 'text' && typeof block.text === 'string' ? block.text : block);
             return { status: result.isError ? 'error' : 'ok', content: content.every(block => typeof block === 'string') ? content.join('\n') : content };
