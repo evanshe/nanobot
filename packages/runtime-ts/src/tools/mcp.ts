@@ -149,6 +149,7 @@ export async function connectMcpTools(serverName: string, transport: McpTranspor
       if (!Array.isArray(result.tools)) throw new Error('Invalid MCP tools list');
       for (const definition of result.tools) {
         if (!record(definition) || typeof definition.name !== 'string' || !record(definition.inputSchema)) throw new Error('Invalid MCP tool definition');
+        if (definition.inputSchema.type !== 'object') throw new Error('MCP tool input schema must have object root');
         const remoteName = definition.name, name = `mcp_${serverName}_${remoteName}`.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_+/g, '_');
         if (names.has(name)) throw new Error(`MCP tool name collision: ${name}`); names.add(name);
         tools.push({ name, description: typeof definition.description === 'string' ? definition.description : remoteName, parameters: structuredClone(definition.inputSchema),

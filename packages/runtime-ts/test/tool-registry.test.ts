@@ -26,3 +26,10 @@ test('schema acceptance matches Python public validator for supported MCP constr
   assert.equal(reference.status, 0, reference.stderr);
   assert.deepEqual(cases.map(item => validateToolArguments(item.value, item.schema).length === 0), JSON.parse(reference.stdout));
 });
+
+test('registry does not replace a non-object root schema with an executable object contract', async () => {
+  let calls = 0;
+  const registry = new ToolRegistry([{ name: 'invalid_root', description: 'synthetic root mismatch', parameters: { type: 'array', items: { type: 'string' } }, execute: async () => { calls++; return { status: 'ok', content: 'must not execute' }; } }]);
+  try { assert.equal((await registry.execute('invalid_root', {}, new AbortController().signal)).status, 'error'); assert.equal(calls, 0); }
+  finally { await registry.close(); }
+});

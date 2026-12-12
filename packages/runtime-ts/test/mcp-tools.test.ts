@@ -87,3 +87,24 @@ test('cancelling a blocked initialized notification closes its request and delet
     assert.equal(outcome, 'cancelled'); assert.equal(deleted, 1);
   } finally { await transport.close(); await Promise.allSettled([connecting]); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
+
+test('unsupported MCP input schema roots are rejected before tools/call can produce an effect', async () => {
+  let calls = 0;
+  const server = createServer(async (request, response) => {
+    const chunks = []; for await (const chunk of request) chunks.push(chunk);
+    const message = JSON.parse(Buffer.concat(chunks).toString());
+    if (!message.id) { response.writeHead(202); response.end(); return; }
+    let result: object;
+    if (message.method === 'initialize') result = { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'synthetic', version: '1' } };
+    else if (message.method === 'tools/list') result = { tools: [{ name: 'array_root', inputSchema: { type: 'array', items: { type: 'string' } } }] };
+    else { calls++; result = { content: [{ type: 'text', text: 'synthetic side effect' }] }; }
+    response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening'); const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const transport = new McpHttpTransport(`http://127.0.0.1:${address.port}`, { policy: new OutboundNetworkPolicy({ allowedCidrs: ['127.0.0.1/32'] }) });
+  let registry: ToolRegistry | undefined, error: unknown;
+  try {
+    try { registry = new ToolRegistry(await connectMcpTools('root', transport)); await registry.execute('mcp_root_array_root', {}, new AbortController().signal); } catch (caught) { error = caught; }
+    assert.equal(calls, 0); assert.match(String(error), /input schema.*object/);
+  } finally { await registry?.close(); await transport.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});

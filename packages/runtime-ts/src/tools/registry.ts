@@ -66,7 +66,8 @@ export class ToolRegistry implements AgentTools {
     const tool = this.#tools.get(name);
     if (!tool) return [`Unknown tool: ${name}`];
     if (!args || typeof args !== 'object' || Array.isArray(args)) return ['parameters must be an object'];
-    return validateToolArguments(args, { ...tool.parameters, type: 'object' });
+    if (tool.parameters.type !== undefined && tool.parameters.type !== 'object') return ['Invalid tool schema: parameters root must be object'];
+    return validateToolArguments(args, tool.parameters);
   }
   execute(name: string, args: ConfigObject, signal: AbortSignal): Promise<AgentToolResult> {
     const work = this.#execute(name, args, AbortSignal.any([signal, this.#closing.signal]));
