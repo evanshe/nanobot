@@ -13,7 +13,7 @@ root = Path(__file__).resolve().parents[1] / "packages/runtime-ts/src/gateway"
 supported = {"/stop", "/model", "/help"}
 metadata = [row for row in builtin_command_palette() if row["command"] in supported]
 keys = {"help.title", *(f"palette.{name.removeprefix('/')}.description" for name in supported)}
-outputs = {"command-catalog.json": metadata, "help-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key in keys}}
+outputs = {"status-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key.startswith(("status.", "search."))}, "command-catalog.json": metadata, "help-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key in keys}}
 for name, value in outputs.items():
     path = root / name
     encoded = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
