@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
+from nanobot.agent.memory import _ARCHIVE_TOOL_RESULT
 from nanobot.agent.runner import AgentRunner
 from nanobot.utils import runtime
 
@@ -13,6 +14,7 @@ payload = {name: getattr(runtime, name) for name in (
     'BUDGET_EXHAUSTED_FINALIZATION_PROMPT', 'LENGTH_RECOVERY_PROMPT',
 )}
 payload['MALFORMED_TOOL_CALL_PROMPT'] = AgentRunner._malformed_tool_call_retry_messages([], None)[0]['content']
+payload['MEMORY_ARCHIVE_TOOL_RESULT'] = _ARCHIVE_TOOL_RESULT
 payload['MAX_ITERATIONS'] = (root / 'nanobot/templates/agent/max_iterations_message.md').read_text().strip()
 text = json.dumps(payload, ensure_ascii=False, indent=2) + '\n'
 parser = argparse.ArgumentParser()

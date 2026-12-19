@@ -5,24 +5,12 @@ import { createHash } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
 import type { ConfigObject } from '../config/decoder.ts';
 import { object } from '../config/decoder.ts';
+import { normalizeMemoryHistoryEntry, prepareRawMemoryArchive } from './memory-text.ts';
+export { normalizeMemoryHistoryEntry } from './memory-text.ts';
 import { stripPythonWhitespace } from '../python-text.ts';
 import { canonicalStoragePath } from '../session/location.ts';
 import { atomicPrivateWrite, withNamespaceLock } from '../session/files.ts';
 import { isPathWithin, WorkspaceBoundaryError } from '../security/paths.ts';
-const ws = '[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
-/** The journal's Python strip_think boundary; does not alter earlier display sanitizers. */
-export function normalizeMemoryHistoryEntry(entry: string, maxChars = 64000): string {
-  const tag = '(?:think|thinking|thought)'; let text = entry.replace(new RegExp(`${ws}+$`, 'u'), '');
-  if (text.includes('<')) {
-    text = text.replace(/<(?<tag>think|thinking|thought)>[\s\S]*?<\/\k<tag>>/g, '').replace(new RegExp(`^${ws}*<${tag}>[\\s\\S]*$`, 'u'), '');
-    text = text.replace(new RegExp(`^${ws}*<thinking/>${ws}*`, 'u'), '').replace(new RegExp(`${ws}*<thinking/>${ws}*$`, 'u'), '');
-    text = text.replace(new RegExp(`<${tag}(?![A-Za-z0-9_\\-:>/])`, 'g'), '').replace(new RegExp(`^${ws}*</${tag}>${ws}*`, 'u'), '').replace(new RegExp(`${ws}*</${tag}>${ws}*$`, 'u'), '');
-    text = text.replace(new RegExp(`^${ws}*<\\|?channel\\|?>${ws}*`, 'u'), '');
-    const prefixes = [...new Set(['think', 'thinking', 'thought'].flatMap(value => Array.from({ length: value.length }, (_, index) => value.slice(0, index + 1))))].sort((a, b) => b.length - a.length).join('|');
-    text = text.replace(new RegExp(`(?:</?(?:${prefixes})>?|<\\|?(?:c|ch|cha|chan|chann|channe|channel)(?:\\|?>?)?)$`), '').replace(new RegExp(`^${ws}*<\\|?$`, 'u'), '');
-  }
-  text = stripPythonWhitespace(text); if (maxChars > 0 && text.length > maxChars) { const prefix: string[] = []; for (const char of text) { if (prefix.length === maxChars) return prefix.join('') + '\n... (truncated)'; prefix.push(char); } } return text;
-}
 export type MemoryHistoryEntry = Readonly<{ cursor: number; timestamp: string; content: string; session_key?: string }>;
 const missing = (error: unknown): boolean => error instanceof Error && 'code' in error && error.code === 'ENOENT';
 const validCursor = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -70,9 +58,16 @@ export class MemoryJournal {
     if (this.#closed) throw new Error('memory journal is closed'); if (options.sessionKey !== undefined && (typeof options.sessionKey !== 'string' || options.sessionKey.length > 4096)) throw new TypeError('invalid memory journal session key');
     if (options.maxChars !== undefined && (!Number.isSafeInteger(options.maxChars) || options.maxChars < 1 || options.maxChars > 64000)) throw new RangeError('memory journal entry limit must be within 1..64000');
     const signal = options.signal ? AbortSignal.any([options.signal, this.#controller.signal]) : this.#controller.signal, content = normalizeMemoryHistoryEntry(entry, options.maxChars); signal.throwIfAborted(); if (/[\uD800-\uDFFF]/u.test(content) || options.sessionKey !== undefined && /[\uD800-\uDFFF]/u.test(options.sessionKey)) throw new TypeError('memory journal text must contain well-formed Unicode');
-    const task = this.#append(content, options.sessionKey, signal); this.#operations.add(task); void task.finally(() => this.#operations.delete(task)).catch(() => {}); return task;
+    const task = this.#append([content], options.sessionKey, signal); this.#operations.add(task); void task.finally(() => this.#operations.delete(task)).catch(() => {}); return task;
   }
-  async #append(content: string, sessionKey: string | undefined, signal: AbortSignal): Promise<number> {
+  rawArchive(messages: readonly ConfigObject[], options: { sessionKey?: string; maxChars?: number; signal?: AbortSignal } = {}): Promise<string> {
+    if (this.#closed) throw new Error('memory journal is closed'); if (options.sessionKey !== undefined && (typeof options.sessionKey !== 'string' || options.sessionKey.length > 4096 || /[\uD800-\uDFFF]/u.test(options.sessionKey))) throw new TypeError('invalid memory journal session key');
+    if (options.maxChars !== undefined && (!Number.isSafeInteger(options.maxChars) || options.maxChars < 1 || options.maxChars > 64000)) throw new RangeError('raw archive limit must be within 1..64000');
+    const prepared = prepareRawMemoryArchive(messages, options.maxChars), signal = options.signal ? AbortSignal.any([options.signal, this.#controller.signal]) : this.#controller.signal; signal.throwIfAborted();
+    if (prepared.records.some(content => /[\uD800-\uDFFF]/u.test(content))) throw new TypeError('memory journal text must contain well-formed Unicode');
+    const task = this.#append(prepared.records, options.sessionKey, signal); this.#operations.add(task); void task.finally(() => this.#operations.delete(task)).catch(() => {}); return task.then(() => prepared.checkpoint);
+  }
+  async #append(contents: readonly string[], sessionKey: string | undefined, signal: AbortSignal): Promise<number> {
     if (await canonicalStoragePath(this.#state) !== this.#state) throw new WorkspaceBoundaryError('memory journal state directory changed its approved path');
     const lock = join(this.#state, '.memory-journal-' + createHash('sha256').update(this.#workspace).digest('hex') + '.lock'); await regularLeaf(lock);
     return withNamespaceLock(lock, async () => {
@@ -90,11 +85,10 @@ export class MemoryJournal {
           while (true) { signal.throwIfAborted(); const buffer = Buffer.allocUnsafe(65536), { bytesRead } = await history.read(buffer, 0, buffer.length, position); if (!bytesRead) break; position += bytesRead; pending = Buffer.concat([pending, buffer.subarray(0, bytesRead)]); let newline: number; while ((newline = pending.indexOf(10)) >= 0) { if (newline > 1024 * 1024) throw new Error('memory journal record exceeds the supported scan bound'); inspect(pending.subarray(0, newline)); pending = pending.subarray(newline + 1); } if (pending.length > 1024 * 1024) throw new Error('memory journal record exceeds the supported scan bound'); } if (pending.length) inspect(pending);
         }
       } finally { await history.close(); }
-      const cursor = Math.max(counter ?? 0, last ?? maximum) + 1; if (!validCursor(cursor)) throw new RangeError('memory journal cursor capacity exceeded'); signal.throwIfAborted();
-      const date = this.#clock(), pad = (value: number) => String(value).padStart(2, '0'), timestamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`, record: MemoryHistoryEntry = { cursor, timestamp, content, ...(sessionKey ? { session_key: sessionKey } : {}) };
+      const first = Math.max(counter ?? 0, last ?? maximum) + 1, cursor = first + contents.length - 1; if (!validCursor(first) || !validCursor(cursor)) throw new RangeError('memory journal cursor capacity exceeded'); signal.throwIfAborted();
       // Admission starts here: journal append/sync and cursor replacement drain together before cancellation returns.
       const file = await open(paths.history, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-      try { const info = await file.stat(); if (!info.isFile() || info.nlink !== 1) throw new WorkspaceBoundaryError('memory journal append target is not a regular file without aliases'); await file.writeFile(separator + JSON.stringify(record) + '\n'); await file.sync(); } finally { await file.close(); }
+      try { const info = await file.stat(); if (!info.isFile() || info.nlink !== 1) throw new WorkspaceBoundaryError('memory journal append target is not a regular file without aliases'); for (const [index, content] of contents.entries()) { const date = this.#clock(), pad = (value: number) => String(value).padStart(2, '0'), timestamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`, record: MemoryHistoryEntry = { cursor: first + index, timestamp, content, ...(sessionKey ? { session_key: sessionKey } : {}) }; await file.writeFile((index === 0 ? separator : '') + JSON.stringify(record) + '\n'); } await file.sync(); } finally { await file.close(); }
       await atomicPrivateWrite(paths.cursor, String(cursor)); signal.throwIfAborted(); return cursor;
     }, { signal });
   }
