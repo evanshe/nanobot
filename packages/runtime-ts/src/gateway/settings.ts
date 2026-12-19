@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { saveConfig } from '../config/index.ts';
+import { updateSettingsModel } from './settings-model-update.ts';
 import { migrateSettingsModels } from './settings-model-migration.ts';
 import { developmentModelSnapshot } from './development-model.ts';
 import type { DevelopmentModelBinding } from './development-model.ts';
@@ -41,6 +42,10 @@ export class GatewaySettings {
     return new GatewayRuntimeSettings(this.#configuration).updateAndProject(payload.values, { localBrowser: authority.localBrowser === true, validateChange(before, after) {
       for (const [field, value] of Object.entries(after)) if (!developmentRuntimeFields.has(field) && !isDeepStrictEqual(value, before[field])) throw new GatewayReadError(501, `development runtime change is not implemented: ${field}`);
     } }, config => this.project(config));
+  }
+  updateModel(payload: ConfigObject): Promise<ConfigObject> {
+    const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
+    return this.#configuration.run(async current => { const change = updateSettingsModel(current, payload); developmentModelSnapshot(change.next, binding, { environment: this.#configuration.environment }); developmentModelSnapshot(change.next, binding, { metadata: { _nanobot_session_preset: { base_preset: change.name, overrides: {} } }, environment: this.#configuration.environment }); const result = await this.project(change.next); if (change.changed) await saveConfig(change.next); return result; });
   }
   migrateModels(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
