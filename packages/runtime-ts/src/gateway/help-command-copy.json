@@ -35,6 +35,18 @@
     "vi": "Xem hoặc đổi bộ thiết lập mô hình hiện tại.",
     "id": "Lihat atau ganti preset model saat ini."
   },
+  "palette.status.description": {
+    "en": "Check runtime, provider, and channel status.",
+    "zh-CN": "查看运行、提供商和聊天平台状态",
+    "zh-TW": "檢視執行、提供商和聊天平臺狀態",
+    "fr": "Vérifiez l’état d’exécution, des fournisseurs et des canaux.",
+    "ja": "実行、プロバイダー、チャンネルの状態を確認します。",
+    "ko": "실행, 제공업체 및 채널 상태를 확인합니다.",
+    "es": "Consulta el estado de ejecución, proveedores y canales.",
+    "pt-BR": "Confira o status de execução, provedores e canais.",
+    "vi": "Xem trạng thái chạy, nhà cung cấp và kênh.",
+    "id": "Periksa status eksekusi, penyedia, dan kanal."
+  },
   "palette.stop.description": {
     "en": "Stop the active task in this chat.",
     "zh-CN": "停止此对话正在执行的任务",

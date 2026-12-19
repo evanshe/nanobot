@@ -19,3 +19,16 @@ export async function commitCommandDisplay(state: SessionState, session: Session
   if (exchange || prepared.selection) await state.commitCommand(session, facts, signal);
   return { reply: { event: 'message', ...answer, turn_id: turn, turn_phase: 'answer', turn_seq: sequence, ...(prepared.event.switchedPreset === undefined || prepared.event.switchedPreset === null ? {} : { command_result: { command: prepared.event.command, switched_preset: prepared.event.switchedPreset } }) }, end: { event: 'turn_end', ...completion, turn_id: turn, turn_phase: 'complete', turn_seq: sequence + 1 } };
 }
+
+/** Priority status has display-only input/answer facts, no model exchange or completion. */
+export async function commitStatusDisplay(state: SessionState, session: SessionRecord, prepared: PreparedCommand, content: string, turn: string, signal: AbortSignal, sessionMentions: readonly ConfigObject[] = []): Promise<ConfigObject> {
+  signal.throwIfAborted();
+  const created = Date.now(), answer = { text: prepared.text, side_channel: true }, sequence = session.policy.persist ? 2 : 1;
+  if (session.policy.persist) {
+    const facts = [new HistoryFact('input', { text: content, input_id: `user:${turn}`, ...(sessionMentions.length ? { session_mentions: structuredClone([...sessionMentions]) } : {}) }, { turnId: turn, phase: 'user', sequence: 1, createdAtMs: created }), new HistoryFact('answer', answer, { turnId: turn, phase: 'answer', sequence, createdAtMs: created })];
+    if (session.metadata._webui_preset_draft) await state.appendHistoryAndMutateMetadata(session.key, facts, metadata => { delete metadata._webui_preset_draft; }, session.generation);
+    else await state.appendHistory(session.key, facts, session.generation, { signal });
+  }
+  signal.throwIfAborted();
+  return { event: 'message', ...answer, turn_id: turn, turn_phase: 'answer', turn_seq: sequence };
+}

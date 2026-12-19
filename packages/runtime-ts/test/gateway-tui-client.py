@@ -99,6 +99,13 @@ def run(chat=None, reference=None, replay_reference=False):
                 os.write(master, b"\r")
                 wait_for("nanobot commands:")
                 wait_for("/model [preset]")
+                os.write(master, b"/sta")
+                wait_for("actual status menu", predicate=lambda: any("│ › /status" in row and "Check runtime, provider, and channel status." in row for row in screen.display))
+                os.write(master, b"\t")
+                wait_for("completed status input", predicate=lambda: any(row.strip() == "│ /status" for row in screen.display))
+                os.write(master, b"\r")
+                wait_for("Usage tracking: not available for this provider")
+                wait_for("Tasks: 0 active")
             if args.get("runtimeModelChange"):
                 print(json.dumps({"stage5Phase": "runtime-model"}), flush=True)
                 wait_for(json.loads(sys.stdin.readline())["preset"])
@@ -121,6 +128,9 @@ def run(chat=None, reference=None, replay_reference=False):
             else:
                 os.write(master, b"synthetic installed TUI input\r")
         wait_for("synthetic installed TUI reference answer" if reference or replay_reference else "synthetic installed TUI answer")
+        if chat and args.get("helpSelection"):
+            wait_for("Usage tracking: not available for this provider")
+            wait_for("Tasks: 0 active")
         if reference or replay_reference:
             wait_for(f"@{reference_name}")
         os.write(master, b"\x04")
@@ -154,4 +164,4 @@ if args.get("restart"):
     print(json.dumps({"stage5Phase": "restart", "chat_id": chat_id}), flush=True)
     args["url"] = json.loads(sys.stdin.readline())["url"]
 assert run(chat_id, replay_reference=bool(args.get("sessionReferenceSelection"))) == chat_id
-print(json.dumps({"chat_id": chat_id, "firstRendered": True, "helpRendered": bool(args.get("helpSelection")), "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart"))}))
+print(json.dumps({"chat_id": chat_id, "firstRendered": True, "helpRendered": bool(args.get("helpSelection")), "statusRendered": bool(args.get("helpSelection")), "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart"))}))

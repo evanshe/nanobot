@@ -9,6 +9,15 @@
     "accepts_args": false
   },
   {
+    "command": "/status",
+    "title": "Show status",
+    "description": "Check runtime, provider, and channel status.",
+    "icon": "activity",
+    "arg_hint": "",
+    "lifecycle": "side_channel",
+    "accepts_args": false
+  },
+  {
     "command": "/model",
     "title": "Model",
     "description": "View or switch the current model preset.",

@@ -1,5 +1,5 @@
 import { gatewayCommandRequest } from './help-command.ts';
-import type { GatewayCommandRequest, GatewayHelpCommands } from './help-command.ts';
+import type { GatewayCommandRequest } from './help-command.ts';
 import { webuiQuoteRuntimeContext } from '../session/quote.ts';
 import { randomUUID } from 'node:crypto';
 import { AgentLoopCancellation } from '../agent/loop.ts';
@@ -22,7 +22,7 @@ type TemporaryMessageOptions = { turnId?: string; onAccepted?: () => void; publi
 const disabledTools = ['create_goal', 'update_goal', 'subagent', 'cron'];
 /** Internal WebUI-only owner. The incomplete listener deliberately does not expose it. */
 export class GatewayTemporaryChats {
-  readonly #helpCommands?: Pick<GatewayHelpCommands, 'prepare'>; readonly #sessionAccess?: Pick<GatewaySessionAccess, 'normalizeMentions'>; readonly #modelCommands?: Pick<GatewayModelCommands, 'prepare'>;
+  readonly #sessionAccess?: Pick<GatewaySessionAccess, 'normalizeMentions'>; readonly #modelCommands?: Pick<GatewayModelCommands, 'prepare'>;
   readonly #bus?: MessageBus<AgentRuntime>; readonly #creates = new Map<Promise<string>, object>(); #closed = false;
   readonly #detachPendingWork?: () => void; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #workspace: string;
   readonly #owners = new Map<string, object>(); readonly #known = new Set<string>();
@@ -30,7 +30,7 @@ export class GatewayTemporaryChats {
   readonly #streams = new Map<string, TemporaryDisplayStream>(); readonly #unsubscribeOutbound?: () => void;
   readonly #controllers = new Map<string, Set<AbortController>>();
   readonly #pending = new Map<string, Set<Promise<unknown>>>();
-  constructor(loop: AgentLoop, state: SessionState, workspace: string, bus?: MessageBus<AgentRuntime>, options: { helpCommands?: Pick<GatewayHelpCommands, 'prepare'>; modelCommands?: Pick<GatewayModelCommands, 'prepare'>; sessionAccess?: Pick<GatewaySessionAccess, 'normalizeMentions'> } = {}) { this.#helpCommands = options.helpCommands; this.#modelCommands = options.modelCommands; this.#sessionAccess = options.sessionAccess; this.#bus = bus; this.#detachPendingWork = bus?.admission.registerPendingWork(() => this.#creates.size > 0 || this.#pending.size > 0); this.#loop = loop; this.#state = state; this.#workspace = workspace; this.#unsubscribeOutbound = bus?.subscribeOutbound(message => { this.#streams.get(message.chatId)?.deliver(message); }); }
+  constructor(loop: AgentLoop, state: SessionState, workspace: string, bus?: MessageBus<AgentRuntime>, options: { modelCommands?: Pick<GatewayModelCommands, 'prepare'>; sessionAccess?: Pick<GatewaySessionAccess, 'normalizeMentions'> } = {}) { this.#modelCommands = options.modelCommands; this.#sessionAccess = options.sessionAccess; this.#bus = bus; this.#detachPendingWork = bus?.admission.registerPendingWork(() => this.#creates.size > 0 || this.#pending.size > 0); this.#loop = loop; this.#state = state; this.#workspace = workspace; this.#unsubscribeOutbound = bus?.subscribeOutbound(message => { this.#streams.get(message.chatId)?.deliver(message); }); }
   #checkAdmission(): void { try { this.#bus?.admission.check(); } catch (error) { if (error instanceof RuntimeMaintenanceError) throw new GatewayReadError(503, error.message); throw error; } }
   create(owner: object, trustedWebui: boolean): Promise<string> { const task = this.#create(owner, trustedWebui); this.#creates.set(task, owner); void task.finally(() => this.#creates.delete(task)).catch(() => {}); return task; }
   async #create(owner: object, trustedWebui: boolean): Promise<string> {
@@ -101,12 +101,12 @@ export class GatewayTemporaryChats {
       if (envelope.session_mentions !== undefined && (envelope.webui !== true || !this.#sessionAccess)) throw new GatewayReadError(envelope.webui === true ? 501 : 403, envelope.webui === true ? 'temporary session reference owner is not implemented' : 'session references require an authenticated WebUI presentation');
       if (envelope.quoted_context !== undefined && envelope.webui !== true) throw new GatewayReadError(403, 'quoted context requires an authenticated WebUI presentation');
       if (content.trim() === '/stop') { await this.message(peer, chat, content); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false }); return; }
+      const command = gatewayCommandRequest(content); if (command && command.kind !== 'model') throw new GatewayReadError(501, 'temporary_chat_command_rejected');
       if (this.#active.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
       const receipt = `${chat}\0${turn}`; if (this.#receipts.has(receipt)) throw new GatewayReadError(409, 'turn_id was already accepted');
       if (this.#receipts.size >= 4096) throw new GatewayReadError(503, 'temporary receipt capacity exceeded');
-      const command = gatewayCommandRequest(content);
       if (command !== null) {
-        if (command.kind === 'model' ? !this.#modelCommands : !this.#helpCommands) throw new GatewayReadError(501, 'temporary command owner is not implemented');
+        if (!this.#modelCommands) throw new GatewayReadError(501, 'temporary command owner is not implemented');
         this.#checkAdmission(); this.#active.add(chat); try { await this.#command(peer, chat, content, command, turn, receipt, typeof envelope.locale === 'string' ? envelope.locale : undefined, structuredClone(envelope.session_mentions ?? null)); } finally { this.#active.delete(chat); } return;
       }
       this.#active.add(chat); const stream = new TemporaryDisplayStream(chat, turn, peer, () => !this.#closed && !this.#retired.has(peer) && this.#owners.get(chat) === peer); this.#streams.set(chat, stream); let accepted = false, outcome = 'completed';
@@ -120,13 +120,13 @@ export class GatewayTemporaryChats {
       } finally { unsubscribe(); this.#active.delete(chat); this.#streams.delete(chat); }
     } catch (error) { if (!this.#retired.has(peer)) peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'temporary chat failed', ...correlation, ...(typeof envelope.turn_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(envelope.turn_id) ? { turn_id: envelope.turn_id } : {}), ...(typeof envelope.chat_id === 'string' ? { chat_id: envelope.chat_id } : {}) }); }
   }
-  async #command(peer: ChatPeer, chat: string, content: string, command: GatewayCommandRequest, turn: string, receipt: string, locale?: string, sessionMentions?: unknown): Promise<void> {
+  async #command(peer: ChatPeer, chat: string, content: string, command: Extract<GatewayCommandRequest, { kind: 'model' }>, turn: string, receipt: string, locale?: string, sessionMentions?: unknown): Promise<void> {
     const controller = new AbortController(), controllers = this.#controllers.get(chat) ?? new Set<AbortController>(); controllers.add(controller); this.#controllers.set(chat, controllers);
     const task = (async () => {
       const session = await this.#state.read(`websocket:${chat}`, controller.signal); this.authorize(peer, chat);
       if (!session || session.policy.persist) throw new GatewayReadError(404, 'temporary_chat_unavailable');
       const mentions = sessionMentions == null ? [] : await this.#sessionAccess!.normalizeMentions(sessionMentions, session.key, controller.signal); controller.signal.throwIfAborted(); this.authorize(peer, chat);
-      const prepared = command.kind === 'model' ? await this.#modelCommands!.prepare(session.metadata, command.args, locale) : await this.#helpCommands!.prepare(locale); controller.signal.throwIfAborted(); this.authorize(peer, chat);
+      const prepared = await this.#modelCommands!.prepare(session.metadata, command.args, locale); controller.signal.throwIfAborted(); this.authorize(peer, chat);
       const display = await commitCommandDisplay(this.#state, session, prepared, content, turn, controller.signal, { sessionMentions: mentions });
       controller.signal.throwIfAborted(); this.authorize(peer, chat); this.#receipts.add(receipt);
       peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false }); peer.send({ ...display.reply, chat_id: chat }); peer.send({ ...display.end, chat_id: chat }); peer.send({ event: 'session_updated', chat_id: chat, scope: 'thread' });
