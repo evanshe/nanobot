@@ -20,16 +20,17 @@ function mountStartup(root, course, base) {
       button.setAttribute('aria-pressed', i === source);
     });
     const link = find('.st-file');
-    link.textContent = file.path+' · L'+file.start+'–'+file.end+' ↗';
-    link.href = base+file.path+'#L'+file.start+'-L'+file.end;
-    find('pre').replaceChildren(...file.code.split('\n').map((line,i)=>{
+    link.textContent = file.path+' · L'+file.start+'–'+file.end+(file.local ? '' : ' ↗');
+    if (file.local) link.removeAttribute('href');
+    else link.href = base+file.path+'#L'+file.start+'-L'+file.end;
+    find('.read-file pre').replaceChildren(...file.code.split('\n').map((line,i)=>{
       const span = document.createElement('span');
       span.dataset.line = file.start+i;
       span.classList.toggle('focus-line',file.focus === file.start+i);
       span.textContent = line;
       return span;
     }));
-    find('.st-focus').textContent = '高亮第 '+file.focus+' 行 · 37c2af8ff';
+    find('.st-focus').textContent = '高亮第 '+file.focus+' 行 · '+(file.local ? '实战包源码' : '37c2af8ff');
     find('.st-phases').querySelectorAll('button').forEach((button,i)=>{
       button.setAttribute('aria-pressed', i === active.phase);
     });

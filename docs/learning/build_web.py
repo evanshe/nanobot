@@ -1,9 +1,12 @@
 """Build the offline course from the pinned implementation and its tests."""
+import base64
+import io
 import json
 import re
 import subprocess
 from pathlib import Path
 from textwrap import dedent
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from markdown_it import MarkdownIt
 
@@ -63,15 +66,39 @@ def scenario(i):
     return steps
 
 
+LAB_FILES = [
+    BASE / "run.py", BASE / "labs/__init__.py", BASE / "labs/mcp_server.py",
+    BASE / "labs/skills/daily/SKILL.md",
+    *(BASE / f"labs/lesson{n}.py" for n in range(11, 21)),
+]
+LOCAL = {path.relative_to(BASE.parents[1]).as_posix(): path for path in LAB_FILES}
+
+
+def lab_pack():
+    """Bundle only the explicit exercise sources and guides, with stable timestamps."""
+    output = io.BytesIO()
+    with ZipFile(output, "w") as archive:
+        guides = sorted(BASE.glob("1[1-9]-*.md")) + sorted(BASE.glob("20-*.md"))
+        for path in [BASE / "LOCAL.md", *LAB_FILES, *guides]:
+            name = "README.md" if path.name == "LOCAL.md" else path.relative_to(BASE.parents[1]).as_posix()
+            archive.writestr(ZipInfo(name), path.read_text(encoding="utf-8"), compress_type=ZIP_DEFLATED)
+    return base64.b64encode(output.getvalue()).decode("ascii")
+
+
 def read_reference(ref):
     module, span, focus = ref.strip().split(":")
     path = module if "." in module else f"nanobot/{module}.py"
-    if path not in files:
+    if path in LOCAL:
+        files[path] = LOCAL[path].read_text(encoding="utf-8").splitlines()
+    elif path not in files:
         files[path] = subprocess.check_output(
             ["git", "show", f"{REV}:{path}"], cwd=BASE, text=True
         ).splitlines()
     start, end = map(int, span.split("-"))
-    return snippet(path, start, end, int(focus))
+    result = snippet(path, start, end, int(focus))
+    if path in LOCAL:
+        result["local"] = True
+    return result
 
 
 def read_course(md, number):
@@ -97,7 +124,7 @@ def read_course(md, number):
 
 def build():
     md = MarkdownIt().enable("table")
-    plan = (BASE / "README.md").read_text()
+    plan = (BASE / "README.md").read_text(encoding="utf-8")
     weeks = []
     for section in plan.split("### ")[1:]:
         header, *tasks = section.strip().splitlines()
@@ -108,19 +135,21 @@ def build():
                 days.append(dict(id=len(weeks)*5+len(days)+1, title=title, html=md.renderInline(body)))
         assert len(days) == 5
         weeks.append(dict(title=header[2:], phase=header[0], days=days))
-    graph = (BASE / "map.md").read_text().replace("SOURCE/", URL)
+    graph = (BASE / "map.md").read_text(encoding="utf-8").replace("SOURCE/", URL)
     rows = []
     for row in graph.splitlines():
         if row.startswith("| "):
             cells = [md.renderInline(c.strip()) for c in row.strip("|").split("|")]
             rows.append(dict(zip(("question", "first", "then", "verify"), cells, strict=True)))
     assert len(rows) == 9 and len(weeks) == 6
-    lesson = (BASE / "01-tool-loop.md").read_text().split("\n", 1)[1]
-    return dict(courses={n: read_course(md, n) for n in range(2, 11)}, weeks=weeks, map=rows[1:], sourceUrl=URL, mapHtml=md.render(graph),
+    lesson = (BASE / "01-tool-loop.md").read_text(encoding="utf-8").split("\n", 1)[1]
+    return dict(courses={n: read_course(md, n) for n in range(2, 21)},
+                pack=lab_pack(), setup=md.render((BASE / "LOCAL.md").read_text(encoding="utf-8")),
+                weeks=weeks, map=rows[1:], sourceUrl=URL, mapHtml=md.render(graph),
                 lessonHtml=md.render(lesson), planHtml=md.render(plan.split("### ")[0]),
                 steps=[scenario(i) for i in range(3)])
 
 
 if __name__ == "__main__":
     data = json.dumps(build(), ensure_ascii=False, indent=2)
-    (BASE / "web/content.js").write_text(f"window.LEARN = {data};\n")
+    (BASE / "web/content.js").write_text(f"window.LEARN = {data};\n", encoding="utf-8")

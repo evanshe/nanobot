@@ -43,3 +43,14 @@
   .task > a.open-course{width:100%;padding-left:31px}
   #course-picker{width:100%}
 }
+#local-lab{margin:0 0 18px;padding:14px 18px;border:1px solid #bcded4;border-radius:14px;background:#eef9f6}
+.lab-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.lab-line code{padding:0;background:transparent;font-size:14px;color:#13463d;overflow-wrap:anywhere}
+.lab-line a,.lab-line button{font-size:14px;font-weight:600;border-radius:8px;padding:7px 12px}
+.lab-line button{background:white;color:#066557;border:1px solid #bcded4}
+.lab-line a{margin-left:auto;background:#087560;color:white}
+#local-lab summary{margin-top:8px;color:#355f55;font-size:14px}
+#local-lab pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#local-lab article{overflow-wrap:anywhere}
+.st-file:not([href]){cursor:text;text-decoration:none}
+@media(max-width:660px){.lab-line code{width:100%}.lab-line a{margin-left:0}}
