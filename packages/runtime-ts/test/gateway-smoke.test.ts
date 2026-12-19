@@ -71,6 +71,7 @@ test('authenticated SQLite reads project complete text turns with Python identit
   await store.state.prepareInput(session);
   for (let turn = 0; turn < 2; turn++) await store.state.appendHistory(key, [
     new HistoryFact('input', { text: `synthetic ${turn}`, input_id: `input-${turn}` }, { turnId: `turn-${turn}`, phase: 'user', sequence: 1, createdAtMs: 1000 + turn * 100 }),
+    new HistoryFact('model_request', { request_id: `request-${turn}`, run_id: `run-${turn}`, sequence: 1, phase: 'started', request_usage: null, response_input_ids: [`input-${turn}`], context_graph: { nodes: [{ path: 'AGENTS.md', name: 'AGENTS.md', tokens: 4, state: 'loaded' }, { path: 'skills/SKILL.md', name: 'SKILL.md', tokens: 0, state: 'discovered' }], edges: [{ source: 'AGENTS.md', target: 'skills/SKILL.md' }] } }, { turnId: `turn-${turn}`, phase: 'activity', sequence: 2, createdAtMs: 1005 + turn * 100 }),
     new HistoryFact('reasoning', { text: 'synthetic reason' }, { turnId: `turn-${turn}`, phase: 'reasoning', sequence: 2, createdAtMs: 1010 + turn * 100 }),
     new HistoryFact('answer', { text: 'synthetic answer' }, { turnId: `turn-${turn}`, phase: 'answer', sequence: 3, createdAtMs: 1020 + turn * 100 }),
     new HistoryFact('completion', { outcome: 'completed' }, { turnId: `turn-${turn}`, phase: 'complete', sequence: 4, createdAtMs: 1030 + turn * 100 }),

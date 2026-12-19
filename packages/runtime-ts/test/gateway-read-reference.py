@@ -18,6 +18,6 @@ with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
         result = build_webui_thread_response(
             args["key"], history=reader, limit=args.get("limit"),
             before=args.get("before"), after=args.get("after"),
-            include_model_requests=True,
+            include_model_requests=args.get("include_model_requests", True),
         )
 print(json.dumps(result))

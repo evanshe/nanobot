@@ -10,6 +10,7 @@ import { HistoryFact, HistoryReader } from '../session/history.ts';
 import { stripThink } from '../session/records.ts';
 import type { SessionState } from '../session/state.ts';
 import { projectToolValue } from './tool-events.ts';
+import { gatewayUsage } from './usage.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 type StreamTurn = { turn: string; generation: string; sequence: number; answer: string; reasoning: string; answerStart: number | null; reasoningStart: number | null; ended: boolean; error?: unknown };
@@ -34,8 +35,8 @@ export class GatewayChat {
     const done = new Promise<void>(resolve => this.#barriers.set(id, resolve));
     await this.#bus.publishOutbound({ channel: 'gateway-barrier', chatId: id, content: '', metadata: {} }); await done;
   }
-  async #fact(chat: string, stream: StreamTurn, kind: 'answer_fragment' | 'answer_segment' | 'reasoning_fragment' | 'reasoning_segment' | 'progress' | 'tool_activity', frame: ConfigObject): Promise<void> {
-    const phase = kind.startsWith('reasoning') ? 'reasoning' : ['progress', 'tool_activity'].includes(kind) ? 'activity' : 'answer';
+  async #fact(chat: string, stream: StreamTurn, kind: 'answer_fragment' | 'answer_segment' | 'reasoning_fragment' | 'reasoning_segment' | 'progress' | 'tool_activity' | 'model_request', frame: ConfigObject): Promise<void> {
+    const phase = kind.startsWith('reasoning') ? 'reasoning' : ['progress', 'tool_activity', 'model_request'].includes(kind) ? 'activity' : 'answer';
     const sequence = ++stream.sequence, created = Date.now();
     const { event: _event, ...content } = frame;
     await this.#state.appendHistory(`websocket:${chat}`, [new HistoryFact(kind, content, { turnId: stream.turn, phase, sequence, createdAtMs: created })], stream.generation);
@@ -62,7 +63,10 @@ export class GatewayChat {
       } else if (event.kind === 'progress' && event.reasoningDelta) {
         stream.reasoningStart ??= stream.sequence + 1; stream.reasoning += event.content;
         await this.#fact(message.chatId, stream, 'reasoning_fragment', { event: 'reasoning_delta', text: event.content });
-      } else if (event.kind === 'model_request' && event.phase !== 'started') await this.#endReasoning(message.chatId, stream);
+      } else if (event.kind === 'model_request') {
+        if (event.phase !== 'started') await this.#endReasoning(message.chatId, stream);
+        await this.#fact(message.chatId, stream, 'model_request', { event: 'model_request', request_id: event.requestId, run_id: event.runId, sequence: event.sequence, phase: event.phase, request_usage: gatewayUsage(event.requestUsage), ...(event.phase === 'started' ? { response_input_ids: [...event.responseInputIds ?? []] } : {}), ...(event.usage ? { usage: gatewayUsage(event.usage) } : {}), round_usages: (event.roundUsages ?? []).map(value => gatewayUsage(value)), ...(event.contextWindowTokens === undefined ? {} : { context_window_tokens: event.contextWindowTokens }) });
+      }
       else if (event.kind === 'progress' && event.toolEvents?.length) await this.#fact(message.chatId, stream, event.toolHint ? 'tool_activity' : 'progress', { event: 'message', text: event.content, kind: event.toolHint ? 'tool_hint' : 'progress', tool_events: projectToolValue(event.toolEvents) });
       else if (event.kind === 'progress' && event.content && !event.reasoning) await this.#fact(message.chatId, stream, 'progress', { event: 'message', text: event.content, kind: 'progress' });
     } catch (error) { stream.error = error; await this.#loop.stopSession(`websocket:${message.chatId}`); }

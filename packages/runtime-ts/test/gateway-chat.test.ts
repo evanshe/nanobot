@@ -76,7 +76,7 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
       const { spawn } = await import('node:child_process'); const { fileURLToPath } = await import('node:url'); const root = fileURLToPath(new URL('../../../', import.meta.url));
       const child = spawn(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-read-reference.py', import.meta.url))], { cwd: root, env: { ...process.env, PYTHONPATH: root } });
       let output = '', errors = ''; child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { errors += data; });
-      child.stdin.end(JSON.stringify({ database: join(store.location.sessionsDirectory, 'sessions.sqlite3'), key: forkKey, limit: 160 }));
+      child.stdin.end(JSON.stringify({ database: join(store.location.sessionsDirectory, 'sessions.sqlite3'), key: forkKey, limit: 160, include_model_requests: false }));
       const [status] = await once(child, 'close'); assert.equal(status, 0, errors); const { workspace_scope: _scope, ...actual } = projectedFork; assert.deepEqual(actual, JSON.parse(output));
     }
     const beforeInvalid = (await store.state.listSessions()).length;
@@ -138,11 +138,13 @@ test('persisted streaming reasoning and answer survive disconnect and a full sto
     const path = `/api/sessions/${encodeURIComponent('websocket:' + id)}/webui-thread`;
     const history = await (await fetch(runtime.gateway.url + path, { headers: { Authorization: `Bearer ${owner.token.api_token}` } })).json();
     assert.deepEqual(history.events.map((event: ConfigObject) => event.event), ['user_message', 'reasoning_end', 'stream_end', 'turn_end']);
+    const telemetry = await (await fetch(runtime.gateway.url + path + '?include_model_requests=1', { headers: { Authorization: `Bearer ${owner.token.api_token}` } })).json(), requests = telemetry.events.filter((event: ConfigObject) => event.event === 'model_request');
+    assert.deepEqual(requests.map((event: ConfigObject) => event.phase), ['started', 'completed']); assert.deepEqual(requests[0].response_input_ids, ['user:stream:1']); assert.equal(requests[0].request_id, requests[1].request_id); assert.equal(requests[1].request_usage.request_count, 1); assert.equal(requests[1].context_window_tokens, 10000);
     const { spawn } = await import('node:child_process'); const { fileURLToPath } = await import('node:url');
     const root = fileURLToPath(new URL('../../../', import.meta.url));
     const child = spawn(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-read-reference.py', import.meta.url))], { cwd: root, env: { ...process.env, PYTHONPATH: root } });
     let output = '', errors = ''; child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { errors += data; });
-    child.stdin.end(JSON.stringify({ database: join(runtime.store.location.sessionsDirectory, 'sessions.sqlite3'), key: 'websocket:' + id, limit: 160 }));
+    child.stdin.end(JSON.stringify({ database: join(runtime.store.location.sessionsDirectory, 'sessions.sqlite3'), key: 'websocket:' + id, limit: 160, include_model_requests: false }));
     const [status] = await once(child, 'close'); assert.equal(status, 0, errors);
     const { workspace_scope: _scope, ...projected } = history; assert.deepEqual(projected, JSON.parse(output));
 
@@ -154,6 +156,7 @@ test('persisted streaming reasoning and answer survive disconnect and a full sto
     c.send({ type: 'attach', chat_id: id }); await c.next('attached');
     const restored = await (await fetch(runtime.gateway.url + path, { headers: { Authorization: `Bearer ${fresh.token.api_token}` } })).json();
     assert.deepEqual(restored, history); assert.equal(calls, 1);
+    assert.deepEqual(await (await fetch(runtime.gateway.url + path + '?include_model_requests=1', { headers: { Authorization: `Bearer ${fresh.token.api_token}` } })).json(), telemetry);
     c.send({ type: 'message', chat_id: id, turn_id: 'stream:1', content: 'synthetic streaming input' }); assert.match(String((await c.next('error')).detail), /already accepted/); assert.equal(calls, 1);
   } finally { release(); await runtime.close(); await rm(directory, { recursive: true, force: true }); }
 });
@@ -180,13 +183,13 @@ test('real client tool progress omits binary presentation data while retaining t
     assert.equal(executions, 1); assert.equal(calls, 2); assert.match(modelInputs[1], /data:image\/png;base64,U1lOVEhFVElD/);
     const key = 'websocket:' + client.ready.chat_id, path = `${gateway.url}/api/sessions/${encodeURIComponent(key)}/webui-thread`, headers = { Authorization: `Bearer ${owner.token.api_token}` };
     const thread = await fetch(path, { headers }); assert.equal(thread.status, 200); const history = await thread.json();
-    const activity = history.events.find((event: ConfigObject) => event.trace_detail); assert.ok(activity); assert.equal(activity.tool_events, undefined); assert.deepEqual(activity.projection_receipts, [{ turn_id: history.completed_turn_ids[0], ranges: [[2, 3]] }]);
+    const activity = history.events.find((event: ConfigObject) => event.trace_detail); assert.ok(activity); assert.equal(activity.tool_events, undefined); assert.deepEqual(activity.projection_receipts, [{ turn_id: history.completed_turn_ids[0], ranges: [[4, 5]] }]);
     const ref = activity.trace_detail.ref;
     const detail = await (await fetch(path + '/trace-detail?ref=' + encodeURIComponent(ref), { headers })).json(); assert.equal(detail.events.length, 2);
     const { spawn } = await import('node:child_process'); const { fileURLToPath } = await import('node:url'); const root = fileURLToPath(new URL('../../../', import.meta.url));
     async function expected(trace_ref?: string) {
       const child = spawn(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-read-reference.py', import.meta.url))], { cwd: root, env: { ...process.env, PYTHONPATH: root } });
-      let output = '', errors = ''; child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { errors += data; }); child.stdin.end(JSON.stringify({ database: join(store.location.sessionsDirectory, 'sessions.sqlite3'), key, ...(trace_ref ? { trace_ref } : {}) }));
+      let output = '', errors = ''; child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { errors += data; }); child.stdin.end(JSON.stringify({ database: join(store.location.sessionsDirectory, 'sessions.sqlite3'), key, include_model_requests: false, ...(trace_ref ? { trace_ref } : {}) }));
       const [status] = await once(child, 'close'); assert.equal(status, 0, errors); return JSON.parse(output);
     }
     const { workspace_scope: _scope, ...projected } = history; assert.deepEqual(projected, await expected()); assert.deepEqual(detail, await expected(ref));
