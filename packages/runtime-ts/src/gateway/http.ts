@@ -91,7 +91,9 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
         }
         if (parsed.pathname === '/api/settings/background-style' || parsed.pathname === '/api/settings/background') {
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
-          jsonResponse(response, 200, parsed.pathname.endsWith('background-style') ? await options.settings.backgroundStyle() : await options.settings.background()); return;
+          if (parsed.pathname.endsWith('background-style')) jsonResponse(response, 200, await options.settings.backgroundStyle());
+          else { const body = await options.settings.background(controller.signal); if (!response.destroyed && !controller.signal.aborted) { response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': body.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' }); response.end(body); } }
+          return;
         }
         if (parsed.pathname === '/api/settings/pairing') {
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');

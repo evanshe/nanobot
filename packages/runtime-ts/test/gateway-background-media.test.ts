@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtemp, mkdir, readFile, writeFile, readdir, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { saveConfig } from '@nanobot/runtime';
+import { GatewayConfiguration } from '../src/gateway/configuration.ts';
+import { GatewaySettings } from '../src/gateway/settings.ts';
+import { GatewayBackground } from '../src/gateway/background.ts';
+import { startGatewayHttp } from '../src/gateway/http.ts';
+test('authenticated stored background egress revalidates actual Python PNGs and drains cancellation/close without writes', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-background-egress-')), path = join(directory, 'config.json'), webui = join(directory, 'webui'), image = join(webui, 'background.png'), root = fileURLToPath(new URL('../../../', import.meta.url)); await mkdir(webui);
+  const configuration = new GatewayConfiguration(path, { home: directory, userHome: directory, env: {}, timezone: 'UTC' }); await configuration.run(async config => { config.data.agents.defaults.workspace = directory; await saveConfig(config); });
+  const background = new GatewayBackground(configuration, { temporaryRoot: directory }), settings = await GatewaySettings.create(configuration, { version: '0.4.2', background }), gateway = await startGatewayHttp({ secret: 'synthetic-egress', version: '0.4.2', settings }), url = gateway.url + '/api/settings/background'; let closed = false;
+  async function reference(payload: object) { const child = spawn(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-raster-reference.py', import.meta.url))], { cwd: directory, env: { HOME: directory, PATH: '', PYTHONPATH: root } }); let output = '', errors = ''; child.stdout.on('data', bytes => { output += bytes; }); child.stderr.on('data', bytes => { errors += bytes; }); child.stdin.end(JSON.stringify(payload)); const [status] = await once(child, 'close'); assert.equal(status, 0, errors); return JSON.parse(output); }
+  const until = async (check: () => boolean) => { const deadline = Date.now() + 5000; while (!check()) { if (Date.now() > deadline) throw new Error('background egress fixture timed out'); await new Promise(resolve => setTimeout(resolve, 2)); } };
+  try {
+    assert.equal((await fetch(url)).status, 401); const issued = await (await fetch(gateway.url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic-egress' } })).json(), headers = { Authorization: `Bearer ${issued.api_token}` }; assert.equal((await fetch(url, { headers: { Authorization: 'Bearer synthetic-egress' } })).status, 401); assert.equal((await fetch(url, { headers: { Authorization: `Bearer ${issued.token}` } })).status, 401); assert.equal((await fetch(url, { headers })).status, 404);
+    const fixtures = await reference({ action: 'stored', directory }), outputs: string[] = [];
+    for (const [index, item] of fixtures.cases.entries()) { const input = Buffer.from(index === 0 ? item.data : item.stored, 'base64'); await writeFile(image, input, { mode: 0o600 }); const response = await fetch(url, { headers }); assert.equal(response.status, 200); assert.equal(response.headers.get('content-type'), 'image/png'); assert.equal(response.headers.get('cache-control'), 'no-store'); assert.equal(response.headers.get('x-content-type-options'), 'nosniff'); assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin'); const body = Buffer.from(await response.arrayBuffer()); assert.equal(Number(response.headers.get('content-length')), body.length); outputs.push(body.toString('base64')); assert.deepEqual(await readFile(image), input); }
+    const checked = await reference({ action: 'check', outputs }); assert.equal(checked.checked.length, 8);
+    const original = await readFile(image), concurrent = await Promise.all([fetch(url, { headers }), fetch(url, { headers })]); assert.ok(concurrent.every(response => response.status === 200)); await Promise.all(concurrent.map(response => response.arrayBuffer())); assert.deepEqual(await readFile(image), original);
+    await writeFile(image, 'invalid stored image'); assert.equal((await fetch(url, { headers })).status, 400); await rm(image); await symlink(path, image); assert.equal((await fetch(url, { headers })).status, 501); await rm(image); await writeFile(image, original);
+    const controller = new AbortController(), cancelled = fetch(url, { headers, signal: controller.signal }), cancelCheck = assert.rejects(cancelled, error => error instanceof Error && error.name === 'AbortError'); await until(() => background.activeProcessId !== null); const cancelledPid = background.activeProcessId!; controller.abort(); await cancelCheck; await until(() => background.pendingCount === 0); assert.throws(() => process.kill(cancelledPid, 0), error => error instanceof Error && 'code' in error && error.code === 'ESRCH');
+    const first = fetch(url, { headers }).catch(() => undefined), second = fetch(url, { headers }).catch(() => undefined); await until(() => background.activeProcessId !== null); const closingPid = background.activeProcessId!; await gateway.close(); closed = true; await Promise.all([first, second]); assert.equal(background.pendingCount, 0); assert.throws(() => process.kill(closingPid, 0), error => error instanceof Error && 'code' in error && error.code === 'ESRCH'); assert.deepEqual(await readFile(image), original); assert.ok(!(await readdir(directory)).some(name => name.startsWith('nanobot-raster-'))); t.diagnostic('8 actual Python stored PNG sources plus independent Pillow egress checks; authenticated headers, bounded concurrent reads, abort/close kill owned decoders and retain original file bytes');
+  } finally { if (!closed) await gateway.close(); await settings.drain(); await rm(directory, { recursive: true, force: true }); }
+});

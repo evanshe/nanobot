@@ -4,9 +4,13 @@ import io
 import json
 import struct
 import sys
+import tempfile
 import zlib
+from pathlib import Path
 
 from PIL import Image, ImageOps, PngImagePlugin
+
+from nanobot.webui.background import save_background
 
 
 def pixels(image):
@@ -60,7 +64,14 @@ def fixtures():
 
 args = json.load(sys.stdin)
 cases, animations, bomb = fixtures()
-if args.get("action") == "check":
+if args.get("action") == "stored":
+    with tempfile.TemporaryDirectory(dir=args["directory"]) as temporary:
+        directory = Path(temporary)
+        for item in cases:
+            save_background(directory, base64.b64decode(item["data"]), item["mime"])
+            item["stored"] = base64.b64encode((directory / "background.png").read_bytes()).decode()
+    print(json.dumps({"cases": cases}))
+elif args.get("action") == "check":
     checked = []
     for expected, encoded in zip(cases, args["outputs"], strict=True):
         data = base64.b64decode(encoded)

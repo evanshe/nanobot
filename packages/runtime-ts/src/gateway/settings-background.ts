@@ -13,12 +13,6 @@ export async function settingsBackgroundStyle(config: Configuration): Promise<Co
   const valid = (value: unknown, maximum: number): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= maximum;
   return { blur: object(value) && valid(value.blur, 20) ? value.blur : 5, veil: object(value) && valid(value.veil, 100) ? value.veil : 88 };
 }
-export async function requireAbsentBackground(config: Configuration): Promise<never> {
-  const bytes = await readInstanceBytes(config, ['webui', 'background.png']);
-  if (bytes !== undefined) throw new GatewayReadError(501, 'background raster projection requires an unimplemented sanitization owner');
-  throw new GatewayReadError(404, 'Background not found');
-}
-
 export async function saveSettingsBackgroundStyle(config: Configuration, payload: ConfigObject): Promise<ConfigObject> {
   const { blur, veil } = payload, valid = (value: unknown, maximum: number): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= maximum;
   if (Object.keys(payload).some(key => key !== 'blur' && key !== 'veil') || !valid(blur, 20) || !valid(veil, 100)) throw new GatewayReadError(400, 'Invalid background style');
