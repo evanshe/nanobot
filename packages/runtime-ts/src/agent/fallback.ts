@@ -37,7 +37,7 @@ export class FallbackAgentModel implements AgentModel {
   readonly #candidates: readonly FallbackCandidate[]; readonly #clock: () => number; readonly #attributeSources: boolean; readonly contextWindowTokens: number;
   #failures = 0; #trippedAt: number | null = null;
   constructor(candidates: readonly FallbackCandidate[], options: { clock?: () => number; attributeSources?: boolean } = {}) {
-    if (candidates.length < 2 || candidates.length > 32) throw new RangeError('A fallback chain requires two to thirty-two candidates');
+    if (candidates.length < 1 || candidates.length > 32) throw new RangeError('A model chain requires one to thirty-two candidates');
     for (const candidate of candidates) if (!Number.isSafeInteger(candidate.contextWindowTokens) || candidate.contextWindowTokens <= 0 || !Number.isSafeInteger(candidate.maxTokens) || candidate.maxTokens <= 0) throw new RangeError('Invalid fallback generation budget');
     this.#candidates = Object.freeze(candidates.map(candidate => Object.freeze({ ...candidate }))); this.#attributeSources = options.attributeSources === true; this.#clock = options.clock ?? (() => performance.now()); this.contextWindowTokens = Math.min(...candidates.map(candidate => candidate.contextWindowTokens));
   }
@@ -63,7 +63,7 @@ export class FallbackAgentModel implements AgentModel {
       const supportsImages = candidate.supportsImages !== false, messages = supportsImages ? request.messages : textMessages;
       if (index > 0 && freshImages && !supportsImages) continue;
       if (index === 0 && !supportsImages && containsImageInput(messages)) { last = unsupportedImageResponse(); continue; }
-      if (index === 0 && this.#failures >= 3 && this.#trippedAt !== null && this.#clock() - this.#trippedAt < 60000) continue;
+      if (this.#candidates.length > 1 && index === 0 && this.#failures >= 3 && this.#trippedAt !== null && this.#clock() - this.#trippedAt < 60000) continue;
       if (index > 0 && streamed) { if (last?.error_kind === 'timeout') await resetStream(); else break; }
       if (index > 0 && lastTerminal.status) await events.emit({ ...lastTerminal.status, state: 'cleared', nextRetryAt: null }, signal);
       const terminal: Terminal = {}; lastTerminal = terminal; if (index === 0) { primaryAttempted = true; primaryTerminal = terminal; }

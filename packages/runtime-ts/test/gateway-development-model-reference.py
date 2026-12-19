@@ -36,10 +36,10 @@ async def main():
                 result = {"modelName": runtime.model, "maxTokens": generation.max_tokens, "temperature": generation.temperature, "contextWindowTokens": runtime.context_window_tokens, "modelPreset": runtime.model_preset, **({"reasoningEffort": generation.reasoning_effort} if generation.reasoning_effort is not None else {})}
                 if args.get("chain"):
                     preset = config.resolve_preset(runtime.model_preset)
-                    candidates = [{**result, "contextWindowTokens": preset.context_window_tokens, "provider": "openai", "preset": runtime.model_preset or "", "supportsImages": preset.supports_images}]
+                    candidates = [{**result, "contextWindowTokens": preset.context_window_tokens, "provider": config.get_provider_name(preset=preset), "preset": runtime.model_preset or "", "supportsImages": preset.supports_images}]
                     for raw, fallback in zip(config.agents.defaults.fallback_models, _resolve_fallback_presets(config, preset), strict=True):
                         selected = raw if isinstance(raw, str) else None
-                        candidates.append({"modelName": fallback.model, "maxTokens": fallback.max_tokens, "temperature": fallback.temperature, "contextWindowTokens": fallback.context_window_tokens, "modelPreset": selected, "provider": "openai", "preset": selected or "", "supportsImages": fallback.supports_images, **({"reasoningEffort": fallback.reasoning_effort} if fallback.reasoning_effort is not None else {})})
+                        candidates.append({"modelName": fallback.model, "maxTokens": fallback.max_tokens, "temperature": fallback.temperature, "contextWindowTokens": fallback.context_window_tokens, "modelPreset": selected, "provider": config.get_provider_name(preset=fallback), "preset": selected or "", "supportsImages": fallback.supports_images, **({"reasoningEffort": fallback.reasoning_effort} if fallback.reasoning_effort is not None else {})})
                     result["candidates"] = candidates
                 results.append(result)
             except (ValueError, KeyError):

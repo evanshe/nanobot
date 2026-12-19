@@ -108,7 +108,7 @@ export class GatewaySettings {
   }
   updateProvider(action: 'create' | 'update', payload: ConfigObject): Promise<ConfigObject> {
     if (!this.#providerUpdates) return Promise.reject(new GatewayReadError(501, 'provider settings mutation is not enabled'));
-    return this.#configuration.run(async current => { const change = applySettingsProvider(current, action, payload, { environment: this.#configuration.environment, immutableProviders: this.#activeProviderKeys ?? [] }); this.#modelRuntime?.snapshot(change.next, { environment: this.#configuration.environment }); const result = await this.project(change.next); if (change.createdProvider) result.created_provider = change.createdProvider; if (change.changed) await saveConfig(change.next); return result; });
+    return this.#configuration.run(async current => { const change = applySettingsProvider(current, action, payload, { environment: this.#configuration.environment, immutableProviders: [...new Set([...(this.#activeProviderKeys ?? []), ...this.#modelRuntime?.boundProviderKeys(current, { environment: this.#configuration.environment }) ?? []])], allowActiveLabels: this.#modelRuntime !== undefined }); this.#modelRuntime?.snapshot(change.next, { environment: this.#configuration.environment }); const result = await this.project(change.next); if (change.createdProvider) result.created_provider = change.createdProvider; if (change.changed) await saveConfig(change.next); return result; });
   }
   /** Also usable by a serialized mutation while it owns this same config snapshot. */
   async project(config: Configuration): Promise<ConfigObject> {

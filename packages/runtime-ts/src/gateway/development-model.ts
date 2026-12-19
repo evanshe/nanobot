@@ -1,16 +1,26 @@
 import { ConfigLoadError, resolveConfigEnvVars, Configuration } from '../config/index.ts';
-import type { ModelPresetConfig } from '../config/index.ts';
+import type { ModelPresetConfig, ProviderConfig } from '../config/index.ts';
 import { readSessionModelSelection, SessionModelSelectionError } from '../session/model-selection.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import folding from './casefold.json' with { type: 'json' };
 import { stripPythonWhitespace } from '../agent/skills.ts';
 import { resolveSettingsModelRoute } from './settings-models.ts';
+import { settingsProviderConnection, settingsProviderSpec } from './settings-provider-metadata.ts';
 import { GatewayReadError } from './reads.ts';
 export type DevelopmentModelBinding = Readonly<{ providerBase: string; apiKey: string }>;
 type ModelOptions = { metadata?: ConfigObject; hasMedia?: boolean; environment?: Readonly<Record<string, string | undefined>> };
 export type DevelopmentModelSnapshot = Readonly<{ modelName: string; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset: string | null; runtimeId: string }>;
 function resolvedEnvironment(input: Configuration, options: ModelOptions): Configuration {
   try { return resolveConfigEnvVars(input, { ...options.environment }); } catch (error) { if (error instanceof ConfigLoadError) throw new GatewayReadError(400, 'configuration environment reference is not set'); throw error; }
+}
+function boundConnection(name: string | undefined, connection: ProviderConfig | null | undefined, binding: DevelopmentModelBinding): ProviderConfig {
+  if (!name || name !== 'openai' && settingsProviderSpec(name) || !connection || connection.apiBase?.replace(/\/+$/, '') !== binding.providerBase.replace(/\/+$/, '') || connection.apiKey !== binding.apiKey) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
+  const api = connection.api; if (api && (api.supportedApis.length !== 1 || api.supportedApis[0] !== 'chat_completions' || api.preferredApi !== null && api.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'development model API families other than chat completions are not implemented');
+  if (connection.useProxy || connection.thinkingStyle || [connection.extraHeaders, connection.extraBody, connection.extraQuery].some(value => value && Object.keys(value).length)) throw new GatewayReadError(501, 'bound development request overrides are not implemented'); return connection;
+}
+/** Only logical names may vary; these connections share the operator's exact bound transport. */
+export function developmentBoundProviderKeys(input: Configuration, binding: DevelopmentModelBinding, options: ModelOptions = {}): readonly string[] {
+  const config = resolvedEnvironment(input, options), result: string[] = []; for (const name of Object.keys(config.data.providers)) { try { boundConnection(name, settingsProviderConnection(config, name), binding); result.push(name); } catch (error) { if (!(error instanceof GatewayReadError)) throw error; } } return result;
 }
 function legacyPreset(config: Configuration): ModelPresetConfig { const defaults = config.data.agents.defaults; return { model: defaults.model, provider: defaults.provider, maxTokens: defaults.maxTokens, temperature: defaults.temperature, contextWindowTokens: defaults.contextWindowTokens, supportsImages: defaults.supportsImages, reasoningEffort: defaults.reasoningEffort, api: defaults.api, codexFastMode: null, extraHeaders: null, extraBody: null, extraQuery: null }; }
 export function resolveSessionPresetName(config: Configuration, name: string): string {
@@ -29,31 +39,31 @@ function snapshotResolved(config: Configuration, binding: DevelopmentModelBindin
   if (local.codexFastMode !== null) throw new GatewayReadError(501, 'Codex session options are not implemented by the bound chat fixture');
   const defaults = config.data.agents.defaults, name = selected?.name ?? (local.basePreset === null ? defaults.modelPreset ?? 'default' : resolveSessionPresetName(config, local.basePreset));
   const preset = selected?.preset ?? selectedPreset(config, name);
-  const route = resolveSettingsModelRoute(config, preset), connection = route?.connection;
-  if (route?.name !== 'openai' || !connection || connection.apiBase?.replace(/\/+$/, '') !== binding.providerBase.replace(/\/+$/, '') || connection.apiKey !== binding.apiKey) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
-  for (const value of [connection.api, preset.api]) if (value && (value.supportedApis.length !== 1 || value.supportedApis[0] !== 'chat_completions' || value.preferredApi !== null && value.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'development model API families other than chat completions are not implemented');
-  if (connection.useProxy || connection.thinkingStyle || preset.codexFastMode !== null || [connection.extraHeaders, connection.extraBody, connection.extraQuery, preset.extraHeaders, preset.extraBody, preset.extraQuery].some(value => value && Object.keys(value).length)) throw new GatewayReadError(501, 'bound development request overrides are not implemented');
+  const route = resolveSettingsModelRoute(config, preset); boundConnection(route?.name, route?.connection, binding);
+  if (route!.name !== 'openai' && preset.model.includes('/') && preset.model.split('/')[0].replaceAll('-', '_').toLowerCase() === route!.name.replaceAll('-', '_').toLowerCase()) throw new GatewayReadError(501, 'custom provider model prefixes are not implemented');
+  for (const value of [preset.api]) if (value && (value.supportedApis.length !== 1 || value.supportedApis[0] !== 'chat_completions' || value.preferredApi !== null && value.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'development model API families other than chat completions are not implemented');
+  if (preset.codexFastMode !== null || [preset.extraHeaders, preset.extraBody, preset.extraQuery].some(value => value && Object.keys(value).length)) throw new GatewayReadError(501, 'bound development request overrides are not implemented');
   if (!preset.model || stripPythonWhitespace(preset.model) !== preset.model || [...preset.model].length > 256 || /[\x00-\x1f\x7f]/.test(preset.model)) throw new GatewayReadError(400, 'invalid development model name');
   if (options.hasMedia && !preset.supportsImages) throw new GatewayReadError(501, 'selected development model does not support images and image fallback is not implemented');
   const effort = local.reasoningEffort ?? preset.reasoningEffort;
   if (effort !== null && (!effort || [...effort].length > 256 || stripPythonWhitespace(effort) !== effort || /[\x00-\x1f\x7f]/.test(effort))) throw new GatewayReadError(400, 'invalid development reasoning effort');
   const result = { modelName: preset.model, maxTokens: preset.maxTokens, temperature: preset.temperature, contextWindowTokens: preset.contextWindowTokens, ...(effort === null ? {} : { reasoningEffort: effort }), modelPreset: selected ? selected.name || null : local.basePreset === null ? defaults.modelPreset : name };
-  return Object.freeze({ ...result, runtimeId: 'typescript-development:' + JSON.stringify(result) });
+  return Object.freeze({ ...result, runtimeId: 'typescript-development:' + JSON.stringify({ ...result, provider: route!.name }) });
 }
 
-export type DevelopmentChainCandidate = DevelopmentModelSnapshot & Readonly<{ provider: 'openai'; preset: string; supportsImages: boolean }>;
+export type DevelopmentChainCandidate = DevelopmentModelSnapshot & Readonly<{ provider: string; preset: string; supportsImages: boolean }>;
 export type DevelopmentModelChainSnapshot = DevelopmentModelSnapshot & Readonly<{ candidates: readonly DevelopmentChainCandidate[] }>;
 /** Validate every named/inline candidate against the same already bound provider before persistence or execution. */
 export function developmentModelChainSnapshot(input: Configuration, binding: DevelopmentModelBinding, options: ModelOptions = {}): DevelopmentModelChainSnapshot {
   const config = resolvedEnvironment(input, options), defaults = config.data.agents.defaults;
   if (defaults.fallbackModels.length > 31) throw new GatewayReadError(413, 'development fallback chain exceeds thirty-two models');
   const primary = snapshotResolved(config, binding, { ...options, hasMedia: defaults.fallbackModels.length ? false : options.hasMedia }), primaryPreset = selectedPreset(config, primary.modelPreset ?? 'default');
-  const candidates: DevelopmentChainCandidate[] = [{ ...primary, provider: 'openai', preset: primary.modelPreset ?? '', supportsImages: primaryPreset.supportsImages }];
+  const candidates: DevelopmentChainCandidate[] = [{ ...primary, provider: resolveSettingsModelRoute(config, primaryPreset)!.name, preset: primary.modelPreset ?? '', supportsImages: primaryPreset.supportsImages }];
   for (const fallback of defaults.fallbackModels) {
     let name: string, preset: ModelPresetConfig;
     if (typeof fallback === 'string') { if (!Object.hasOwn(config.data.modelPresets, fallback)) throw new GatewayReadError(400, 'unknown model preset'); name = fallback; preset = config.data.modelPresets[fallback]; }
     else { name = ''; preset = { model: fallback.model, provider: fallback.provider, supportsImages: fallback.supportsImages, maxTokens: fallback.maxTokens ?? primaryPreset.maxTokens, contextWindowTokens: fallback.contextWindowTokens ?? primaryPreset.contextWindowTokens, temperature: fallback.temperature ?? primaryPreset.temperature, reasoningEffort: fallback.reasoningEffort, api: fallback.api, extraHeaders: fallback.extraHeaders, extraBody: fallback.extraBody, extraQuery: fallback.extraQuery, codexFastMode: null }; }
-    const snapshot = snapshotResolved(config, binding, {}, { name, preset }); candidates.push({ ...snapshot, provider: 'openai', preset: name, supportsImages: preset.supportsImages });
+    const snapshot = snapshotResolved(config, binding, {}, { name, preset }); candidates.push({ ...snapshot, provider: resolveSettingsModelRoute(config, preset)!.name, preset: name, supportsImages: preset.supportsImages });
   }
   if (candidates.some(candidate => !Number.isSafeInteger(candidate.maxTokens) || candidate.maxTokens <= 0 || !Number.isSafeInteger(candidate.contextWindowTokens) || candidate.contextWindowTokens <= 0)) throw new GatewayReadError(400, 'invalid development generation budget');
   if (options.hasMedia && !candidates.some(candidate => candidate.supportsImages)) throw new GatewayReadError(501, 'selected development models do not support images');

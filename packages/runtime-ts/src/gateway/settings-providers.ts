@@ -38,7 +38,7 @@ function customKey(config: Configuration, name: string): string {
   let candidate = base, suffix = 2; while (existing.has(candidate.replaceAll('_', '-').toLowerCase()) || settingsProviderSpec(candidate)) candidate = `${base}-${suffix++}`; return candidate;
 }
 /** Pure prospective provider edit. Persistence/response projection share the caller's config FIFO. */
-export function applySettingsProvider(config: Configuration, action: 'create' | 'update', payload: ConfigObject, options: { environment?: Readonly<Record<string, string | undefined>>; immutableProviders: readonly string[] }): { next: Configuration; changed: boolean; createdProvider?: string } {
+export function applySettingsProvider(config: Configuration, action: 'create' | 'update', payload: ConfigObject, options: { environment?: Readonly<Record<string, string | undefined>>; immutableProviders: readonly string[]; allowActiveLabels?: boolean }): { next: Configuration; changed: boolean; createdProvider?: string } {
   const accepted = new Set([...(action === 'create' ? ['name', 'displayName'] : ['provider']), 'api_type', 'apiType', ...Object.keys(fields), ...Object.values(fields)]);
   const unknown = Object.keys(payload).filter(key => !accepted.has(key)).sort(); if (unknown.length) throw new GatewayReadError(400, `Unknown provider setting: ${unknown[0]}`);
   const requested = scalar(payload[action === 'create' ? Object.hasOwn(payload, 'name') ? 'name' : 'displayName' : 'provider'] ?? null, action === 'create' ? 'name' : 'provider');
@@ -66,8 +66,10 @@ export function applySettingsProvider(config: Configuration, action: 'create' | 
   try {
     const decoded = decode(raw); if (!object(decoded)) throw new Error('invalid configuration result'); validateConfig(decoded); const oauthSettings = structuredClone(config.oauthSettings);
     if (['openaiCodex', 'xaiGrok'].includes(key)) oauthSettings[key] = [...new Set([...(oauthSettings[key] ?? []), 'useProxy', 'extraBody'])];
-    const next = new Configuration(decoded as ConfigData, config.sourcePath, config.userHome, oauthSettings), current = target?.connection, after = next.data.providers[key], changed = !isDeepStrictEqual(current, after);
-    if (changed && options.immutableProviders.includes(key)) throw new GatewayReadError(501, 'active development provider rebinding is not implemented');
+    const next = new Configuration(decoded as ConfigData, config.sourcePath, config.userHome, oauthSettings), current = target?.connection, after = settingsProviderConnection(next, key)!, changed = !isDeepStrictEqual(current, after);
+    const withoutLabel = ({ displayName: _label, ...binding }: ProviderConfig) => binding;
+    const labelOnly = options.allowActiveLabels === true && target?.spec.is_named_custom && current && isDeepStrictEqual(withoutLabel(current), withoutLabel(after));
+    if (changed && options.immutableProviders.includes(key) && !labelOnly) throw new GatewayReadError(501, 'active development provider rebinding is not implemented');
     return { next, changed, ...(action === 'create' ? { createdProvider: key } : {}) };
   } catch (error) { if (error instanceof DecodeError) throw new GatewayReadError(400, error.message); throw error; }
 }
