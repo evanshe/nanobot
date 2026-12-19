@@ -20,6 +20,7 @@ export class MessageBus<R = RuntimeReference> {
   #handlers: Entry<R>[] = [];
   #pending = new Set<Promise<void>>();
   #onError: (error: unknown, event: AgentEvent<R>) => void;
+  readonly #outboundHandlers = new Set<(message: OutboundMessage<R>) => void | Promise<void>>();
   outboundRecorder: ((message: OutboundMessage<R>) => void) | null = null;
   constructor(options: { admission?: RuntimeAdmission; onError?: (error: unknown, event: AgentEvent<R>) => void } = {}) {
     this.admission = options.admission ?? new RuntimeAdmission();
@@ -45,8 +46,10 @@ export class MessageBus<R = RuntimeReference> {
     try { return await handle(claim.message); } finally { claim.release(); }
   }
   async publishOutbound(message: OutboundMessage<R>): Promise<void> {
+    for (const handler of [...this.#outboundHandlers]) if (this.#outboundHandlers.has(handler)) { const result = handler(message); if (result !== undefined) await result; }
     this.outboundRecorder?.(message); this.outbound.putNowait(message);
   }
+  subscribeOutbound(handler: (message: OutboundMessage<R>) => void | Promise<void>): () => void { this.#outboundHandlers.add(handler); return () => { this.#outboundHandlers.delete(handler); }; }
   consumeOutbound(signal?: AbortSignal): Promise<OutboundMessage<R>> { return this.outbound.get(signal); }
   async publishEvent(event: AgentEvent<R>, channel: string, chatId: string, metadata?: Metadata): Promise<void> {
     await this.publishOutbound(outboundMessageForEvent(event, channel, chatId, metadata));

@@ -42,7 +42,7 @@ test('internal WebUI temporary owner isolates memory, restricts scope, disables 
     await temporary.dispatch(denied, true, { type: 'message', chat_id: temporaryId, content: 'forbidden' }); assert.equal(deniedFrames.at(-1)?.detail, 'temporary_chat_unavailable');
     await temporary.dispatch(peer, true, { type: 'attach', chat_id: temporaryId }); assert.equal(frames.at(-1)?.detail, 'temporary_chat_unavailable');
     let begin = frames.length; await temporary.dispatch(peer, true, { type: 'message', chat_id: temporaryId, content: 'protocol synthetic input', turn_id: 'temporary:1', webui: true });
-    assert.deepEqual(frames.slice(begin).map(frame => frame.event), ['message_accepted', 'message', 'turn_end']); assert.equal(frames.at(-1)?.outcome, 'completed');
+    assert.deepEqual(frames.slice(begin).map(frame => frame.event), ['message_accepted', 'model_request', 'model_request', 'stream_end', 'turn_end']); assert.equal(frames.at(-1)?.outcome, 'completed');
     const count = requests.length; await temporary.dispatch(peer, true, { type: 'message', chat_id: temporaryId, content: 'protocol synthetic input', turn_id: 'temporary:1' }); assert.equal(frames.at(-1)?.detail, 'turn_id was already accepted'); assert.equal(requests.length, count);
     fail = true; await temporary.dispatch(peer, true, { type: 'message', chat_id: temporaryId, content: 'failed synthetic input', turn_id: 'temporary:error' }); assert.equal(frames.at(-1)?.outcome, 'failed'); fail = false;
     block = true; started = new Promise<void>(resolve => { reached = resolve; }); const stopped = temporary.dispatch(peer, true, { type: 'message', chat_id: temporaryId, content: 'blocked protocol input', turn_id: 'temporary:stop' }); await started;

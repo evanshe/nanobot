@@ -215,3 +215,12 @@ test('synchronous inbound handoff precedes await and a rejected handoff retains 
   const claimed = bus.consumeInbound(undefined, claim => { assert.equal(claim.message, message); assert.throws(() => bus.admission.pauseIfIdle(() => false), RuntimeBusyError); return undefined; });
   assert.equal(bus.inboundSize, 0); (await claimed).release(); bus.admission.pauseIfIdle(() => false)();
 });
+
+test('outbound observation preserves ordered backpressure, removal and failure before queue delivery', async () => {
+  const bus = new MessageBus(), observed: string[] = [], waiting = gate();
+  const removeFirst = bus.subscribeOutbound(message => { observed.push('first:' + message.content); }), removeSecond = bus.subscribeOutbound(async message => { observed.push('second:' + message.content); await waiting.promise; });
+  bus.outboundRecorder = message => { observed.push('record:' + message.content); };
+  const first = bus.publishOutbound({ channel: 'synthetic', chatId: 'synthetic', content: 'one', metadata: {} }); assert.deepEqual(observed, ['first:one', 'second:one']); assert.equal(bus.outboundSize, 0); removeSecond(); waiting.resolve(); await first; assert.equal((await bus.consumeOutbound()).content, 'one'); assert.deepEqual(observed, ['first:one', 'second:one', 'record:one']);
+  removeFirst(); await bus.publishOutbound({ channel: 'synthetic', chatId: 'synthetic', content: 'two', metadata: {} }); assert.equal((await bus.consumeOutbound()).content, 'two'); assert.equal(observed.at(-1), 'record:two');
+  const removeFailure = bus.subscribeOutbound(() => { throw new Error('synthetic observer failure'); }); await assert.rejects(bus.publishOutbound({ channel: 'synthetic', chatId: 'synthetic', content: 'three', metadata: {} }), /synthetic observer failure/); assert.equal(bus.outboundSize, 0); assert.equal(observed.at(-1), 'record:two'); removeFailure();
+});
