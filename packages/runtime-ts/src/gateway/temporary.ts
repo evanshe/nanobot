@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { AgentLoopCancellation } from '../agent/loop.ts';
 import type { AgentLoop, AgentRuntime } from '../agent/loop.ts';
 import { InboundMessage } from '../bus/index.ts';
 import type { ConfigObject } from '../config/decoder.ts';
@@ -15,6 +16,7 @@ export class GatewayTemporaryChats {
   readonly #loop: AgentLoop; readonly #state: SessionState; readonly #workspace: string;
   readonly #owners = new Map<string, object>(); readonly #known = new Set<string>();
   readonly #retired = new WeakSet<object>(); readonly #active = new Set<string>(); readonly #receipts = new Set<string>();
+  readonly #controllers = new Map<string, Set<AbortController>>();
   readonly #pending = new Map<string, Set<Promise<unknown>>>();
   constructor(loop: AgentLoop, state: SessionState, workspace: string, bus?: MessageBus<AgentRuntime>) { this.#bus = bus; this.#loop = loop; this.#state = state; this.#workspace = workspace; }
   create(owner: object, trustedWebui: boolean): Promise<string> { const task = this.#create(owner, trustedWebui); this.#creates.set(task, owner); void task.finally(() => this.#creates.delete(task)).catch(() => {}); return task; }
@@ -33,16 +35,18 @@ export class GatewayTemporaryChats {
   message(owner: object, chat: string, content: string, options: { turnId?: string; onAccepted?: () => void; publishCompletion?: boolean } = {}): Promise<OutboundMessage<AgentRuntime> | null> {
     this.authorize(owner, chat);
     if (!content.trim() || content.length > 256000) throw new GatewayReadError(400, 'invalid message content');
-    if (content.trim() === '/stop') return this.#loop.stopSession(`websocket:${chat}`).then(() => null);
+    if (content.trim() === '/stop') { for (const controller of this.#controllers.get(chat) ?? []) controller.abort(new AgentLoopCancellation('Temporary session stopped', false)); return this.#loop.stopSession(`websocket:${chat}`).then(() => null); }
     if (content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'temporary_chat_command_rejected');
-    const task = this.#message(owner, chat, content, options), pending = this.#pending.get(chat) ?? new Set<Promise<unknown>>(); pending.add(task); this.#pending.set(chat, pending);
-    void task.finally(() => { pending.delete(task); if (!pending.size) this.#pending.delete(chat); }).catch(() => {}); return task;
+    const controller = new AbortController(), controllers = this.#controllers.get(chat) ?? new Set<AbortController>(); controllers.add(controller); this.#controllers.set(chat, controllers);
+    const task = this.#message(owner, chat, content, options, controller.signal), pending = this.#pending.get(chat) ?? new Set<Promise<unknown>>(); pending.add(task); this.#pending.set(chat, pending);
+    void task.finally(() => { controllers.delete(controller); if (!controllers.size) this.#controllers.delete(chat); pending.delete(task); if (!pending.size) this.#pending.delete(chat); }).catch(() => {}); return task;
   }
-  async #message(owner: object, chat: string, content: string, options: { turnId?: string; onAccepted?: () => void; publishCompletion?: boolean }): Promise<OutboundMessage<AgentRuntime> | null> {
+  async #message(owner: object, chat: string, content: string, options: { turnId?: string; onAccepted?: () => void; publishCompletion?: boolean }, signal: AbortSignal): Promise<OutboundMessage<AgentRuntime> | null> {
     const session = await this.#state.read(`websocket:${chat}`); this.authorize(owner, chat);
     if (!session || session.policy.persist) throw new GatewayReadError(404, 'temporary_chat_unavailable');
-    options.onAccepted?.();
-    return this.#loop.processMessage(new InboundMessage({ sessionKeyOverride: session.key, sessionGeneration: session.generation, requireExistingSession: true, channel: 'websocket', chatId: chat, senderId: 'webui', content, metadata: { workspace_scope: session.metadata.workspace_scope, ...(options.turnId ? { webui_turn_id: options.turnId } : {}) } }), { allowInjection: false, enableStreaming: false, publishCompletion: options.publishCompletion === true });
+    if (signal.aborted) throw new GatewayReadError(409, 'temporary turn cancelled before admission');
+    options.onAccepted?.(); signal.throwIfAborted();
+    return this.#loop.processMessage(new InboundMessage({ sessionKeyOverride: session.key, sessionGeneration: session.generation, requireExistingSession: true, channel: 'websocket', chatId: chat, senderId: 'webui', content, metadata: { workspace_scope: session.metadata.workspace_scope, ...(options.turnId ? { webui_turn_id: options.turnId } : {}) } }), { signal, allowInjection: false, enableStreaming: false, publishCompletion: options.publishCompletion === true });
   }
   /** Same-release envelope owner for internal WebUI acceptance; not a network auth bypass. */
   async dispatch(peer: ChatPeer, trustedWebui: boolean, envelope: ConfigObject): Promise<void> {
@@ -86,8 +90,9 @@ export class GatewayTemporaryChats {
   discard(owner: object, chat: string): Promise<void> { this.authorize(owner, chat); return this.#discard(owner, chat); }
   async #discard(owner: object, chat: string): Promise<void> {
     if (this.#owners.get(chat) !== owner) throw new GatewayReadError(404, 'temporary_chat_unavailable'); this.#owners.delete(chat); for (const receipt of this.#receipts) if (receipt.startsWith(chat + '\0')) this.#receipts.delete(receipt);
+    for (const controller of this.#controllers.get(chat) ?? []) controller.abort(new AgentLoopCancellation('Temporary session discarded', false));
     await this.#loop.stopSession(`websocket:${chat}`); await Promise.allSettled([...(this.#pending.get(chat) ?? [])]); await this.#state.discard(`websocket:${chat}`);
   }
-  async disconnect(owner: object): Promise<void> { this.#retired.add(owner); await Promise.allSettled([...this.#creates].filter(([, actual]) => actual === owner).map(([task]) => task)); for (const [chat, actual] of [...this.#owners]) if (actual === owner) await this.#discard(owner, chat); }
-  async close(): Promise<void> { this.#closed = true; for (const owner of new Set([...this.#owners.values(), ...this.#creates.values()])) await this.disconnect(owner); }
+  async disconnect(owner: object): Promise<void> { this.#retired.add(owner); for (const [chat, actual] of this.#owners) if (actual === owner) for (const controller of this.#controllers.get(chat) ?? []) controller.abort(new AgentLoopCancellation('Temporary owner disconnected', false)); await Promise.allSettled([...this.#creates].filter(([, actual]) => actual === owner).map(([task]) => task)); for (const [chat, actual] of [...this.#owners]) if (actual === owner) await this.#discard(owner, chat); }
+  async close(): Promise<void> { this.#closed = true; for (const controllers of this.#controllers.values()) for (const controller of controllers) controller.abort(new AgentLoopCancellation('Temporary owner closed', false)); for (const owner of new Set([...this.#owners.values(), ...this.#creates.values()])) await this.disconnect(owner); }
 }
