@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { saveConfig } from '../config/index.ts';
+import { GatewayProviderModels } from './settings-provider-models.ts';
 import { settingsModelApi } from './settings-model-api.ts';
 import { applySettingsProvider } from './settings-providers.ts';
 import type { Configuration } from '../config/index.ts';
@@ -21,14 +22,15 @@ function activeSnapshot(config: Configuration, activeProviderKeys?: readonly str
 }
 const developmentRuntimeFields = new Set(['agents.defaults.max_tool_iterations', 'agents.defaults.max_tool_result_chars', 'agents.defaults.provider_retry_mode']);
 const restartBehavior: ConfigObject = { appearance: 'none', models: 'none', providers: 'none', runtime: 'engineRestart', browser: 'engineRestart', image: 'engineRestart', apps: 'engineRestart', advanced: 'appRestart' };
-type SettingsOptions = { version: string; commit?: string | null; workspaces?: GatewayWorkspaces; developmentRuntimeUpdates?: boolean; developmentProviderUpdates?: boolean; activeProviderKeys?: readonly string[] };
+type SettingsOptions = { version: string; commit?: string | null; workspaces?: GatewayWorkspaces; developmentRuntimeUpdates?: boolean; developmentProviderUpdates?: boolean; activeProviderKeys?: readonly string[]; modelCatalogBases?: readonly string[] };
 /** Complete masked read composition; no unimplemented settings operation is advertised. */
 export class GatewaySettings {
-  readonly #configuration: GatewayConfiguration; readonly #runtimeUpdates: boolean; readonly #providerUpdates: boolean; readonly #activeProviderKeys?: readonly string[]; readonly #workspaces?: GatewayWorkspaces; readonly #baseline: ConfigObject; readonly #version: string; readonly #commit: string | null;
-  private constructor(configuration: GatewayConfiguration, baseline: ConfigObject, options: SettingsOptions) { this.#configuration = configuration; this.#runtimeUpdates = options.developmentRuntimeUpdates === true; this.#providerUpdates = options.developmentProviderUpdates === true; this.#activeProviderKeys = options.activeProviderKeys ? Object.freeze([...options.activeProviderKeys]) : undefined; this.#baseline = baseline; this.#workspaces = options.workspaces; this.#version = options.version; this.#commit = options.commit ?? null; }
+  readonly #catalog: GatewayProviderModels; readonly #configuration: GatewayConfiguration; readonly #runtimeUpdates: boolean; readonly #providerUpdates: boolean; readonly #activeProviderKeys?: readonly string[]; readonly #workspaces?: GatewayWorkspaces; readonly #baseline: ConfigObject; readonly #version: string; readonly #commit: string | null;
+  private constructor(configuration: GatewayConfiguration, baseline: ConfigObject, options: SettingsOptions) { this.#configuration = configuration; this.#catalog = new GatewayProviderModels({ bases: options.modelCatalogBases, environment: configuration.environment }); this.#runtimeUpdates = options.developmentRuntimeUpdates === true; this.#providerUpdates = options.developmentProviderUpdates === true; this.#activeProviderKeys = options.activeProviderKeys ? Object.freeze([...options.activeProviderKeys]) : undefined; this.#baseline = baseline; this.#workspaces = options.workspaces; this.#version = options.version; this.#commit = options.commit ?? null; }
   static async create(configuration: GatewayConfiguration, options: SettingsOptions): Promise<GatewaySettings> { if (options.developmentProviderUpdates && !options.activeProviderKeys) throw new TypeError('explicit active provider bindings are required'); return new GatewaySettings(configuration, await configuration.run(config => activeSnapshot(config, options.activeProviderKeys)), options); }
   read(): Promise<ConfigObject> { return this.#configuration.run(config => this.project(config)); }
   modelApi(query: URLSearchParams): Promise<ConfigObject> { return this.#configuration.run(config => settingsModelApi(config, query, this.#configuration.environment)); }
+  providerModels(query: URLSearchParams, signal?: AbortSignal): Promise<ConfigObject> { query = new URLSearchParams(query); return this.#configuration.run(config => config).then(config => this.#catalog.read(config, query, signal)); }
   updateRuntime(payload: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<ConfigObject> {
     if (!this.#runtimeUpdates) return Promise.reject(new GatewayReadError(501, 'runtime settings mutation is not enabled'));
     if (Object.keys(payload).some(key => key !== 'values') || !object(payload.values)) return Promise.reject(new GatewayReadError(400, 'values must be an object'));
@@ -45,5 +47,5 @@ export class GatewaySettings {
     const workspaceState = await this.#workspaces?.payload(), pending = !isDeepStrictEqual(activeSnapshot(config, this.#activeProviderKeys), this.#baseline), sections = pending ? ['runtime'] : [];
     return { ...settingsModelsPayload(config), ...settingsCapabilitiesPayload(config, { environment: this.#configuration.environment }), ...await settingsSystemPayload(config, { version: this.#version, commit: this.#commit, defaultAccessMode: workspaceState?.default_access_mode === 'full' ? 'full' : 'default', environment: this.#configuration.environment }), requires_restart: pending, surface: 'browser', runtime_surface: 'browser', runtime_capabilities: { can_restart_engine: false, can_open_logs: false, can_export_diagnostics: false }, restart_behavior_by_section: { ...restartBehavior }, restart_required_sections: sections, apply_state: { status: pending ? 'pending' : 'idle', sections: [...sections] } };
   }
-  async drain(): Promise<void> { await this.#configuration.drain(); }
+  async drain(): Promise<void> { await this.#catalog.close(); await this.#configuration.drain(); }
 }

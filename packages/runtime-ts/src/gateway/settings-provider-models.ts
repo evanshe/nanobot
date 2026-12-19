@@ -1,0 +1,89 @@
+import { request } from 'node:http';
+import type { Configuration } from '../config/index.ts';
+import type { ConfigObject, Json } from '../config/decoder.ts';
+import { object } from '../config/decoder.ts';
+import { stripPythonWhitespace } from '../agent/skills.ts';
+import { resolveEnvRefs } from '../config/index.ts';
+import { resolveSettingsProvider } from './settings-providers.ts';
+import { settingsProviderSpec } from './settings-provider-metadata.ts';
+import type { SettingsProviderSpec } from './settings-provider-metadata.ts';
+import { GatewayReadError } from './reads.ts';
+const truthy = (value: Json | undefined): boolean => Array.isArray(value) ? value.length > 0 : object(value) ? Object.keys(value).length > 0 : Boolean(value);
+const positive = (value: Json | undefined): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+function strings(value: Json | undefined): string[] | null { return Array.isArray(value) && value.every(item => typeof item === 'string') ? [...new Set(value.map(item => stripPythonWhitespace(item as string)).filter(Boolean))] : null; }
+function isoDate(value: string): string | null {
+  let date = stripPythonWhitespace(value); const week = /^(\d{4})-W(\d{2})(?:-([1-7]))?$/.exec(date) ?? /^(\d{4})W(\d{2})([1-7])?$/.exec(date);
+  if (week) { const year = Number(week[1]), number = Number(week[2]); if (!year || number < 1 || number > 53) return null; const first = new Date(`${week[1]}-01-04T00:00:00Z`); first.setUTCDate(first.getUTCDate() - ((first.getUTCDay() + 6) % 7) + (number - 1) * 7 + Number(week[3] || '1') - 1); const thursday = new Date(first); thursday.setUTCDate(thursday.getUTCDate() + 3 - ((thursday.getUTCDay() + 6) % 7)); if (thursday.getUTCFullYear() !== year) return null; date = first.toISOString().slice(0, 10); }
+  if (/^\d{8}$/.test(date)) date = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date.startsWith('0000-')) return null;
+  const parsed = new Date(date + 'T00:00:00Z'); return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : null;
+}
+function rows(body: Json, spec: SettingsProviderSpec): ConfigObject[] {
+  const raw = object(body) ? body.data : body; if (!Array.isArray(raw)) return [];
+  if (raw.length > 2000) throw new GatewayReadError(413, 'model catalog has too many rows');
+  const result: ConfigObject[] = [], seen = new Set<string>(), today = new Date().toISOString().slice(0, 10);
+  for (const item of raw) {
+    const row = object(item) ? item : {}, shutdown = typeof row.shutdown_date === 'string' ? isoDate(row.shutdown_date) : null;
+    if (shutdown && shutdown <= today) continue;
+    const id = typeof item === 'string' ? stripPythonWhitespace(item) : ['id', 'name', 'model'].map(key => row[key]).find(value => typeof value === 'string' && stripPythonWhitespace(value));
+    if (typeof id !== 'string' || !stripPythonWhitespace(id) || seen.has(stripPythonWhitespace(id))) continue;
+    const name = stripPythonWhitespace(id); seen.add(name);
+    const metadata = spec.builtin_models.find(model => String(model.id).toLowerCase() === name.toLowerCase().split('/').at(-1) || Array.isArray(model.aliases) && model.aliases.includes(name.toLowerCase().split('/').at(-1)!));
+    let context: number | null = null;
+    for (const key of ['context_window', 'context_length', 'max_context_length', 'max_model_len', 'max_input_tokens']) { const value = row[key]; context = positive(value) ?? (typeof value === 'number' && Number.isFinite(value) && value > 0 ? positive(Math.trunc(value)) : null); if (context !== null) break; }
+    context ??= positive(metadata?.context_window);
+    const label = [row.display_name, row.label, row.name].find(truthy), owner = [row.owned_by, row.owner, row.organization].find(truthy);
+    const output: ConfigObject = { id: name, label: typeof label === 'string' && stripPythonWhitespace(label) && stripPythonWhitespace(label) !== name ? stripPythonWhitespace(label) : null, owned_by: typeof owner === 'string' && stripPythonWhitespace(owner) ? stripPythonWhitespace(owner) : null, context_window: context };
+    const maxOutput = positive(row.max_output_tokens) ?? positive(metadata?.max_output_tokens); if (maxOutput !== null) output.max_output_tokens = maxOutput;
+    for (const key of ['input_modalities', 'output_modalities']) { const values = strings(row[key]) ?? (Array.isArray(metadata?.[key]) && metadata[key].length ? strings(metadata[key]) : null); if (values !== null) output[key] = values; }
+    const effort = object(row.effort) ? row.effort : {}, submitted = strings(effort.supported_levels), defaults = strings(metadata?.reasoning_efforts), supported = submitted ?? (defaults?.length ? defaults : null);
+    let defaultEffort = typeof effort.default_level === 'string' ? stripPythonWhitespace(effort.default_level) : null;
+    if (supported !== null) { if (submitted && defaults?.includes('none') && !supported.includes('none')) supported.unshift('none'); if (metadata && !supported.includes(defaultEffort || '')) defaultEffort = typeof metadata.default_reasoning_effort === 'string' ? metadata.default_reasoning_effort : null; output.reasoning_efforts = supported; if (defaultEffort && supported.includes(defaultEffort)) output.default_reasoning_effort = defaultEffort; }
+    if (typeof row.description === 'string' && stripPythonWhitespace(row.description)) output.description = stripPythonWhitespace(row.description);
+    result.push(output);
+  }
+  return result;
+}
+function fixtureBase(raw: string): string { const url = new URL(raw); if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password || url.search || url.hash) throw new TypeError('model catalog authority requires an explicit HTTP loopback fixture'); return url.href.replace(/\/+$/, ''); }
+async function load(url: URL, headers: Record<string, string>, signal: AbortSignal): Promise<{ status: number; body: Json }> {
+  signal.throwIfAborted();
+  const req = request(url, { method: 'GET', headers, agent: false, signal }), closed = new Promise<void>(resolve => req.once('close', resolve)), timer = setTimeout(() => req.destroy(new Error('model catalog timeout')), 10000);
+  try {
+    return await new Promise((resolve, reject) => {
+      req.once('error', reject);
+      req.once('response', response => { const status = response.statusCode ?? 500; if (status < 200 || status >= 300) { response.destroy(); resolve({ status, body: null }); return; } const parts: Buffer[] = []; let count = 0; response.on('data', (part: Buffer) => { count += part.length; if (count > 1024 * 1024) { req.destroy(new GatewayReadError(413, 'model catalog response is too large')); return; } parts.push(part); }); response.once('error', reject); response.once('end', () => { try { resolve({ status, body: JSON.parse(Buffer.concat(parts).toString('utf8')) }); } catch { reject(new Error('invalid model catalog JSON')); } }); });
+      req.end();
+    });
+  } finally { clearTimeout(timer); req.destroy(); await closed; }
+}
+/** Advisory catalogs; only constructor-issued fixture authority permits discovery requests. */
+export class GatewayProviderModels {
+  readonly #bases: ReadonlySet<string>; readonly #environment: Readonly<Record<string, string | undefined>>; readonly #pending = new Map<Promise<ConfigObject>, AbortController>(); #closed = false;
+  constructor(options: { bases?: readonly string[]; environment: Readonly<Record<string, string | undefined>> }) { this.#bases = new Set((options.bases ?? []).map(fixtureBase)); this.#environment = Object.freeze({ ...options.environment }); }
+  read(config: Configuration, query: URLSearchParams, external?: AbortSignal): Promise<ConfigObject> {
+    if (this.#closed) return Promise.reject(new GatewayReadError(503, 'model catalog owner is closing')); if (this.#pending.size >= 4) return Promise.reject(new GatewayReadError(503, 'too many model catalog requests'));
+    query = new URLSearchParams(query);
+    const controller = new AbortController(), abort = () => controller.abort(external?.reason); if (external?.aborted) abort(); else external?.addEventListener('abort', abort, { once: true });
+    const task = Promise.resolve().then(() => { controller.signal.throwIfAborted(); return this.#read(config, query, controller.signal); }).then(result => { controller.signal.throwIfAborted(); return result; }).finally(() => { external?.removeEventListener('abort', abort); this.#pending.delete(task); }); this.#pending.set(task, controller); return task;
+  }
+  async #read(config: Configuration, query: URLSearchParams, signal: AbortSignal): Promise<ConfigObject> {
+    const name = stripPythonWhitespace(query.get('provider') || ''); if (!name) throw new GatewayReadError(400, 'provider is required'); if (name.length > 256) throw new GatewayReadError(413, 'provider name is too large');
+    const resolved = resolveSettingsProvider(config, name); if (!resolved) throw new GatewayReadError(400, 'unknown provider'); const { spec, key, connection } = resolved;
+    const kind = spec.model_catalog !== 'auto' ? spec.model_catalog : spec.is_transcription_only || spec.is_oauth || spec.backend !== 'openai_compat' && spec.name !== 'minimax_anthropic' ? 'unsupported' : spec.is_local ? 'local' : spec.is_direct ? 'custom' : spec.is_gateway ? 'catalog' : 'official';
+    const base: ConfigObject = { provider: settingsProviderSpec(name) ? spec.name : key, label: spec.label, catalog_kind: kind, models: [], model_count: 0, message: null, fetched_at: Date.now() / 1000 };
+    if (kind === 'unsupported') return { ...base, status: 'unsupported', message: 'Model list is not available for this provider. Type a model ID manually.' };
+    if (kind === 'builtin') { const models = spec.builtin_models.map(model => ({ id: model.id, label: model.label || null, description: model.description || null, owned_by: spec.label, context_window: model.context_window })); return { ...base, status: 'available', models, model_count: models.length }; }
+    if (kind === 'hybrid') throw new GatewayReadError(501, 'account-owned hybrid model catalogs are not implemented');
+    const expand = (value: string | null) => stripPythonWhitespace(String(resolveEnvRefs(value ?? '', { ...this.#environment }))) || null;
+    const apiBase = expand(connection.apiBase) || spec.default_api_base || (spec.name === 'openai' ? 'https://api.openai.com/v1' : ''); if (!apiBase) return { ...base, status: 'missing_api_base', message: 'Configure an API base URL to load models.' };
+    const apiKey = expand(connection.apiKey); if (!(spec.name === 'azure_openai' || spec.is_oauth || spec.is_local || spec.is_direct) && !apiKey) return { ...base, status: 'not_configured', message: 'Configure this provider before loading models.' };
+    let authorized: string; try { authorized = fixtureBase(apiBase); } catch { throw new GatewayReadError(501, 'model catalog endpoint is outside development fixture authority'); }
+    if (!this.#bases.has(authorized)) throw new GatewayReadError(501, 'model catalog endpoint is outside development fixture authority');
+    if (connection.useProxy) throw new GatewayReadError(501, 'model catalog proxy transport is not implemented');
+    const headers: Record<string, string> = { Accept: 'application/json' }; if (apiKey) headers[spec.name === 'minimax_anthropic' ? 'X-Api-Key' : 'Authorization'] = spec.name === 'minimax_anthropic' ? apiKey : `Bearer ${apiKey}`;
+    const url = new URL(authorized + (spec.name === 'minimax_anthropic' && !authorized.endsWith('/v1') ? '/v1/models' : '/models'));
+    try { const result = await load(url, headers, signal); signal.throwIfAborted(); if ([401, 403].includes(result.status)) return { ...base, status: 'not_configured', message: 'The provider rejected the configured credential.' }; if (result.status < 200 || result.status >= 300) return { ...base, status: 'error', message: `Model list request failed with HTTP ${result.status}.` }; const models = rows(result.body, spec); return { ...base, status: 'available', models, model_count: models.length }; }
+    catch (error) { if (signal.aborted || error instanceof GatewayReadError) throw error; return { ...base, status: 'error', message: 'Could not load models: local catalog request failed.' }; }
+  }
+  async close(): Promise<void> { this.#closed = true; for (const controller of this.#pending.values()) controller.abort(); await Promise.allSettled(this.#pending.keys()); }
+}

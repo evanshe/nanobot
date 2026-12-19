@@ -71,3 +71,5 @@ export function applySettingsProvider(config: Configuration, action: 'create' | 
     return { next, changed, ...(action === 'create' ? { createdProvider: key } : {}) };
   } catch (error) { if (error instanceof DecodeError) throw new GatewayReadError(400, error.message); throw error; }
 }
+
+export const resolveSettingsProvider = resolve;
