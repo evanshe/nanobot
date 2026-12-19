@@ -22,7 +22,7 @@ function decodeCursor(value: string): number {
     return Number(decoded.before_turn);
   } catch { throw new GatewayReadError(400, 'invalid navigation cursor'); }
 }
-const eventForKind: Record<string, string> = { input: 'user_message', answer: 'message', answer_segment: 'stream_end', reasoning: 'message', reasoning_segment: 'reasoning_end', progress: 'message', tool_activity: 'message', file_activity: 'file_edit', completion: 'turn_end', model_request: 'model_request', answer_fragment: 'delta', reasoning_fragment: 'reasoning_delta' };
+const eventForKind: Record<string, string> = { fork_boundary: 'fork_marker', input: 'user_message', answer: 'message', answer_segment: 'stream_end', reasoning: 'message', reasoning_segment: 'reasoning_end', progress: 'message', tool_activity: 'message', file_activity: 'file_edit', completion: 'turn_end', model_request: 'model_request', answer_fragment: 'delta', reasoning_fragment: 'reasoning_delta' };
 function projectFact(key: string, ordinal: number, position: number, fact: HistoryFact): ConfigObject {
   const event = eventForKind[fact.kind], content = fact.content;
   if (!event || ['media_paths', 'media', 'media_urls', '_local_media', 'context_graph', 'context_snapshot', 'tool_events', 'source', 'session_message', 'cli_apps', 'mcp_presets', 'session_mentions'].some(name => Object.hasOwn(content, name)) || content.transcript_incomplete === true) throw new GatewayReadError(501, 'history projection requires an unimplemented gateway interface');
@@ -114,10 +114,12 @@ export class GatewayReads {
       if (after === undefined) selected.reverse();
       const first = selected[0].turn.ordinal, last = selected.at(-1)!.turn.ordinal;
       const allEvents = selected.flatMap(item => item.events), completed = [...new Set(allEvents.filter(event => event.event === 'turn_end' && typeof event.turn_id === 'string').map(event => event.turn_id))];
-      const events = query.get('include_model_requests') === '1' ? allEvents : allEvents.filter(event => event.event !== 'model_request');
+      const visible = allEvents.filter(event => query.get('include_model_requests') === '1' || event.event !== 'model_request');
+      const boundary = visible.findIndex(event => event.event === 'fork_marker');
+      const events = visible.filter(event => event.event !== 'fork_marker');
       const tail = [...allEvents].reverse().find(event => ['turn_end', 'user_message', 'message', 'delta', 'stream_end', 'reasoning_delta', 'reasoning_end', 'file_edit'].includes(String(event.event)));
       const pending = tail ? tail.event === 'message' ? ['tool_hint', 'progress', 'reasoning'].includes(String(tail.kind)) : !['turn_end', 'user_message'].includes(String(tail.event)) : false;
-      return { schemaVersion: 3, sessionKey: key, completed_turn_ids: completed, has_pending_tool_calls: pending, active_turn_id: null, projection: 'events', events, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), page: { history_generation: (await reader.revision())![0], before_cursor: first > 0 ? cursor(first) : null, has_more_before: first > 0, after_cursor: last + 1 < total ? cursor(last + 1) : null, has_more_after: last + 1 < total, loaded_event_count: events.length, user_message_offset: await reader.userCountBefore(first) } };
+      return { ...(boundary < 0 ? {} : { fork_boundary_event_index: boundary }), schemaVersion: 3, sessionKey: key, completed_turn_ids: completed, has_pending_tool_calls: pending, active_turn_id: null, projection: 'events', events, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), page: { history_generation: (await reader.revision())![0], before_cursor: first > 0 ? cursor(first) : null, has_more_before: first > 0, after_cursor: last + 1 < total ? cursor(last + 1) : null, has_more_after: last + 1 < total, loaded_event_count: events.length, user_message_offset: await reader.userCountBefore(first) } };
     }, signal);
   }
 }

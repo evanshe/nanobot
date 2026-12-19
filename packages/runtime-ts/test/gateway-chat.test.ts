@@ -63,6 +63,24 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
       const recovered = await (await fetch(`${replacement.url}/api/sessions/${encodeURIComponent('websocket:' + id)}/webui-thread`, { headers: { Authorization: `Bearer ${fresh.token.api_token}` } })).json();
       assert.deepEqual(recovered, history); assert.equal(calls, 1); assert.notEqual(replacement.identity.gatewayId, gateway.identity.gatewayId);
     } finally { await replacement.close(); }
+    const sourceBefore = await store.state.read('websocket:' + id);
+    for (const index of [0, 1]) {
+      c.send({ type: 'fork_chat', source_chat_id: id, before_user_index: index, request_id: `fork:${index}`, title: 'Title: "Synthetic fork!"' });
+      const fork = await c.next('attached'); assert.equal(fork.request_id, `fork:${index}`);
+      const forkKey = 'websocket:' + String(fork.chat_id), cloned = await store.state.read(forkKey);
+      assert.equal(cloned?.messages.length, index * 2); assert.equal(cloned?.metadata.title, 'Synthetic fork');
+      const projectedFork = await (await fetch(`${gateway.url}/api/sessions/${encodeURIComponent(forkKey)}/webui-thread`, { headers })).json();
+      assert.equal(projectedFork.fork_boundary_event_index, index * 3); assert.equal(projectedFork.events.length, index * 3);
+      const { spawn } = await import('node:child_process'); const { fileURLToPath } = await import('node:url'); const root = fileURLToPath(new URL('../../../', import.meta.url));
+      const child = spawn(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-read-reference.py', import.meta.url))], { cwd: root, env: { ...process.env, PYTHONPATH: root } });
+      let output = '', errors = ''; child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { errors += data; });
+      child.stdin.end(JSON.stringify({ database: join(store.location.sessionsDirectory, 'sessions.sqlite3'), key: forkKey, limit: 160 }));
+      const [status] = await once(child, 'close'); assert.equal(status, 0, errors); const { workspace_scope: _scope, ...actual } = projectedFork; assert.deepEqual(actual, JSON.parse(output));
+    }
+    const beforeInvalid = (await store.state.listSessions()).length;
+    c.send({ type: 'fork_chat', source_chat_id: id, before_user_index: 99, request_id: 'fork:invalid' }); assert.equal((await c.next('error')).request_id, 'fork:invalid');
+    assert.equal((await store.state.listSessions()).length, beforeInvalid); assert.deepEqual(await store.state.read('websocket:' + id), sourceBefore);
+
   } finally { await gateway.close(); await chat.close(); await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -80,6 +98,7 @@ test('active client stop cancels once, rejects concurrent execution and listener
     b.send({ type: 'attach', chat_id: 'missing' }); assert.equal((await b.next('error')).detail, 'session not found'); assert.equal((await store.state.listSessions()).length, 0);
     a.send({ type: 'message', content: 'blocked', turn_id: 'blocked:1' }); await a.next('message_accepted'); await reached;
     b.send({ type: 'attach', chat_id: id }); await b.next('attached');
+    b.send({ type: 'fork_chat', source_chat_id: id, before_user_index: 0, request_id: 'fork:busy' }); assert.equal((await b.next('error')).request_id, 'fork:busy');
     b.send({ type: 'message', chat_id: id, content: 'duplicate execution' }); assert.equal((await b.next('error')).detail, 'chat already has an active turn'); assert.equal(calls, 1);
     b.send({ type: 'message', chat_id: id, content: '/stop' }); await b.next('message');
     assert.equal((await a.next('stream_end')).text, 'synthetic partial');

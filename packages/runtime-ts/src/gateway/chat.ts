@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentLoop, AgentRuntime } from '../agent/loop.ts';
 import type { MessageBus, OutboundMessage } from '../bus/index.ts';
-import { HistoryFact } from '../session/history.ts';
+import { HistoryFact, HistoryReader } from '../session/history.ts';
+import { stripThink } from '../session/records.ts';
 import type { SessionState } from '../session/state.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 import type { ConfigObject } from '../config/decoder.ts';
@@ -12,6 +13,7 @@ export class GatewayChat {
   readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
   readonly #operations = new Set<Promise<void>>();
   readonly #subscribers = new Map<string, Set<ChatPeer>>();
+  readonly #controls = new Set<string>();
   readonly #active = new Map<string, Promise<void>>();
   readonly #pump: Promise<void>; readonly #controller = new AbortController();
   readonly #streaming: boolean; readonly #streams = new Map<string, StreamTurn>();
@@ -75,6 +77,29 @@ export class GatewayChat {
       const chat = randomUUID(), session = await this.#state.get(`websocket:${chat}`); await this.#state.prepareInput(session);
       this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat, ...(request === undefined ? {} : { request_id: request }) }); return;
     }
+    if (type === 'fork_chat') {
+      const request = value.request_id;
+      if (request !== undefined && (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request))) throw new GatewayReadError(400, 'invalid chat request_id');
+      if (Object.keys(value).some(name => !['type', 'request_id', 'source_chat_id', 'before_user_index', 'title'].includes(name))) throw new GatewayReadError(501, 'fork options are not implemented');
+      const source = value.source_chat_id, index = value.before_user_index;
+      if (typeof source !== 'string' || !websocketSessionKey(`websocket:${source}`)) throw new GatewayReadError(400, 'invalid source_chat_id');
+      if (!Number.isSafeInteger(index) || Number(index) < 0) throw new GatewayReadError(400, 'invalid before_user_index');
+      if (value.title !== undefined && typeof value.title !== 'string') throw new GatewayReadError(400, 'invalid fork title');
+      if (this.#active.has(source) || this.#controls.has(source)) throw new GatewayReadError(409, 'fork source has an active turn');
+      this.#controls.add(source);
+      try {
+      const key = `websocket:${source}`, header = await this.#state.readHeader(key);
+      if (!header || !header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
+      const revision = await this.#state.snapshot(snapshot => new HistoryReader(snapshot, key).revision());
+      if (!revision || revision[1] < 0) throw new GatewayReadError(501, 'fork source display backfill is not implemented');
+      let title = typeof value.title === 'string' ? value.title.trim().replace(/^(title|标题)\s*[:：]\s*/i, '').trim().replace(/^['"`“”‘’]+|['"`“”‘’]+$/g, '') : '';
+      title = stripThink(title).replace(/\s+/gu, ' ').trim().replace(/[。.!！?？,，;；:]+$/u, '');
+      const chars = [...title]; if (chars.length > 60) title = chars.slice(0, 59).join('').trimEnd() + '…';
+      const chat = randomUUID(), fork = await this.#state.fork(key, `websocket:${chat}`, Number(index), { title });
+      if (!fork) throw new GatewayReadError(400, 'invalid fork source or index');
+      this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat, ...(request === undefined ? {} : { request_id: request }) }); return;
+      } finally { this.#controls.delete(source); }
+    }
     const chat = value.chat_id ?? fallback;
     if (typeof chat !== 'string' || !websocketSessionKey(`websocket:${chat}`)) throw new GatewayReadError(400, 'invalid chat_id');
     const key = `websocket:${chat}`;
@@ -92,7 +117,7 @@ export class GatewayChat {
     if (value.content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'command is not implemented');
     const turn = value.turn_id ?? randomUUID();
     if (typeof turn !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(turn)) throw new GatewayReadError(400, 'invalid turn_id');
-    if (this.#active.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
+    if (this.#active.has(chat) || this.#controls.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
     // Reserve before storage awaits so concurrent peers cannot admit two executions.
     this.attach(peer, chat);
     const task = this.#execute(peer, client, chat, key, turn, value.content);
