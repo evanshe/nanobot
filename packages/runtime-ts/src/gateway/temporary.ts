@@ -5,6 +5,7 @@ import { InboundMessage } from '../bus/index.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import type { ChatPeer } from './chat.ts';
 import type { OutboundMessage, MessageBus } from '../bus/index.ts';
+import type { WorkspaceScope } from '../security/workspace.ts';
 import type { SessionState } from '../session/state.ts';
 import { newSession } from '../session/records.ts';
 import { buildWorkspaceScope, defaultWorkspaceScope, validateWorkspaceScopePayload, WorkspaceScopeError } from '../security/workspace.ts';
@@ -33,6 +34,11 @@ export class GatewayTemporaryChats {
   }
   isTemporary(chat: string): boolean { return this.#known.has(chat); }
   authorize(owner: object, chat: string): void { if (this.#closed || this.#retired.has(owner) || this.#owners.get(chat) !== owner) throw new GatewayReadError(404, 'temporary_chat_unavailable'); }
+  async scope(owner: object, chat: string): Promise<WorkspaceScope> {
+    this.authorize(owner, chat); const header = await this.#state.readHeader(`websocket:${chat}`); this.authorize(owner, chat);
+    if (!header || header.policy.persist) throw new GatewayReadError(404, 'temporary_chat_unavailable');
+    const scope = await defaultWorkspaceScope(this.#workspace, true, { environment: {} }); this.authorize(owner, chat); return scope;
+  }
   validateAttach(chat: string): void { if (this.#known.has(chat)) throw new GatewayReadError(404, 'temporary_chat_unavailable'); }
   message(owner: object, chat: string, content: string, options: { turnId?: string; onAccepted?: () => void; publishCompletion?: boolean; streaming?: boolean; locale?: string } = {}): Promise<OutboundMessage<AgentRuntime> | null> {
     this.authorize(owner, chat);

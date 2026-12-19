@@ -1,3 +1,5 @@
+import { object } from '../config/decoder.ts';
+import type { GatewayFilePreviews } from './file-preview.ts';
 import type { GatewayChat, ChatPeer } from './chat.ts';
 import type { GatewayMutations } from './mutations.ts';
 import type { GatewayTemporaryChats } from './temporary.ts';
@@ -5,18 +7,30 @@ import type { ConfigObject } from '../config/decoder.ts';
 import { GatewayReadError } from './reads.ts';
 /** Internal authenticated composition only; deliberately absent from public socket admission. */
 export class GatewayWebUI {
-  readonly #chat: GatewayChat; readonly #temporary: GatewayTemporaryChats; readonly #mutations: GatewayMutations;
+  readonly #previews?: GatewayFilePreviews; readonly #chat: GatewayChat; readonly #temporary: GatewayTemporaryChats; readonly #mutations: GatewayMutations;
   readonly #retired = new WeakSet<ChatPeer>(); readonly #pending = new Set<Promise<void>>(); #closing: Promise<void> | undefined;
-  constructor(owners: { chat: GatewayChat; temporary: GatewayTemporaryChats; mutations: GatewayMutations }) { this.#chat = owners.chat; this.#temporary = owners.temporary; this.#mutations = owners.mutations; }
+  constructor(owners: { chat: GatewayChat; temporary: GatewayTemporaryChats; mutations: GatewayMutations; previews?: GatewayFilePreviews }) { this.#previews = owners.previews; this.#chat = owners.chat; this.#temporary = owners.temporary; this.#mutations = owners.mutations; }
   dispatch(authenticatedWebui: boolean, peer: ChatPeer, client: string, fallback: string, frame: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<void> {
     const task = this.#dispatch(authenticatedWebui, peer, client, fallback, frame, authority); this.#pending.add(task); void task.finally(() => this.#pending.delete(task)).catch(() => {}); return task;
   }
   async #dispatch(authenticated: boolean, peer: ChatPeer, client: string, fallback: string, frame: ConfigObject, authority: { localBrowser?: boolean }): Promise<void> {
     if (!authenticated) throw new GatewayReadError(403, 'access_denied');
     if (this.#closing || this.#retired.has(peer)) throw new GatewayReadError(503, 'WebUI owner is closing');
+    if (frame.type === 'webui_request' && frame.action === 'temporary_chat.file_preview') { await this.#preview(peer, frame); return; }
     if (frame.type === 'webui_request') { peer.send(await this.#mutations.request(true, frame, authority)); return; }
     if (['new_temporary_chat', 'discard_temporary_chat'].includes(String(frame.type)) || typeof frame.chat_id === 'string' && this.#temporary.isTemporary(frame.chat_id)) { await this.#temporary.dispatch(peer, true, frame); return; }
     await this.#chat.dispatch(peer, client, fallback, frame);
+  }
+  async #preview(peer: ChatPeer, frame: ConfigObject): Promise<void> {
+    const id = frame.request_id;
+    if (typeof id !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(id)) { peer.send({ event: 'error', detail: 'invalid webui request_id' }); return; }
+    try {
+      const payload = frame.payload;
+      if (!object(payload) || Object.keys(payload).some(key => !['chat_id', 'path', 'probe', 'metadata'].includes(key)) || typeof payload.chat_id !== 'string' || typeof payload.path !== 'string' || payload.probe !== undefined && typeof payload.probe !== 'boolean' || payload.metadata !== undefined && typeof payload.metadata !== 'boolean') throw new GatewayReadError(400, 'invalid preview request');
+      if (!this.#previews) throw new GatewayReadError(503, 'file preview owner unavailable');
+      const scope = await this.#temporary.scope(peer, payload.chat_id), query = new URLSearchParams({ path: payload.path, ...(payload.probe === true ? { probe: '1' } : {}), ...(payload.metadata === true ? { metadata: '1' } : {}) }), result = await this.#previews.forScope(scope, query);
+      this.#temporary.authorize(peer, payload.chat_id); if (!this.#closing && !this.#retired.has(peer)) peer.send({ event: 'webui_response', request_id: id, ok: true, result });
+    } catch (error) { if (!this.#closing && !this.#retired.has(peer)) peer.send({ event: 'webui_response', request_id: id, ok: false, error: { status: error instanceof GatewayReadError ? error.status : 500, message: error instanceof GatewayReadError ? error.message : 'file preview failed' } }); }
   }
   async disconnect(peer: ChatPeer): Promise<void> { this.#retired.add(peer); this.#chat.detach(peer); await this.#temporary.disconnect(peer); }
   close(): Promise<void> {
