@@ -13,6 +13,7 @@ import type { HistoryTurn } from '../session/history.ts';
 import { recoveryStateFromMetadata } from '../session/recovery.ts';
 import { workspaceScopeFromMetadata } from '../security/workspace.ts';
 import type { WorkspaceDefaults } from '../security/workspace.ts';
+import { sessionHandleForName } from '../session/handles.ts';
 export class GatewayReadError extends Error {
   readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
@@ -94,6 +95,7 @@ export class GatewayReads {
     return result;
   }
   async sessions(signal?: AbortSignal): Promise<ConfigObject> {
+    const handles = new Map([...(await this.#state.ensureSessionHandles(signal))].map(([key, name]) => [key, sessionHandleForName(key, name)]));
     const rows = await this.#state.snapshot(snapshot => snapshot.all('SELECT s.key,s.created_at,s.updated_at,s.visible_updated_at,s.title,s.preview,s.metadata,coalesce(h.updated_at_ms,0) AS history_time,coalesce(h.preview,\'\') AS history_preview FROM sessions s LEFT JOIN history_heads h ON s.key=h.session_key'), signal);
     const sessions: ConfigObject[] = [];
     for (const row of rows) {
@@ -107,7 +109,7 @@ export class GatewayReads {
       const updated = activity > (Date.parse(visible) || 0) ? historyTime : visible;
       const result: ConfigObject = { key, created_at: string(row, 'created_at'), updated_at: updated || string(row, 'updated_at'), title: string(row, 'title'), preview: string(row, 'preview') || string(row, 'history_preview'), model_preset: preset, model_options: { reasoning_effort: options.reasoning_effort ?? null, codex_fast_mode: options.codex_fast_mode ?? null }, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), project_locked: true };
       const recovery = recoveryStateFromMetadata(metadata); if (recovery) result.recovery_state = recovery;
-      const handle = metadata.session_handle; if (object(handle) && typeof handle.id === 'string' && /^handle_[a-f0-9]{32}$/.test(handle.id) && typeof handle.name === 'string' && /^[\p{L}\p{N}_-]+$/u.test(handle.name)) result.handle = { id: handle.id, name: handle.name };
+      const handle = handles.get(key); if (handle) result.handle = { id: handle.id, name: handle.name };
       sessions.push(result);
     }
     sessions.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));

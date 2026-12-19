@@ -3,11 +3,13 @@ import type { InboundMessage } from '../bus/events.ts';
 import { cloneRecoveryInbound, isSessionMessageInput, recordPendingFollowup, acknowledgePendingFollowups } from './recovery.ts';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
-import { HistoryFact, HistoryReader } from './history.ts';
+import { HistoryFact, HistoryReader, string } from './history.ts';
+import { allocateSessionHandles } from './handles.ts';
+import type { SessionHandleRow } from './handles.ts';
 import { SessionRepository, encodeFacts } from './repository.ts';
 import type { SessionInfo } from './repository.ts';
 import type { SqlRead, SqlWrite } from './sqlite.ts';
-import { DEFAULT_SESSION_POLICY, SessionConflictError, encodeJson, equal, hiddenHistory, localTimestamp, newSession, publicHistoryMessage } from './records.ts';
+import { DEFAULT_SESSION_POLICY, SessionConflictError, encodeJson, equal, hiddenHistory, localTimestamp, newSession, parseObject, publicHistoryMessage } from './records.ts';
 import type { SessionPolicy, SessionRecord } from './records.ts';
 export type FollowupAcceptance = Readonly<{ id: string | null; generation: string | null }>;
 export class SessionOperationQueueFullError extends Error {
@@ -285,6 +287,19 @@ export class SessionState {
       for (const key of changed) if (!this.#transients.has(key)) this.#snapshots.delete(key);
       return changed;
     }, { signal: options.signal });
+  }
+  /** Allocate missing public names under the global owner and SQLite cross-process write lock. */
+  ensureSessionHandles(signal?: AbortSignal): Promise<ReadonlyMap<string, string>> {
+    return this.#submit(null, async () => {
+      const rowsFrom = async (snapshot: SqlRead): Promise<SessionHandleRow[]> => (await snapshot.all('SELECT key,created_at,metadata FROM sessions')).map(row => ({ key: string(row, 'key'), createdAt: string(row, 'created_at'), metadata: parseObject(row.metadata) }));
+      const initial = await this.#repository.driver.read(async snapshot => allocateSessionHandles(await rowsFrom(snapshot)), signal); if (!initial.updates.size) return initial.names;
+      const committed = await this.#repository.driver.write(async transaction => {
+        const rows = await rowsFrom(transaction), plan = allocateSessionHandles(rows), byKey = new Map(rows.map(row => [row.key, row]));
+        for (const [key, name] of plan.updates) { const metadata = byKey.get(key)!.metadata; metadata.session_handle = name; await transaction.run('UPDATE sessions SET metadata=?,revision=revision+1 WHERE key=?', [encodeJson(metadata), key]); }
+        return plan;
+      });
+      for (const key of committed.updates.keys()) this.#snapshots.delete(key); return committed.names;
+    }, { signal });
   }
   updateMetadata(key: string, updates: ConfigObject, options: { remove?: readonly string[]; createIfMissing?: boolean; expectedGeneration?: string; signal?: AbortSignal } = {}): Promise<void> {
     const frozen = structuredClone(updates), removed = [...options.remove ?? []];
