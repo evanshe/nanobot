@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -34,7 +34,7 @@ for (const internal of [false, true]) test(`actual local WebUI/TUI clients decod
     if (internal) {
       await assert.rejects(gateway.internal.webui.dispatch(false, { send() { throw new Error('unauthorized owner sent a frame'); } }, 'forbidden', 'forbidden', { type: 'new_chat' }), /access_denied/);
       const ordinary = await (await fetch(url + '/auth/token', { headers: { Authorization: 'Bearer synthetic' } })).json(), denied = new WebSocket(`${url.replace('http:', 'ws:')}/ws?token=${ordinary.token}`); denied.on('error', () => {}); const [, response] = await once(denied, 'unexpected-response'); assert.equal(response.statusCode, 403); response.resume(); denied.terminate();
-      const favorite = await web.requestMutation('workspace.favorite', { path: target.workspaceRoot, pinned: true }); assert.equal(favorite.favorite_projects.length, 1); await assert.rejects(web.requestMutation('star_prompt.claim', {}), /not implemented/);
+      const favorite = await web.requestMutation('workspace.favorite', { path: target.workspaceRoot, pinned: true }); assert.equal(favorite.favorite_projects.length, 1); assert.deepEqual(await web.requestMutation('star_prompt.claim', {}), { show: false });
       const temporary = await web.newTemporaryChat(); assert.ok(temporary); web.discardTemporaryChat(temporary);
     }
     const chat = await web.newChat(5000, scope); web.onChat(chat, (event: ConfigObject) => webFrames.push(event));
@@ -57,6 +57,7 @@ for (const internal of [false, true]) test(`actual local WebUI/TUI clients decod
     assert.equal(terminalFrames.find(frame => frame.turn_id === 'actual:stop:tui')?.starts_turn, false); assert.equal(webFrames.find(frame => frame.turn_id === 'actual:stop:web')?.starts_turn, false); assert.equal(calls, 3); assert.deepEqual(webErrors, []); assert.deepEqual(terminalErrors, []);
     const bootstrap = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic' } })).json(); assert.deepEqual(bootstrap.terminal.webui.capabilities, []);
     const history = await (await fetch(url + '/api/sessions/' + encodeURIComponent('websocket:' + chat) + '/webui-thread', { headers: { Authorization: `Bearer ${bootstrap.api_token}` } })).json(); assert.equal(history.events.find((frame: ConfigObject) => frame.event === 'stream_end').text, 'synthetic actual-client answer'); assert.equal(calls, 3);
+    const reminder = JSON.parse(await readFile(join(target.configRoot, 'webui', 'star-prompt.json'), 'utf8')); assert.equal(reminder.completed_replies, 3); assert.deepEqual(reminder.recent_turns, ['actual:1', 'actual:2', 'actual:image']);
     const context = await fetchTUIContext(url, bootstrap.api_token, chat); assert.equal(context.totalMessages, 6); assert.equal(context.replayMessages, 6); assert.ok(context.estimatedReplayTokens > 0); assert.ok(context.lastUsage); assert.equal(calls, 3);
     for (const asset of ['/', '/index.html', '/assets/client.js']) assert.equal((await fetch(url + asset)).status, 404);
     if (internal) { const retired = { send() {} }; await gateway.internal.webui.disconnect(retired); await assert.rejects(gateway.internal.webui.dispatch(true, retired, 'retired', 'retired', { type: 'new_chat' }), /closing/); await gateway.internal.webui.close(); await assert.rejects(gateway.internal.webui.dispatch(true, { send() {} }, 'closed', 'closed', { type: 'new_chat' }), /closing/); }
