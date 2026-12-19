@@ -155,3 +155,26 @@ test('persisted streaming reasoning and answer survive disconnect and a full sto
     c.send({ type: 'message', chat_id: id, turn_id: 'stream:1', content: 'synthetic streaming input' }); assert.match(String((await c.next('error')).detail), /already accepted/); assert.equal(calls, 1);
   } finally { release(); await runtime.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('real client tool progress omits binary presentation data while retaining the model result', { timeout: 10000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-tool-progress-')), workspace = join(directory, 'workspace'), builtin = join(directory, 'builtin'); await mkdir(workspace); await mkdir(builtin);
+  const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), bus = new MessageBus<AgentRuntime>();
+  let calls = 0, executions = 0; const modelInputs: string[] = [], binary = 'data:image/png;base64,U1lOVEhFVElD';
+  const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace, { builtinSkillsDirectory: builtin }), dataDirectory: join(directory, 'data'), tools: {
+    definitions: [{ type: 'function', function: { name: 'synthetic', description: 'Synthetic local test result', parameters: { type: 'object', properties: {} } } }], validate: () => [], execute: async () => { executions++; return { status: 'ok', content: binary }; },
+  }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', maxTokens: 32, temperature: 0, contextWindowTokens: 10000, model: { chatStream: async request => {
+    modelInputs.push(JSON.stringify(request.messages)); calls++;
+    return calls === 1 ? { ...response(''), finish_reason: 'tool_calls', tool_calls: [{ id: 'synthetic:1', name: 'synthetic', arguments: {}, extra_content: null, provider_specific_fields: null, function_provider_specific_fields: null }] } : response('synthetic tool answer');
+  } } }) });
+  const chat = new GatewayChat(loop, store.state, bus, { streaming: true }), gateway = await startGatewayHttp({ secret: 'synthetic', version: 'same-release', chat, reads: new GatewayReads(store.state, { defaultWorkspace: workspace, defaultRestrictToWorkspace: true }) });
+  try {
+    const client = await connect(gateway.url), owner = await connect(gateway.url, 'synthetic', true);
+    client.send({ type: 'message', content: 'synthetic tool input' }); await client.next('message_accepted');
+    const running = await client.next('message'), completed = await client.next('message');
+    assert.equal(running.kind, 'progress'); assert.deepEqual(running.tool_events, [{ name: 'synthetic', status: 'running' }]);
+    assert.deepEqual(completed.tool_events, [{ name: 'synthetic', status: 'ok', detail: '[binary content omitted from WebUI]' }]);
+    assert.equal((await client.next('stream_end')).text, 'synthetic tool answer'); assert.equal((await client.next('turn_end')).outcome, 'completed');
+    assert.equal(executions, 1); assert.equal(calls, 2); assert.match(modelInputs[1], /data:image\/png;base64,U1lOVEhFVElD/);
+    const thread = await fetch(`${gateway.url}/api/sessions/${encodeURIComponent('websocket:' + client.ready.chat_id)}/webui-thread`, { headers: { Authorization: `Bearer ${owner.token.api_token}` } }); assert.equal(thread.status, 501);
+  } finally { await gateway.close(); await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
+});
