@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pyte
 
-args = json.load(sys.stdin)
+args = json.loads(sys.stdin.readline())
 ansi = re.compile(rb"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])")
 profile = Path(args["profile"])
 for name in ("home", "config", "cache", "data", "tmp"):
@@ -98,5 +98,8 @@ def run(chat=None):
 
 
 chat_id = run()
+if args.get("restart"):
+    print(json.dumps({"stage5Phase": "restart", "chat_id": chat_id}), flush=True)
+    args["url"] = json.loads(sys.stdin.readline())["url"]
 assert run(chat_id) == chat_id
-print(json.dumps({"chat_id": chat_id, "firstRendered": True, "resumedRendered": True, "exitCodes": [0, 0]}))
+print(json.dumps({"chat_id": chat_id, "firstRendered": True, "resumedRendered": True, "exitCodes": [0, 0], "backendRestarted": bool(args.get("restart"))}))
