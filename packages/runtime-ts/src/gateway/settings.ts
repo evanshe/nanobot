@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { saveConfig } from '../config/index.ts';
+import { migrateSettingsModels } from './settings-model-migration.ts';
+import { developmentModelSnapshot } from './development-model.ts';
 import type { DevelopmentModelBinding } from './development-model.ts';
 import { GatewayProviderModels } from './settings-provider-models.ts';
 import { settingsModelApi } from './settings-model-api.ts';
@@ -27,8 +29,8 @@ const restartBehavior: ConfigObject = { appearance: 'none', models: 'none', prov
 type SettingsOptions = { version: string; commit?: string | null; workspaces?: GatewayWorkspaces; developmentRuntimeUpdates?: boolean; developmentProviderUpdates?: boolean; activeProviderKeys?: readonly string[]; modelCatalogBases?: readonly string[]; developmentModelBinding?: DevelopmentModelBinding };
 /** Complete masked read composition; no unimplemented settings operation is advertised. */
 export class GatewaySettings {
-  readonly #liveModels: boolean; readonly #catalog: GatewayProviderModels; readonly #configuration: GatewayConfiguration; readonly #runtimeUpdates: boolean; readonly #providerUpdates: boolean; readonly #activeProviderKeys?: readonly string[]; readonly #workspaces?: GatewayWorkspaces; readonly #baseline: ConfigObject; readonly #version: string; readonly #commit: string | null;
-  private constructor(configuration: GatewayConfiguration, baseline: ConfigObject, options: SettingsOptions) { this.#configuration = configuration; this.#liveModels = options.developmentModelBinding !== undefined; this.#catalog = new GatewayProviderModels({ bases: options.modelCatalogBases, environment: configuration.environment }); this.#runtimeUpdates = options.developmentRuntimeUpdates === true; this.#providerUpdates = options.developmentProviderUpdates === true; this.#activeProviderKeys = options.activeProviderKeys ? Object.freeze([...options.activeProviderKeys]) : undefined; this.#baseline = baseline; this.#workspaces = options.workspaces; this.#version = options.version; this.#commit = options.commit ?? null; }
+  readonly #modelBinding?: DevelopmentModelBinding; readonly #liveModels: boolean; readonly #catalog: GatewayProviderModels; readonly #configuration: GatewayConfiguration; readonly #runtimeUpdates: boolean; readonly #providerUpdates: boolean; readonly #activeProviderKeys?: readonly string[]; readonly #workspaces?: GatewayWorkspaces; readonly #baseline: ConfigObject; readonly #version: string; readonly #commit: string | null;
+  private constructor(configuration: GatewayConfiguration, baseline: ConfigObject, options: SettingsOptions) { this.#configuration = configuration; this.#liveModels = options.developmentModelBinding !== undefined; this.#modelBinding = options.developmentModelBinding ? Object.freeze({ ...options.developmentModelBinding }) : undefined; this.#catalog = new GatewayProviderModels({ bases: options.modelCatalogBases, environment: configuration.environment }); this.#runtimeUpdates = options.developmentRuntimeUpdates === true; this.#providerUpdates = options.developmentProviderUpdates === true; this.#activeProviderKeys = options.activeProviderKeys ? Object.freeze([...options.activeProviderKeys]) : undefined; this.#baseline = baseline; this.#workspaces = options.workspaces; this.#version = options.version; this.#commit = options.commit ?? null; }
   static async create(configuration: GatewayConfiguration, options: SettingsOptions): Promise<GatewaySettings> { if (options.developmentProviderUpdates && !options.activeProviderKeys) throw new TypeError('explicit active provider bindings are required'); return new GatewaySettings(configuration, await configuration.run(config => activeSnapshot(config, options.activeProviderKeys, options.developmentModelBinding !== undefined)), options); }
   read(): Promise<ConfigObject> { return this.#configuration.run(config => this.project(config)); }
   modelApi(query: URLSearchParams): Promise<ConfigObject> { return this.#configuration.run(config => settingsModelApi(config, query, this.#configuration.environment)); }
@@ -39,6 +41,11 @@ export class GatewaySettings {
     return new GatewayRuntimeSettings(this.#configuration).updateAndProject(payload.values, { localBrowser: authority.localBrowser === true, validateChange(before, after) {
       for (const [field, value] of Object.entries(after)) if (!developmentRuntimeFields.has(field) && !isDeepStrictEqual(value, before[field])) throw new GatewayReadError(501, `development runtime change is not implemented: ${field}`);
     } }, config => this.project(config));
+  }
+  migrateModels(payload: ConfigObject): Promise<ConfigObject> {
+    const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
+    if (Object.keys(payload).length) return Promise.reject(new GatewayReadError(400, 'model migration accepts no options'));
+    return this.#configuration.run(async current => { const change = migrateSettingsModels(current); developmentModelSnapshot(change.next, binding, { environment: this.#configuration.environment }); const result = await this.project(change.next); if (change.changed) await saveConfig(change.next); return result; });
   }
   updateProvider(action: 'create' | 'update', payload: ConfigObject): Promise<ConfigObject> {
     if (!this.#providerUpdates) return Promise.reject(new GatewayReadError(501, 'provider settings mutation is not enabled'));

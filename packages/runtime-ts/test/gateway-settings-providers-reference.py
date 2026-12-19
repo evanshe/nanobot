@@ -1,4 +1,4 @@
-"""Actual provider settings mutations on explicit synthetic config, with no accounts/network."""
+"""Actual scoped settings mutations on explicit synthetic config, with no accounts/network."""
 import json
 import os
 import sys
@@ -11,7 +11,7 @@ from nanobot.webui.settings_contracts import MutationParams, WebUISettingsError
 args = json.load(sys.stdin)
 with patch.dict(os.environ, args["environment"], clear=True), patch("nanobot.webui.settings_system.COMMIT", args["commit"]), patch("nanobot.webui.settings_system.sandbox_settings_status", return_value=None), patch("nanobot.webui.settings_capabilities.read_webui_default_access_mode", return_value="default"), patch.object(settings_api, "__version__", "0.4.2"), patch.object(settings_api, "_oauth_provider_status", return_value={"configured": False, "account": None, "expires_at": None, "login_supported": False}):
     try:
-        handler = settings_api.create_provider_settings if args["action"] == "create" else settings_api.update_provider_settings
+        handler = {"create": settings_api.create_provider_settings, "update": settings_api.update_provider_settings, "migrate": settings_api.migrate_model_configurations}[args["action"]]
         value = handler(MutationParams(args["payload"]), config_path=Path(args["path"]))
         value.pop("environment")
         value["advanced"].pop("exec_sandbox_status")
