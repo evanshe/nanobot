@@ -114,7 +114,7 @@ function selectWeek(index) {
         <label for="day-${id}"><span>DAY ${String(id).padStart(2,'0')}</span>${title}</label>
         <p>${html}</p>
       </div>
-      ${id <= 20 ? `<a href="${route(id)}" class="open-course">第 ${id} 课 ${icon('arrow')}</a>` : ''}
+      <a href="${route(id)}" class="open-course">第 ${id} 课 ${icon('arrow')}</a>
     </div>`).join('');
   refreshProgress();
 }
@@ -288,7 +288,7 @@ function showCourse(day) {
   currentDay = day;
   const course = courses[day];
   picker.value = route(day);
-  $('course-number').textContent = (day <= 10 ? '源码学习' : '二次开发')+' · 第 '+day+' 课 / 20';
+  $('course-number').textContent = (day <= 10 ? '源码学习' : day <= 20 ? '二次开发' : '架构设计')+' · 第 '+day+' 课 / 30';
   $('local-lab').hidden = day < 11;
   $('local-lab').querySelector('details').open = false;
   $('lab-command').textContent = 'python docs/learning/run.py '+day;
@@ -298,8 +298,8 @@ function showCourse(day) {
   $('practice').innerHTML = course.practice;
   $('previous-course').href = route(day-1);
   $('previous-course').textContent = '← 第 '+(day-1)+' 课';
-  $('next-course').href = day < 20 ? route(day+1) : '#plan';
-  $('next-course').textContent = day < 20 ? '第 '+(day+1)+' 课 →' : '返回学习计划 →';
+  $('next-course').href = day < 30 ? route(day+1) : '#plan';
+  $('next-course').textContent = day < 30 ? '第 '+(day+1)+' 课 →' : '返回学习计划 →';
   stopCourse = mountStartup($('startup-lab'), course, window.LEARN.sourceUrl);
   refreshProgress();
 }

@@ -66,19 +66,33 @@ def scenario(i):
     return steps
 
 
+MYBOT = sorted((BASE / "labs/mybot").glob("*.py"))
 LAB_FILES = [
+    *MYBOT,
     BASE / "run.py", BASE / "labs/__init__.py", BASE / "labs/mcp_server.py",
     BASE / "labs/skills/daily/SKILL.md",
-    *(BASE / f"labs/lesson{n}.py" for n in range(11, 21)),
+    *(BASE / f"labs/lesson{n}.py" for n in range(11, 31)),
 ]
 LOCAL = {path.relative_to(BASE.parents[1]).as_posix(): path for path in LAB_FILES}
+
+
+def mybot_app():
+    """Build a directly executable Python zip application."""
+    output = io.BytesIO()
+    with ZipFile(output, "w") as archive:
+        shared = [BASE / "labs" / name for name in ("__init__.py", "lesson16.py", "lesson17.py")]
+        for path in [*shared, *MYBOT]:
+            archive.writestr(ZipInfo(path.relative_to(BASE).as_posix()), path.read_bytes(), compress_type=ZIP_DEFLATED)
+        archive.writestr(ZipInfo("__main__.py"), "from labs.mybot.cli import main\nraise SystemExit(main())\n")
+    return output.getvalue()
 
 
 def lab_pack():
     """Bundle only the explicit exercise sources and guides, with stable timestamps."""
     output = io.BytesIO()
     with ZipFile(output, "w") as archive:
-        guides = sorted(BASE.glob("1[1-9]-*.md")) + sorted(BASE.glob("20-*.md"))
+        archive.writestr(ZipInfo("mybot.pyz"), mybot_app())
+        guides = [next(BASE.glob(f"{n}-*.md")) for n in range(11, 31)]
         for path in [BASE / "LOCAL.md", *LAB_FILES, *guides]:
             name = "README.md" if path.name == "LOCAL.md" else path.relative_to(BASE.parents[1]).as_posix()
             archive.writestr(ZipInfo(name), path.read_text(encoding="utf-8"), compress_type=ZIP_DEFLATED)
@@ -143,7 +157,7 @@ def build():
             rows.append(dict(zip(("question", "first", "then", "verify"), cells, strict=True)))
     assert len(rows) == 9 and len(weeks) == 6
     lesson = (BASE / "01-tool-loop.md").read_text(encoding="utf-8").split("\n", 1)[1]
-    return dict(courses={n: read_course(md, n) for n in range(2, 21)},
+    return dict(courses={n: read_course(md, n) for n in range(2, 31)},
                 pack=lab_pack(), setup=md.render((BASE / "LOCAL.md").read_text(encoding="utf-8")),
                 weeks=weeks, map=rows[1:], sourceUrl=URL, mapHtml=md.render(graph),
                 lessonHtml=md.render(lesson), planHtml=md.render(plan.split("### ")[0]),

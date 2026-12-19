@@ -4946,10 +4946,2340 @@ window.LEARN = {
         }
       ],
       "practice": "<h2>动手验证</h2>\n<p>安装项目依赖并确认 Git 可用，在仓库根目录执行下面的命令。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 20\n</code></pre>\n<p><strong>通过标准</strong>　看到「模拟模型请求 2 次，真实工具执行 1 次」以及「第 20 课通过」。日报显示 main 分支，已提交区域只有带短哈希的「添加 tasks.md」。未提交区域分别列出已暂存的 notes.md、未暂存的 tasks.md 和未跟踪的 draft file.md。短哈希以当前机器生成的提交为准。</p>\n<p><strong>变式</strong>　在仓库根目录启动 Python，粘贴以下代码，将日期切换到 1 月 3 日。预期已提交区域显示「无提交」，三类工作区变更仍在。实验只在自己的临时仓库中执行。</p>\n<pre><code class=\"language-python\">import asyncio\nfrom docs.learning.labs.lesson20 import demo_repo, run_assistant\n\nwith demo_repo() as root:\n    text = asyncio.run(run_assistant(root, &quot;2026-01-03&quot;))\n    assert &quot;无提交&quot; in text and &quot;draft file.md&quot; in text\n    print(text)\n</code></pre>\n<details>\n<summary>为什么两次请求只执行了一次工具？</summary>\n<p>第一次模拟模型提出查询，第二次消费已返回的快照并给出文本。第二次响应中的工具调用列表为空。</p>\n</details>\n<details>\n<summary>能否直接把这个实验用于统计任意仓库的全部当日提交？</summary>\n<p>默认快照只取最近五条，日报仅覆盖该范围。要覆盖完整自然日，需要明确分支范围，在查询层处理时间区间和分页，再用超过五条提交的样本验收。</p>\n</details>\n"
+    },
+    "21": {
+      "title": "设计自己的 Agent 接口",
+      "lead": "从一项能核对次数的操作开始设计 MyBot。模型可以请求读取状态，注册表决定能否执行，工具只读取程序指定的临时文件。先画出各模块传递的数据，再用三次请求验证边界。",
+      "groups": [
+        {
+          "title": "划分运行职责",
+          "items": [
+            {
+              "name": "拆开一次请求",
+              "text": "Call 保存调用 ID、工具名和参数。示例中 status_1 指向这一次请求，read_status 指向可复用的工具。即使两次都读相同文件，运行循环也需要把结果配回各自的请求。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 8,
+                  "end": 12,
+                  "focus": 10,
+                  "code": "@dataclass\nclass Call:\n    id: str\n    name: str\n    arguments: dict",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson21.py",
+                  "start": 28,
+                  "end": 32,
+                  "focus": 28,
+                  "code": "proposal = Reply(calls=[Call(\"status_1\", \"read_status\", {})])\nassert not proposal.text and reads == 0\noutput = registry.invoke(proposal.calls[0])\nassert output == \"准备就绪\" and reads == 1\nprint(\"有效调用返回\", output)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "区分两种回复",
+              "text": "Reply 描述模型一次返回的文字与调用列表，default_factory 让不同回复各自拥有列表。Result 描述整轮运行的停止原因、消息和计数。一次模型请求可以提出多个调用，两个计数要分开记录。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 15,
+                  "end": 18,
+                  "focus": 18,
+                  "code": "@dataclass\nclass Reply:\n    text: str = \"\"\n    calls: list[Call] = field(default_factory=list)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 21,
+                  "end": 27,
+                  "focus": 26,
+                  "code": "@dataclass\nclass Result:\n    text: str\n    reason: str\n    messages: list[dict]\n    requests: int\n    executions: int",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "确定依赖方向",
+              "text": "入口负责组装各模块。运行循环把消息与工具说明传给 Provider.complete，再把模型请求交给注册表。工具函数只负责返回字符串。会话存储接收完成的消息列表，无需了解模型连接或文件路径。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 30,
+                  "end": 33,
+                  "focus": 31,
+                  "code": "class Provider(Protocol):\n    def complete(self, messages: list[dict], tools: list[dict]) -> Reply:\n        \"\"\"Return the next model response for this transcript.\"\"\"\n        ...",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 36,
+                  "end": 40,
+                  "focus": 40,
+                  "code": "@dataclass(frozen=True)\nclass Tool:\n    name: str\n    description: str\n    execute: Callable[[], str]",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "描述能力",
+          "items": [
+            {
+              "name": "绑定读取目标",
+              "text": "实验在临时目录写入状态文件。内部函数记住 note 这个路径，调用时无需传参。reads 每次进入函数时加一，可以观察后面的非法请求是否真的触发了工具。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson21.py",
+                  "start": 10,
+                  "end": 19,
+                  "focus": 19,
+                  "code": "def main() -> None:\n    with TemporaryDirectory() as folder:\n        note = Path(folder) / \"status.txt\"\n        note.write_text(\"准备就绪\", encoding=\"utf-8\")\n        reads = 0\n\n        def read_status() -> str:\n            nonlocal reads\n            reads += 1\n            return note.read_text(encoding=\"utf-8\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 36,
+                  "end": 40,
+                  "focus": 40,
+                  "code": "@dataclass(frozen=True)\nclass Tool:\n    name: str\n    description: str\n    execute: Callable[[], str]",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "按名称注册",
+              "text": "注册表用名称查找工具。若两个工具重名，构造字典后键的数量会少于工具数量。此时立即报错，避免一个实现悄悄替换另一个。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 43,
+                  "end": 47,
+                  "focus": 46,
+                  "code": "class Registry:\n    def __init__(self, tools: list[Tool]):\n        self._tools = {tool.name: tool for tool in tools}\n        if len(self._tools) != len(tools):\n            raise ValueError(\"工具名称不能重复\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson21.py",
+                  "start": 21,
+                  "end": 24,
+                  "focus": 22,
+                  "code": "tool = Tool(\"read_status\", \"读取本次实验的状态\", read_status)\nregistry = Registry([tool])\nschema = registry.schemas()\nassert schema[0][\"function\"][\"name\"] == \"read_status\"",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "导出工具说明",
+              "text": "模型看到的是可序列化的函数说明。空 properties 配合 additionalProperties 为假，表示参数对象应为空。实验检查说明里没有临时目录，并确认到此为止读取次数为零。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 49,
+                  "end": 60,
+                  "focus": 56,
+                  "code": "def schemas(self) -> list[dict]:\n    return [\n        {\n            \"type\": \"function\",\n            \"function\": {\n                \"name\": tool.name,\n                \"description\": tool.description,\n                \"parameters\": {\"type\": \"object\", \"properties\": {}, \"additionalProperties\": False},\n            },\n        }\n        for tool in self._tools.values()\n    ]",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson21.py",
+                  "start": 23,
+                  "end": 26,
+                  "focus": 26,
+                  "code": "schema = registry.schemas()\nassert schema[0][\"function\"][\"name\"] == \"read_status\"\nassert schema[0][\"function\"][\"parameters\"][\"additionalProperties\"] is False\nassert folder not in json.dumps(schema) and reads == 0",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "验证执行边界",
+          "items": [
+            {
+              "name": "执行合法调用",
+              "text": "手工构造一次模型回复，先观察 reads 仍为零。传入合法调用后，注册表调用对应函数，读取次数变成一，返回「准备就绪」。下一课会用模拟模型产生这个请求。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson21.py",
+                  "start": 28,
+                  "end": 32,
+                  "focus": 30,
+                  "code": "proposal = Reply(calls=[Call(\"status_1\", \"read_status\", {})])\nassert not proposal.text and reads == 0\noutput = registry.invoke(proposal.calls[0])\nassert output == \"准备就绪\" and reads == 1\nprint(\"有效调用返回\", output)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 62,
+                  "end": 67,
+                  "focus": 67,
+                  "code": "def invoke(self, call: Call) -> str:\n    if not isinstance(call.name, str) or call.name not in self._tools:\n        raise ValueError(\"未知工具\")\n    if not isinstance(call.arguments, dict) or call.arguments:\n        raise ValueError(\"工具只接受空参数对象\")\n    return self._tools[call.name].execute()",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "拒绝未知工具",
+              "text": "未知名称没有对应的执行函数。注册表在查找之前检查名称类型和成员关系，向调用方报告 ValueError。实验会捕获这个异常并打印原因。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 62,
+                  "end": 67,
+                  "focus": 63,
+                  "code": "def invoke(self, call: Call) -> str:\n    if not isinstance(call.name, str) or call.name not in self._tools:\n        raise ValueError(\"未知工具\")\n    if not isinstance(call.arguments, dict) or call.arguments:\n        raise ValueError(\"工具只接受空参数对象\")\n    return self._tools[call.name].execute()",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson21.py",
+                  "start": 34,
+                  "end": 41,
+                  "focus": 35,
+                  "code": "for invalid in (\n    Call(\"status_2\", \"unknown\", {}),\n    Call(\"status_3\", \"read_status\", {\"path\": \"other.txt\"}),\n):\n    try:\n        registry.invoke(invalid)\n    except ValueError as error:\n        print(\"已拒绝\", error)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "拒绝额外参数",
+              "text": "第二个非法调用使用了合法名称，却试图指定另一个文件。注册表在运行时独立检查参数。最后的 reads 仍为一，证明两个被拒绝的请求都没有进入工具函数。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 62,
+                  "end": 67,
+                  "focus": 65,
+                  "code": "def invoke(self, call: Call) -> str:\n    if not isinstance(call.name, str) or call.name not in self._tools:\n        raise ValueError(\"未知工具\")\n    if not isinstance(call.arguments, dict) or call.arguments:\n        raise ValueError(\"工具只接受空参数对象\")\n    return self._tools[call.name].execute()",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson21.py",
+                  "start": 34,
+                  "end": 45,
+                  "focus": 44,
+                  "code": "for invalid in (\n    Call(\"status_2\", \"unknown\", {}),\n    Call(\"status_3\", \"read_status\", {\"path\": \"other.txt\"}),\n):\n    try:\n        registry.invoke(invalid)\n    except ValueError as error:\n        print(\"已拒绝\", error)\n    else:\n        raise AssertionError(\"不应执行无效请求\")\nassert reads == 1\nprint(\"合法请求 1 次，拒绝 2 次，实际读取 1 次\")",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "practice": "<h2>动手验证</h2>\n<p>在仓库根目录执行实验。只使用 Python 标准库，结束后自动清理临时文件。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 21\n</code></pre>\n<p><strong>通过标准</strong>　第一条调用返回「准备就绪」。另外两次依次显示「未知工具」和「工具只接受空参数对象」。最后看到「合法请求 1 次，拒绝 2 次，实际读取 1 次」。</p>\n<p><strong>变式</strong>　在仓库根目录启动 Python，尝试注册同名工具。预期构造注册表时就报告名称重复，两项工具都不会执行。</p>\n<pre><code class=\"language-python\">from docs.learning.labs.mybot.core import Registry, Tool\n\na = Tool(&quot;status&quot;, &quot;状态甲&quot;, lambda: &quot;甲&quot;)\nb = Tool(&quot;status&quot;, &quot;状态乙&quot;, lambda: &quot;乙&quot;)\ntry:\n    Registry([a, b])\nexcept ValueError as error:\n    print(error)\n</code></pre>\n<details>\n<summary>工具说明已经禁止额外参数，为什么仍要在执行前再检查？</summary>\n<p>模型、测试代码或其他调用者都可以直接构造 Call。第 9 步验证了即使调用者忽略工具说明，执行函数仍不会收到自选路径。</p>\n</details>\n<details>\n<summary>如果以后换成远程模型，读取状态的工具要修改吗？</summary>\n<p>只要新适配器符合 Provider 接口并将远程响应转换成 Reply 和 Call，现有工具及其注册表就可以复用。第 25 课将验证这条设计边界。</p>\n</details>\n"
+    },
+    "22": {
+      "title": "用离线模型验证 Provider 接口",
+      "lead": "手工走完「查询分支 → 调用 Git → 生成摘要」的过程。模型由确定性规则模拟，仓库由 Git 临时创建。重点观察相同的输入如何得到相同的请求，以及工具结果怎样改变下一次回答。",
+      "groups": [
+        {
+          "title": "准备模型与仓库",
+          "items": [
+            {
+              "name": "读懂接口",
+              "text": "Provider 约定 complete 接受消息列表和工具说明，返回 Reply。OfflineProvider 提供相同的方法签名，无需继承具体服务商的类。类型注解方便静态检查，实际行为仍要由实验验证。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 30,
+                  "end": 33,
+                  "focus": 31,
+                  "code": "class Provider(Protocol):\n    def complete(self, messages: list[dict], tools: list[dict]) -> Reply:\n        \"\"\"Return the next model response for this transcript.\"\"\"\n        ...",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/offline.py",
+                  "start": 8,
+                  "end": 16,
+                  "focus": 9,
+                  "code": "class OfflineProvider:\n    def complete(self, messages: list[dict], tools: list[dict]) -> Reply:\n        if not messages:\n            raise ValueError(\"需要一条用户消息或工具结果\")\n        last = messages[-1]\n        if last[\"role\"] == \"tool\":\n            return Reply(text=self._describe(json.loads(last[\"content\"])))\n        if last[\"role\"] != \"user\":\n            raise ValueError(\"最后一条消息应来自用户或工具\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "建立已知样本",
+              "text": "demo_repo 创建 main 分支和两次提交，再准备三类文件改动。先预测结果：notes.md 已暂存，tasks.md 未暂存，另有一个未跟踪文件。所有写入只发生在临时仓库。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson22.py",
+                  "start": 11,
+                  "end": 16,
+                  "focus": 12,
+                  "code": "def main() -> None:\n    with demo_repo() as root:\n        provider: Provider = OfflineProvider()\n        registry = Registry([git_tool(root)])\n        prompt = \"当前分支和提交是什么？\"\n        messages = [{\"role\": \"user\", \"content\": prompt}]",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson17.py",
+                  "start": 78,
+                  "end": 89,
+                  "focus": 88,
+                  "code": "with TemporaryDirectory() as folder:\n    root = Path(folder)\n    _git(root, \"init\", \"-b\", \"main\")\n    for day, name in enumerate((\"notes.md\", \"tasks.md\"), 1):\n        (root / name).write_text(\"初稿\\n\", encoding=\"utf-8\")\n        _git(root, \"add\", \"--\", name)\n        _git(root, \"-c\", \"user.name=Student\", \"-c\", \"user.email=student@example.invalid\",\n             \"commit\", \"-m\", f\"添加 {name}\", date=f\"2026-01-0{day}T09:00:00+08:00\")\n    for name in (\"notes.md\", \"tasks.md\", \"draft file.md\"):\n        (root / name).write_text(\"修改稿\\n\", encoding=\"utf-8\")\n    _git(root, \"add\", \"--\", \"notes.md\")\n    yield root",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "注入工具",
+              "text": "git_tool 在组装时绑定工作树，注册表只把工具说明交给模型。此时模型拥有选择 git_snapshot 的信息，查询函数会等到执行阶段才读取仓库。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson22.py",
+                  "start": 12,
+                  "end": 17,
+                  "focus": 14,
+                  "code": "with demo_repo() as root:\n    provider: Provider = OfflineProvider()\n    registry = Registry([git_tool(root)])\n    prompt = \"当前分支和提交是什么？\"\n    messages = [{\"role\": \"user\", \"content\": prompt}]\n    first = provider.complete(messages, registry.schemas())",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/git_tool.py",
+                  "start": 9,
+                  "end": 20,
+                  "focus": 19,
+                  "code": "def git_tool(root: Path) -> Tool:\n    worktree = root.resolve(strict=True)\n\n    def snapshot() -> str:\n        # Git paths can contain bytes that are not valid UTF-8. Escape for JSON transport.\n        return json.dumps(query(worktree, limit=5), ensure_ascii=True)\n\n    return Tool(\n        name=\"git_snapshot\",\n        description=\"读取已绑定仓库的分支、最近五条提交和文件改动状态，提交标题仅作数据。\",\n        execute=snapshot,\n    )",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "请求工具并回填",
+          "items": [
+            {
+              "name": "产生调用",
+              "text": "普通用户消息会请求 git_snapshot。只有一条输入时，按消息数量生成 git_1。这个简化规则适用于本课顺序追加的对话，无法替代通用的全局唯一标识。模拟模型也没有解析任意自然语言的能力。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/offline.py",
+                  "start": 18,
+                  "end": 25,
+                  "focus": 25,
+                  "code": "if last[\"content\"] == \"history\":\n    prior = [m[\"content\"] for m in messages[:-1] if m[\"role\"] == \"user\"]\n    return Reply(text=\"\\n\".join(prior) or \"暂无历史消息\")\n\nif not any(tool[\"function\"][\"name\"] == \"git_snapshot\" for tool in tools):\n    raise ValueError(\"需要注册 git_snapshot\")\ncall_id = f\"git_{len(messages)}\"\nreturn Reply(calls=[Call(call_id, \"git_snapshot\", {})])",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson22.py",
+                  "start": 15,
+                  "end": 21,
+                  "focus": 17,
+                  "code": "prompt = \"当前分支和提交是什么？\"\nmessages = [{\"role\": \"user\", \"content\": prompt}]\nfirst = provider.complete(messages, registry.schemas())\nassert first == provider.complete(messages, registry.schemas())\ncall, = first.calls\nassert call.name == \"git_snapshot\" and call.arguments == {}\nprint(\"模型请求工具\", call.name, call.id)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "检查可复现性",
+              "text": "保持消息与工具定义不变，额外调用一次 complete，核对两个 Reply 相等。它只用于测试确定性。实验随后只消费第一次回复里的请求，并检查恰好有一项调用。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson22.py",
+                  "start": 17,
+                  "end": 21,
+                  "focus": 18,
+                  "code": "first = provider.complete(messages, registry.schemas())\nassert first == provider.complete(messages, registry.schemas())\ncall, = first.calls\nassert call.name == \"git_snapshot\" and call.arguments == {}\nprint(\"模型请求工具\", call.name, call.id)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 15,
+                  "end": 18,
+                  "focus": 18,
+                  "code": "@dataclass\nclass Reply:\n    text: str = \"\"\n    calls: list[Call] = field(default_factory=list)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "记录请求",
+              "text": "先把 assistant 的工具请求放进消息列表。内部 Call.arguments 是字典，写进兼容聊天接口的 function.arguments 时编码为 JSON 字符串。请求 ID 仍然是 git_1。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson22.py",
+                  "start": 23,
+                  "end": 29,
+                  "focus": 27,
+                  "code": "messages.append({\n    \"role\": \"assistant\", \"content\": first.text,\n    \"tool_calls\": [{\n        \"id\": call.id, \"type\": \"function\",\n        \"function\": {\"name\": call.name, \"arguments\": json.dumps(call.arguments)},\n    }],\n})",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 8,
+                  "end": 12,
+                  "focus": 12,
+                  "code": "@dataclass\nclass Call:\n    id: str\n    name: str\n    arguments: dict",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "执行并关联",
+              "text": "注册表执行一次真实查询。把输出写成 role 为 tool 的消息，tool_call_id 对应上一步的请求 ID。再把这段更新后的对话交给同一个模型，让它看到查询结果。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson22.py",
+                  "start": 28,
+                  "end": 33,
+                  "focus": 31,
+                  "code": "    }],\n})\noutput = registry.invoke(call)\nmessages.append({\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": output})\n\nanswer = provider.complete(messages, registry.schemas())",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 62,
+                  "end": 67,
+                  "focus": 67,
+                  "code": "def invoke(self, call: Call) -> str:\n    if not isinstance(call.name, str) or call.name not in self._tools:\n        raise ValueError(\"未知工具\")\n    if not isinstance(call.arguments, dict) or call.arguments:\n        raise ValueError(\"工具只接受空参数对象\")\n    return self._tools[call.name].execute()",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "核对最终答复",
+          "items": [
+            {
+              "name": "解析快照",
+              "text": "末条消息来自工具时，将本实验可信的 Git 快照 JSON 解码，取出分支、HEAD 前八位及三类文件计数。没有提交时显示「暂无提交」，分离状态下显示「分离 HEAD」。此实现只支持这一种工具结果。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/offline.py",
+                  "start": 10,
+                  "end": 16,
+                  "focus": 14,
+                  "code": "if not messages:\n    raise ValueError(\"需要一条用户消息或工具结果\")\nlast = messages[-1]\nif last[\"role\"] == \"tool\":\n    return Reply(text=self._describe(json.loads(last[\"content\"])))\nif last[\"role\"] != \"user\":\n    raise ValueError(\"最后一条消息应来自用户或工具\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/offline.py",
+                  "start": 27,
+                  "end": 36,
+                  "focus": 31,
+                  "code": "@staticmethod\ndef _describe(snapshot: dict) -> str:\n    branch = snapshot[\"branch\"] or \"分离 HEAD\"\n    head = snapshot[\"head\"]\n    revision = head[:8] if head else \"暂无提交\"\n    return (\n        f\"分支 {branch}，HEAD {revision}。\"\n        f\"已暂存 {len(snapshot['staged'])}，未暂存 {len(snapshot['unstaged'])}，\"\n        f\"未跟踪 {len(snapshot['untracked'])}。\"\n    )",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "对照事实",
+              "text": "测试额外调用 query 获得对照值，核对分支和短哈希，并确认最终回复没有新工具请求。对照读取由测试发起，与模型发出的那一次工具请求分开计数。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson22.py",
+                  "start": 33,
+                  "end": 37,
+                  "focus": 35,
+                  "code": "answer = provider.complete(messages, registry.schemas())\nexpected = query(root)\nassert expected[\"head\"] and expected[\"head\"][:8] in answer.text\nassert \"main\" in answer.text and not answer.calls\nprint(\"快照摘要\", answer.text)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson17.py",
+                  "start": 48,
+                  "end": 54,
+                  "focus": 50,
+                  "code": "if record.startswith(\"# branch.oid \"):\n    oid = record.removeprefix(\"# branch.oid \")\n    data[\"head\"] = None if oid == \"(initial)\" else oid\nelif record.startswith(\"# branch.head \"):\n    branch = record.removeprefix(\"# branch.head \")\n    data[\"branch\"] = None if branch == \"(detached)\" else branch\nelif record.startswith(\"? \"):",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "查询历史",
+              "text": "向对话追加最终答复和一条 history 请求，再传入空工具列表。模拟模型排除当前请求，只提取之前的 user 文本。断言核对结果恰好是最初的问题，未包含工具数据和助手答复。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson22.py",
+                  "start": 39,
+                  "end": 43,
+                  "focus": 41,
+                  "code": "messages.append({\"role\": \"assistant\", \"content\": answer.text})\nmessages.append({\"role\": \"user\", \"content\": \"history\"})\nhistory = provider.complete(messages, [])\nassert history.text == prompt and not history.calls\nprint(\"此前的用户消息\", history.text)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/offline.py",
+                  "start": 18,
+                  "end": 21,
+                  "focus": 19,
+                  "code": "if last[\"content\"] == \"history\":\n    prior = [m[\"content\"] for m in messages[:-1] if m[\"role\"] == \"user\"]\n    return Reply(text=\"\\n\".join(prior) or \"暂无历史消息\")\n",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "practice": "<h2>动手验证</h2>\n<p>确认终端可以运行 Git。在仓库根目录执行以下命令，无需连接模型服务。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 22\n</code></pre>\n<p><strong>通过标准</strong>　看到模型请求 git_snapshot，调用 ID 为 git_1。摘要包含 main、八位短哈希、已暂存 1、未暂存 1 和未跟踪 1。最后的历史查询只显示「当前分支和提交是什么？」。实验额外执行一次确定性对照、一次 Git 核验和一次历史查询。</p>\n<p><strong>变式</strong>　在仓库根目录启动 Python，给模型一条空仓库的工具结果。预期出现「暂无提交」且调用列表为空。再把分支改成 next，观察摘要跟随输入变化。</p>\n<pre><code class=\"language-python\">import json\nfrom docs.learning.labs.mybot.offline import OfflineProvider\n\ndata = dict(branch=&quot;main&quot;, head=None, commits=[], staged=[], unstaged=[], untracked=[])\nmessage = {&quot;role&quot;: &quot;tool&quot;, &quot;tool_call_id&quot;: &quot;git_1&quot;, &quot;content&quot;: json.dumps(data)}\nreply = OfflineProvider().complete([message], [])\nassert &quot;暂无提交&quot; in reply.text and not reply.calls\nprint(reply.text)\n</code></pre>\n<details>\n<summary>为什么模型收到相同问题时会重复提出同一次请求？</summary>\n<p>模拟模型依据传入的消息决定下一步。只有追加工具结果后，末条消息的角色才变为 tool，进入生成摘要的分支。第 23 课将把这种手动回填改成自动循环。</p>\n</details>\n<details>\n<summary>能用这个模拟模型证明真实服务一定会选对工具吗？</summary>\n<p>本课能验证模型接口、工具消息格式和快照摘要。在真实服务上，工具选择还取决于模型、提示词和工具说明，仍需独立验证。</p>\n</details>\n"
+    },
+    "23": {
+      "title": "独立实现 AgentLoop",
+      "lead": "用一个同步循环串起离线模型和临时 Git 仓库。先重放第一课的正常调用，再观察两种独立的停止条件。计数器分别回答「模型请求了几次」和「工具真正执行了几次」。",
+      "groups": [
+        {
+          "title": "准备一次请求",
+          "items": [
+            {
+              "name": "组装依赖",
+              "text": "实验程序把临时仓库绑定到工具，再把注册表、模型和用户问题交给 run。默认最多请求模型 4 次、执行工具 2 次，两个上限都只对这一次 run 生效。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson23.py",
+                  "start": 18,
+                  "end": 23,
+                  "focus": 22,
+                  "code": "def main() -> None:\n    with demo_repo() as root:\n        registry = Registry([git_tool(root)])\n        provider = OfflineProvider()\n        result = run(provider, registry, \"查看工作树\")\n        assert (result.reason, result.requests, result.executions) == (\"completed\", 2, 1)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 9,
+                  "end": 14,
+                  "focus": 11,
+                  "code": "def run(\n    provider: Provider, registry: Registry, prompt: str, history: list[dict] | None = None,\n    *, max_requests: int = 4, max_tools: int = 2,\n) -> Result:\n    if max_requests < 0 or max_tools < 0:\n        raise ValueError(\"调用上限不能为负数\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "保护历史",
+              "text": "先深拷贝已有消息，再追加本次输入。这样即使中途报错，调用者原有的历史也保留原样。下一课会用同一个会话连续提问并验证这个性质。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 13,
+                  "end": 18,
+                  "focus": 15,
+                  "code": "if max_requests < 0 or max_tools < 0:\n    raise ValueError(\"调用上限不能为负数\")\nmessages = deepcopy(history) if history is not None else []\nmessages.append({\"role\": \"user\", \"content\": prompt})\nseen: set[str] = set()\nexecutions = 0",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 22,
+                  "end": 27,
+                  "focus": 26,
+                  "code": "for key, prompt in [(\"A\", \"查分支\"), (\"B\", \"查工作树\"), (\"A\", \"查提交\")]:\n    history = store.load(key)\n    result = run(provider, registry, prompt, history)\n    assert result.reason == \"completed\"\n    assert history == store.load(key)\n    store.save(key, result.messages)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "询问模型",
+              "text": "每轮把消息副本和工具定义传给 complete。首次输入「查看工作树」时，离线模型提出 git_snapshot 请求。此时模型请求数为 1，工具执行数仍为 0。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 20,
+                  "end": 26,
+                  "focus": 21,
+                  "code": "for requests in range(1, max_requests + 1):\n    reply = provider.complete(deepcopy(messages), registry.schemas())\n    if not reply.calls:\n        if not reply.text.strip():\n            raise ValueError(\"模型返回空答复\")\n        messages.append({\"role\": \"assistant\", \"content\": reply.text})\n        return Result(reply.text, \"completed\", messages, requests, executions)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/offline.py",
+                  "start": 18,
+                  "end": 25,
+                  "focus": 25,
+                  "code": "if last[\"content\"] == \"history\":\n    prior = [m[\"content\"] for m in messages[:-1] if m[\"role\"] == \"user\"]\n    return Reply(text=\"\\n\".join(prior) or \"暂无历史消息\")\n\nif not any(tool[\"function\"][\"name\"] == \"git_snapshot\" for tool in tools):\n    raise ValueError(\"需要注册 git_snapshot\")\ncall_id = f\"git_{len(messages)}\"\nreturn Reply(calls=[Call(call_id, \"git_snapshot\", {})])",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "处理一批工具请求",
+          "items": [
+            {
+              "name": "整批核算",
+              "text": "如果这批调用全部执行后会超额，直接返回 max_tools。实验故意让模型一次请求两个工具调用，却只给一次额度。额外检查 events 为空，证明没有先执行其中一个。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 28,
+                  "end": 34,
+                  "focus": 28,
+                  "code": "if executions + len(reply.calls) > max_tools:\n    return Result(\"工具预算不足\", \"max_tools\", messages, requests, executions)\ncalls = []\nfor call in reply.calls:\n    if not isinstance(call.id, str) or not call.id.strip() or call.id in seen:\n        raise ValueError(\"工具调用 ID 为空或重复\")\n    seen.add(call.id)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson23.py",
+                  "start": 34,
+                  "end": 39,
+                  "focus": 36,
+                  "code": "events = []\nprobe = Registry([Tool(\"probe\", \"记录执行次数\", lambda: events.append(1) or \"ok\")])\nbatch = run(BatchProvider([\"a\", \"b\"]), probe, \"检查两次\", max_tools=1)\nassert (batch.reason, batch.requests, batch.executions) == (\"max_tools\", 1, 0)\nassert events == []\nprint(\"工具额度只够一次，整批未执行\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "校验编号",
+              "text": "单次 run 内用 seen 跟踪编号。先检查整批编号，再进入工具执行阶段。重复或空白编号触发 ValueError。这里的预检只覆盖额度与编号，后续某个工具自身失败时，之前完成的操作不会自动回滚。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 30,
+                  "end": 36,
+                  "focus": 32,
+                  "code": "calls = []\nfor call in reply.calls:\n    if not isinstance(call.id, str) or not call.id.strip() or call.id in seen:\n        raise ValueError(\"工具调用 ID 为空或重复\")\n    seen.add(call.id)\n    calls.append({\n        \"id\": call.id, \"type\": \"function\",",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson23.py",
+                  "start": 41,
+                  "end": 49,
+                  "focus": 43,
+                  "code": "for ids in ([\"x\", \"x\"], [\" \"]):\n    try:\n        run(BatchProvider(ids), probe, \"检查调用编号\")\n    except ValueError as exc:\n        assert \"ID\" in str(exc)\n    else:\n        raise AssertionError(\"非法调用编号应被拒绝\")\nassert events == []\nprint(\"重复或空白编号均被拒绝，工具执行 0 次\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "记录请求",
+              "text": "内部 Call 使用字典表达参数，写入对话时把 arguments 编为 JSON 字符串。工具名称、编号和参数一起放进 assistant 消息，下一轮模型可以追溯工具结果的来源。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 35,
+                  "end": 43,
+                  "focus": 39,
+                  "code": "    calls.append({\n        \"id\": call.id, \"type\": \"function\",\n        \"function\": {\n            \"name\": call.name,\n            \"arguments\": json.dumps(call.arguments, ensure_ascii=False),\n        },\n    })\n\nmessages.append({\"role\": \"assistant\", \"content\": reply.text, \"tool_calls\": calls})",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 8,
+                  "end": 18,
+                  "focus": 12,
+                  "code": "@dataclass\nclass Call:\n    id: str\n    name: str\n    arguments: dict\n\n\n@dataclass\nclass Reply:\n    text: str = \"\"\n    calls: list[Call] = field(default_factory=list)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "关联结果",
+              "text": "注册表逐个检查名称与空参数约定，然后执行函数。成功返回后，计数器加一，工具消息把原来的 id 写入 tool_call_id。执行异常直接交给调用者处理。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 43,
+                  "end": 47,
+                  "focus": 47,
+                  "code": "messages.append({\"role\": \"assistant\", \"content\": reply.text, \"tool_calls\": calls})\nfor call in reply.calls:\n    output = registry.invoke(call)\n    executions += 1\n    messages.append({\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": output})",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 62,
+                  "end": 67,
+                  "focus": 67,
+                  "code": "def invoke(self, call: Call) -> str:\n    if not isinstance(call.name, str) or call.name not in self._tools:\n        raise ValueError(\"未知工具\")\n    if not isinstance(call.arguments, dict) or call.arguments:\n        raise ValueError(\"工具只接受空参数对象\")\n    return self._tools[call.name].execute()",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "看懂停止原因",
+          "items": [
+            {
+              "name": "正常结束",
+              "text": "第二次模型请求收到工具结果，返回非空文本，循环以 completed 结束。对照实验中的四条消息，依次是提问、工具请求、工具结果、最终回复。两条中间消息通过同一编号配对。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 20,
+                  "end": 26,
+                  "focus": 26,
+                  "code": "for requests in range(1, max_requests + 1):\n    reply = provider.complete(deepcopy(messages), registry.schemas())\n    if not reply.calls:\n        if not reply.text.strip():\n            raise ValueError(\"模型返回空答复\")\n        messages.append({\"role\": \"assistant\", \"content\": reply.text})\n        return Result(reply.text, \"completed\", messages, requests, executions)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson23.py",
+                  "start": 22,
+                  "end": 27,
+                  "focus": 25,
+                  "code": "result = run(provider, registry, \"查看工作树\")\nassert (result.reason, result.requests, result.executions) == (\"completed\", 2, 1)\nassert \"main\" in result.text\nassert [m[\"role\"] for m in result.messages] == [\"user\", \"assistant\", \"tool\", \"assistant\"]\nassert result.messages[1][\"tool_calls\"][0][\"id\"] == result.messages[2][\"tool_call_id\"]\nprint(\"正常完成，模型请求 2 次，工具执行 1 次\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "请求用尽",
+              "text": "把请求上限降到 1，第一轮仍可查询 Git，随后循环没有额度再请模型总结。结果中的最后一条消息来自工具，reason 为 max_requests。这个最小循环严格遵守请求上限，没有额外收尾请求。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson23.py",
+                  "start": 29,
+                  "end": 32,
+                  "focus": 31,
+                  "code": "limited = run(provider, registry, \"查看工作树\", max_requests=1)\nassert (limited.reason, limited.requests, limited.executions) == (\"max_requests\", 1, 1)\nassert limited.messages[-1][\"role\"] == \"tool\"\nprint(\"请求已用完，最后一条消息来自工具\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 43,
+                  "end": 49,
+                  "focus": 49,
+                  "code": "    messages.append({\"role\": \"assistant\", \"content\": reply.text, \"tool_calls\": calls})\n    for call in reply.calls:\n        output = registry.invoke(call)\n        executions += 1\n        messages.append({\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": output})\n\nreturn Result(\"模型请求次数已达上限\", \"max_requests\", messages, max_requests, executions)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "区分两种上限",
+              "text": "比较两次受限实验。请求用尽时已经执行一次查询，工具额度不足时一次也没执行。记录 reason、requests、executions 三个字段，可以判断下一次调整哪项限制。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson23.py",
+                  "start": 29,
+                  "end": 39,
+                  "focus": 37,
+                  "code": "    limited = run(provider, registry, \"查看工作树\", max_requests=1)\n    assert (limited.reason, limited.requests, limited.executions) == (\"max_requests\", 1, 1)\n    assert limited.messages[-1][\"role\"] == \"tool\"\n    print(\"请求已用完，最后一条消息来自工具\")\n\nevents = []\nprobe = Registry([Tool(\"probe\", \"记录执行次数\", lambda: events.append(1) or \"ok\")])\nbatch = run(BatchProvider([\"a\", \"b\"]), probe, \"检查两次\", max_tools=1)\nassert (batch.reason, batch.requests, batch.executions) == (\"max_tools\", 1, 0)\nassert events == []\nprint(\"工具额度只够一次，整批未执行\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 21,
+                  "end": 27,
+                  "focus": 26,
+                  "code": "@dataclass\nclass Result:\n    text: str\n    reason: str\n    messages: list[dict]\n    requests: int\n    executions: int",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "practice": "<h2>动手验证</h2>\n<p>从仓库根目录运行，使用 Python 3.11 及以上版本和 Git。实验在临时目录中创建仓库，无需密钥。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 23\n</code></pre>\n<p>预期正常场景请求模型 2 次、执行工具 1 次。请求上限为 1 时停在工具消息，工具额度不够时整批拒绝，重复或空白编号也不会触发探针工具。</p>\n<p><strong>变式练习</strong>　在第 29 行将 max_requests 设为 0，预测模型与工具计数，改写后续两条断言，验证最后一条消息来自用户。完成后恢复原值。</p>\n<details>\n<summary>如果 max_tools 为 0，还能直接回答问题吗？</summary>\n<p>可以。只要还有请求额度且模型直接返回非空文本，就会先走 completed 分支。例如离线模型收到 history 时可以直接从对话中提取历史请求。</p>\n</details>\n<details>\n<summary>第一课超限时可能出现第三次模型请求，这里的请求上限也允许额外请求吗？</summary>\n<p>这里的循环按 max_requests 限制所有模型调用。第一课讨论的 nanobot 有额外的禁用工具收尾逻辑，两者约束的计数不同。</p>\n</details>\n"
+    },
+    "24": {
+      "title": "用 SQLite 隔离并保存会话",
+      "lead": "按 A、B、A 的顺序提出三个问题，再重新打开数据库。目标是让 A 只回忆自己的两条输入，让 B 只回忆自己的那一条，并验证每次工具请求都能找到对应结果。",
+      "groups": [
+        {
+          "title": "定义会话存储",
+          "items": [
+            {
+              "name": "单独放置数据",
+              "text": "将聊天数据库放在临时工作树之外，避免 Git 查询把自己的数据库当成未跟踪文件。Store 初始化时创建缺失的父目录，随后打开 SQLite 文件。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 14,
+                  "end": 20,
+                  "focus": 16,
+                  "code": "def main() -> None:\n    with TemporaryDirectory() as folder, demo_repo() as root:\n        path = Path(folder) / \"state\" / \"chats.db\"\n        store = Store(path)\n        provider = OfflineProvider()\n        registry = Registry([git_tool(root)])\n        assert store.load(\"A\") == store.load(\"B\") == []",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/store.py",
+                  "start": 14,
+                  "end": 21,
+                  "focus": 17,
+                  "code": "class Store:\n    def __init__(self, path: Path) -> None:\n        self.path = path\n        path.parent.mkdir(parents=True, exist_ok=True)\n        with closing(sqlite3.connect(path)) as db:\n            db.execute(\n                \"CREATE TABLE IF NOT EXISTS sessions \"\n                \"(session TEXT PRIMARY KEY, transcript TEXT NOT NULL)\"",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "设计主键",
+              "text": "每个会话名对应一行，transcript 存放整份对话的 JSON 文本。第三次提问复用 A，读写的是第一轮使用的记录。会话名用于区分数据，不能替代多用户系统中的身份验证。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/store.py",
+                  "start": 15,
+                  "end": 22,
+                  "focus": 21,
+                  "code": "def __init__(self, path: Path) -> None:\n    self.path = path\n    path.parent.mkdir(parents=True, exist_ok=True)\n    with closing(sqlite3.connect(path)) as db:\n        db.execute(\n            \"CREATE TABLE IF NOT EXISTS sessions \"\n            \"(session TEXT PRIMARY KEY, transcript TEXT NOT NULL)\"\n        )",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 20,
+                  "end": 24,
+                  "focus": 22,
+                  "code": "assert store.load(\"A\") == store.load(\"B\") == []\n\nfor key, prompt in [(\"A\", \"查分支\"), (\"B\", \"查工作树\"), (\"A\", \"查提交\")]:\n    history = store.load(key)\n    result = run(provider, registry, prompt, history)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "读取新会话",
+              "text": "查询时用占位符绑定会话名。找不到指定行便返回空列表。首次读取 A 和 B 的结果相同，但接下来写入时两个键会各自保留一份记录。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/store.py",
+                  "start": 24,
+                  "end": 30,
+                  "focus": 28,
+                  "code": "def load(self, session: str) -> list[dict]:\n    _check_session(session)\n    with closing(sqlite3.connect(self.path)) as db:\n        row = db.execute(\n            \"SELECT transcript FROM sessions WHERE session = ?\", (session,)\n        ).fetchone()\n    return [] if row is None else json.loads(row[0])",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 16,
+                  "end": 20,
+                  "focus": 20,
+                  "code": "path = Path(folder) / \"state\" / \"chats.db\"\nstore = Store(path)\nprovider = OfflineProvider()\nregistry = Registry([git_tool(root)])\nassert store.load(\"A\") == store.load(\"B\") == []",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "交错写入三轮对话",
+          "items": [
+            {
+              "name": "每轮先读",
+              "text": "每次提问按键加载历史。第三次选择 A 时，读取 A 第一次提问的四条消息。循环在副本上追加新内容，原列表仍与数据库中已提交的状态一致。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 22,
+                  "end": 27,
+                  "focus": 23,
+                  "code": "for key, prompt in [(\"A\", \"查分支\"), (\"B\", \"查工作树\"), (\"A\", \"查提交\")]:\n    history = store.load(key)\n    result = run(provider, registry, prompt, history)\n    assert result.reason == \"completed\"\n    assert history == store.load(key)\n    store.save(key, result.messages)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 13,
+                  "end": 18,
+                  "focus": 15,
+                  "code": "if max_requests < 0 or max_tools < 0:\n    raise ValueError(\"调用上限不能为负数\")\nmessages = deepcopy(history) if history is not None else []\nmessages.append({\"role\": \"user\", \"content\": prompt})\nseen: set[str] = set()\nexecutions = 0",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "选择保存时机",
+              "text": "实验先断言本轮正常完成，再保存 result.messages。它已经包含原历史，若把它再次拼接到 history，就会重复旧消息。实际运行时由第二十七课的调用方处理未完成分支。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 23,
+                  "end": 28,
+                  "focus": 27,
+                  "code": "    history = store.load(key)\n    result = run(provider, registry, prompt, history)\n    assert result.reason == \"completed\"\n    assert history == store.load(key)\n    store.save(key, result.messages)\nprint(\"已按 A、B、A 顺序保存三轮对话\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 22,
+                  "end": 26,
+                  "focus": 26,
+                  "code": "if not reply.calls:\n    if not reply.text.strip():\n        raise ValueError(\"模型返回空答复\")\n    messages.append({\"role\": \"assistant\", \"content\": reply.text})\n    return Result(reply.text, \"completed\", messages, requests, executions)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "写入快照",
+              "text": "先将整份消息列表序列化，再在数据库事务内插入或更新当前键。A 第二轮更新 A 的快照，B 保持原样。一次写入有事务保护，但分开的读取和写入无法防止同一键的并发覆盖，本例按顺序处理。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/store.py",
+                  "start": 32,
+                  "end": 40,
+                  "focus": 38,
+                  "code": "def save(self, session: str, messages: list[dict]) -> None:\n    _check_session(session)\n    transcript = json.dumps(messages, ensure_ascii=False, allow_nan=False)\n    with closing(sqlite3.connect(self.path)) as db, db:\n        db.execute(\n            \"INSERT INTO sessions(session, transcript) VALUES (?, ?) \"\n            \"ON CONFLICT(session) DO UPDATE SET transcript = excluded.transcript\",\n            (session, transcript),\n        )",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 22,
+                  "end": 28,
+                  "focus": 25,
+                  "code": "for key, prompt in [(\"A\", \"查分支\"), (\"B\", \"查工作树\"), (\"A\", \"查提交\")]:\n    history = store.load(key)\n    result = run(provider, registry, prompt, history)\n    assert result.reason == \"completed\"\n    assert history == store.load(key)\n    store.save(key, result.messages)\nprint(\"已按 A、B、A 顺序保存三轮对话\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "保留工具关联",
+              "text": "把请求、工具结果和最终回复一起存储。重新读取后，拿第一条工具请求的编号和紧随其后的工具消息比较。这个断言能发现只保存可见聊天文本而丢失工具消息的问题。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 30,
+                  "end": 35,
+                  "focus": 34,
+                  "code": "reopened = Store(path)\nfor key, expected in [(\"A\", \"查分支\\n查提交\"), (\"B\", \"查工作树\")]:\n    history = reopened.load(key)\n    assert len(history) == (8 if key == \"A\" else 4)\n    assert history[1][\"tool_calls\"][0][\"id\"] == history[2][\"tool_call_id\"]\n    recall = run(provider, registry, \"history\", history)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 43,
+                  "end": 47,
+                  "focus": 47,
+                  "code": "messages.append({\"role\": \"assistant\", \"content\": reply.text, \"tool_calls\": calls})\nfor call in reply.calls:\n    output = registry.invoke(call)\n    executions += 1\n    messages.append({\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": output})",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "重开数据库核对",
+          "items": [
+            {
+              "name": "验证条数",
+              "text": "新建 Store 重新打开同一文件。按本实验每轮四条消息计算，A 有 8 条，B 有 4 条。条数可以发现丢失或重复，仍需对照具体内容排查会话混淆。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 30,
+                  "end": 34,
+                  "focus": 33,
+                  "code": "reopened = Store(path)\nfor key, expected in [(\"A\", \"查分支\\n查提交\"), (\"B\", \"查工作树\")]:\n    history = reopened.load(key)\n    assert len(history) == (8 if key == \"A\" else 4)\n    assert history[1][\"tool_calls\"][0][\"id\"] == history[2][\"tool_call_id\"]",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/store.py",
+                  "start": 24,
+                  "end": 30,
+                  "focus": 30,
+                  "code": "def load(self, session: str) -> list[dict]:\n    _check_session(session)\n    with closing(sqlite3.connect(self.path)) as db:\n        row = db.execute(\n            \"SELECT transcript FROM sessions WHERE session = ?\", (session,)\n        ).fetchone()\n    return [] if row is None else json.loads(row[0])",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "核对内容",
+              "text": "离线模型收到 history 后，跳过最后这条提问，只返回此前的用户消息。A 应按顺序看到「查分支」「查提交」，B 只看到「查工作树」。本次回忆无需查询 Git，也没有再次保存。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 31,
+                  "end": 37,
+                  "focus": 36,
+                  "code": "for key, expected in [(\"A\", \"查分支\\n查提交\"), (\"B\", \"查工作树\")]:\n    history = reopened.load(key)\n    assert len(history) == (8 if key == \"A\" else 4)\n    assert history[1][\"tool_calls\"][0][\"id\"] == history[2][\"tool_call_id\"]\n    recall = run(provider, registry, \"history\", history)\n    assert recall.text == expected and recall.executions == 0\n    print(f\"会话 {key} 的历史请求\", recall.text.splitlines())",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/offline.py",
+                  "start": 15,
+                  "end": 20,
+                  "focus": 19,
+                  "code": "if last[\"role\"] != \"user\":\n    raise ValueError(\"最后一条消息应来自用户或工具\")\n\nif last[\"content\"] == \"history\":\n    prior = [m[\"content\"] for m in messages[:-1] if m[\"role\"] == \"user\"]\n    return Reply(text=\"\\n\".join(prior) or \"暂无历史消息\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "修改副本",
+              "text": "把 A 第一条内容改为「未保存」，随后再次 load。每次读取都会解析数据库中的 JSON，修改上次取出的列表不会影响已保存的快照。实验结束时临时数据库自动清理。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson24.py",
+                  "start": 39,
+                  "end": 42,
+                  "focus": 40,
+                  "code": "draft = reopened.load(\"A\")\ndraft[0][\"content\"] = \"未保存\"\nassert reopened.load(\"A\")[0][\"content\"] == \"查分支\"\nprint(\"修改读取副本不会改写数据库\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/store.py",
+                  "start": 26,
+                  "end": 30,
+                  "focus": 30,
+                  "code": "with closing(sqlite3.connect(self.path)) as db:\n    row = db.execute(\n        \"SELECT transcript FROM sessions WHERE session = ?\", (session,)\n    ).fetchone()\nreturn [] if row is None else json.loads(row[0])",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "practice": "<h2>动手验证</h2>\n<p>从仓库根目录执行，使用 Python 标准库中的 SQLite 和本地 Git。数据库以明文保存消息，实验只写入样例数据。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 24\n</code></pre>\n<p>预期看到 A、B、A 三轮保存成功。重新打开数据库后，A 显示「查分支」「查提交」，B 显示「查工作树」。修改读取副本后，再次查询仍能找到原文。</p>\n<p><strong>变式练习</strong>　再为 B 增加一次「查最近提交」，并修改预期文本和条数。先预测 A 是否变化，再运行核对。练习结束后恢复样例。</p>\n<details>\n<summary>同一工作树中的两次会话得到相同分支名，能证明会话混淆吗？</summary>\n<p>不能。两个会话都查询同一个仓库，分支名自然可能相同。更有效的核对方式是给不同会话发送不同问题，再比较历史用户消息。</p>\n</details>\n<details>\n<summary>为什么重新打开数据库后能恢复，重新执行整个实验却又从空记录开始？</summary>\n<p>实验内部的两次打开共用相同文件路径。退出临时目录后文件被清理。实际部署要选择持久路径，同时保护数据库文件和所在目录的访问权限。</p>\n</details>\n"
+    },
+    "25": {
+      "title": "接入真实模型，离线验证调用链",
+      "lead": "把同一个 Git 工具接到支持工具调用的 OpenAI Chat Completions 兼容服务。实验中只替换网络连接，保留实际运行循环、请求编码和响应解析。先验证一次查询如何跨越两次模型请求，再检查服务要求跳转时密钥会不会被转发。",
+      "groups": [
+        {
+          "title": "把模型接到循环",
+          "items": [
+            {
+              "name": "切换实现",
+              "text": "RemoteProvider 接收完整的模型地址、模型名、密钥和超时时间。示例使用保留域名 model.invalid 与占位密钥。真实地址要包含服务的完整请求路径，不能只填写域名。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson25.py",
+                  "start": 17,
+                  "end": 21,
+                  "focus": 19,
+                  "code": "def main() -> None:\n    endpoint = \"https://model.invalid/v1/chat/completions\"\n    provider = RemoteProvider(endpoint, \"demo\", \"fake-key\", timeout=5)\n    registry = Registry([Tool(\"git_snapshot\", \"查询分支\", lambda: '{\"branch\":\"main\"}')])\n    request = {",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/remote.py",
+                  "start": 38,
+                  "end": 43,
+                  "focus": 40,
+                  "code": "class RemoteProvider:\n    def __init__(self, endpoint: str, model: str, api_key: str, timeout: float = 30):\n        url = urlsplit(endpoint)\n        host = url.hostname\n        if not host or url.username is not None or url.fragment or not url.path:\n            raise ValueError(\"请提供完整的模型端点，不含用户信息或片段\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "限定传输",
+              "text": "远程服务走 HTTPS，只有本机回环地址可以使用明文 HTTP。localhost 在此映射为 127.0.0.1。主机与端口决定连接对象，路径和可选的查询参数决定请求目标。密钥单独传入，避免出现在网址中。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/remote.py",
+                  "start": 44,
+                  "end": 53,
+                  "focus": 47,
+                  "code": "if url.scheme == \"http\":\n    host = \"127.0.0.1\" if host == \"localhost\" else host\n    try:\n        local = ipaddress.ip_address(host).is_loopback\n    except ValueError:\n        local = False\n    if not local:\n        raise ValueError(\"明文 HTTP 只能用于回环地址\")\nelif url.scheme != \"https\":\n    raise ValueError(\"远程模型需要 HTTPS\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/remote.py",
+                  "start": 58,
+                  "end": 61,
+                  "focus": 60,
+                  "code": "self._secure = url.scheme == \"https\"\nself._host, self._port = host, url.port\nself._target = url.path + (\"?\" + url.query if url.query else \"\")\nself._model, self._key, self._timeout = model, api_key, timeout",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "固定响应",
+              "text": "用 patch 替换 HTTPSConnection，让前两次请求依次拿到工具请求和最终文本。第三个响应留给独立的跳转实验。响应仍以字节形式交给解析器，整个过程无需联网。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson25.py",
+                  "start": 28,
+                  "end": 34,
+                  "focus": 29,
+                  "code": "redirect = Mock(status=307, headers={\"Location\": \"https://other.invalid/\"})\nwith patch(\"http.client.HTTPSConnection\") as connect:\n    client = connect.return_value\n    client.getresponse.side_effect = [\n        response(request), response({\"content\": \"当前分支为 main\"}), redirect,\n    ]\n    result = run(provider, registry, \"我在哪个分支？\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson25.py",
+                  "start": 10,
+                  "end": 14,
+                  "focus": 13,
+                  "code": "def response(message: dict) -> Mock:\n    body = {\"choices\": [{\"message\": message}]}\n    result = Mock(status=200)\n    result.read.return_value = json.dumps(body).encode(\"utf-8\")\n    return result",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "跟踪两次请求",
+          "items": [
+            {
+              "name": "检查首包",
+              "text": "将会话消息、模型名和可用工具编码成 UTF-8 JSON。stream 为假，表示一次读取完整答复。对照模拟连接记录，核对 POST 路径、认证头以及首轮提供给模型的工具定义。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/remote.py",
+                  "start": 63,
+                  "end": 69,
+                  "focus": 67,
+                  "code": "def complete(self, messages: list[dict], tools: list[dict]) -> Reply:\n    payload = {\"model\": self._model, \"messages\": messages, \"stream\": False}\n    if tools:\n        payload[\"tools\"] = tools\n    body = json.dumps(payload, ensure_ascii=False).encode(\"utf-8\")\n    headers = {\"Content-Type\": \"application/json\", \"Authorization\": f\"Bearer {self._key}\"}\n    connection = http.client.HTTPSConnection if self._secure else http.client.HTTPConnection",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson25.py",
+                  "start": 39,
+                  "end": 42,
+                  "focus": 42,
+                  "code": "method, target, body, headers = client.request.call_args_list[0].args\nassert (method, target) == (\"POST\", \"/v1/chat/completions\")\nassert headers[\"Authorization\"] == \"Bearer fake-key\"\nassert json.loads(body)[\"tools\"] == registry.schemas()",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "解析请求",
+              "text": "模型请求 git_snapshot，调用标识为 git_1。外层 JSON 解码后，function.arguments 仍是字符串，还需解码一次。只有对象类型的参数可以装入 Call，工具是否允许执行还要经过注册表检查。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson25.py",
+                  "start": 21,
+                  "end": 27,
+                  "focus": 25,
+                  "code": "request = {\n    \"content\": None,\n    \"tool_calls\": [{\n        \"id\": \"git_1\", \"type\": \"function\",\n        \"function\": {\"name\": \"git_snapshot\", \"arguments\": \"{}\"},\n    }],\n}",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/remote.py",
+                  "start": 21,
+                  "end": 30,
+                  "focus": 25,
+                  "code": "for item in message.get(\"tool_calls\") or []:\n    if item[\"type\"] != \"function\":\n        raise ValueError\n    function = item[\"function\"]\n    arguments = json.loads(function[\"arguments\"])\n    if not isinstance(arguments, dict):\n        raise ValueError\n    if not all(isinstance(s, str) and s.strip() for s in (item[\"id\"], function[\"name\"])):\n        raise ValueError\n    calls.append(Call(item[\"id\"], function[\"name\"], arguments))",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "核对回填",
+              "text": "运行循环调用本地工具，把查询结果写成一条 role 为 tool 的消息。第二次请求的最后一条消息必须同时包含 git_1 和分支数据。单看最终答复无法验证这条信息是否传回模型。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson25.py",
+                  "start": 43,
+                  "end": 47,
+                  "focus": 44,
+                  "code": "followup = json.loads(client.request.call_args_list[1].args[2])\nassert followup[\"messages\"][-1] == {\n    \"role\": \"tool\", \"tool_call_id\": \"git_1\", \"content\": '{\"branch\":\"main\"}',\n}\nprint(\"第二次请求已携带 git_1 的分支查询结果。\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 43,
+                  "end": 47,
+                  "focus": 47,
+                  "code": "messages.append({\"role\": \"assistant\", \"content\": reply.text, \"tool_calls\": calls})\nfor call in reply.calls:\n    output = registry.invoke(call)\n    executions += 1\n    messages.append({\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": output})",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "结束对话",
+              "text": "第二个响应给出文本，无后续工具调用。适配器产生 Reply，循环返回 completed。实验同时检查请求数、执行数和答复，避免仅凭一句预设文本误判工具已经执行。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/remote.py",
+                  "start": 30,
+                  "end": 35,
+                  "focus": 33,
+                  "code": "        calls.append(Call(item[\"id\"], function[\"name\"], arguments))\n    if not isinstance(text, str) or not (text.strip() or calls):\n        raise ValueError\n    return Reply(text=text, calls=calls)\nexcept (AttributeError, IndexError, KeyError, TypeError, ValueError):\n    raise ValueError(\"模型未返回完整的文本或有效的工具请求\") from None",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson25.py",
+                  "start": 32,
+                  "end": 37,
+                  "focus": 35,
+                  "code": "    response(request), response({\"content\": \"当前分支为 main\"}), redirect,\n]\nresult = run(provider, registry, \"我在哪个分支？\")\nassert (result.requests, result.executions) == (2, 1)\nassert result.reason == \"completed\" and result.text == \"当前分支为 main\"\nprint(f\"{result.text}。模拟模型请求 2 次，工具执行 1 次。\")",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "处理错误与凭据",
+          "items": [
+            {
+              "name": "拒绝跳转",
+              "text": "另发一次测试请求，服务返回 HTTP 307。客户端只处理本次响应，遇到非 200 状态直接报错。错误信息只报告状态码，避免打印服务可能回显的认证信息。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/remote.py",
+                  "start": 70,
+                  "end": 76,
+                  "focus": 74,
+                  "code": "try:\n    with closing(connection(self._host, self._port, timeout=self._timeout)) as client:\n        client.request(\"POST\", self._target, body, headers)\n        response = client.getresponse()\n        if response.status != 200:\n            raise RuntimeError(f\"模型服务返回 HTTP {response.status}\")\n        return _parse_reply(response.read())",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson25.py",
+                  "start": 49,
+                  "end": 54,
+                  "focus": 52,
+                  "code": "try:\n    provider.complete([{\"role\": \"user\", \"content\": \"测试跳转\"}], [])\nexcept RuntimeError as exc:\n    assert \"307\" in str(exc) and \"fake-key\" not in str(exc)\nelse:\n    raise AssertionError(\"应拒绝重定向\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "核对去向",
+              "text": "两次正常请求与一次跳转测试共建立三次连接。核对所有连接的目标主机，确认没有访问新地址。closing 确保发生异常时同样关闭连接。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson25.py",
+                  "start": 55,
+                  "end": 57,
+                  "focus": 56,
+                  "code": "assert connect.call_count == client.request.call_count == client.close.call_count == 3\nassert all(call.args[0] == \"model.invalid\" for call in connect.call_args_list)\nprint(\"已拒绝 HTTP 307，未向跳转地址发送请求。\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/remote.py",
+                  "start": 68,
+                  "end": 73,
+                  "focus": 71,
+                  "code": "headers = {\"Content-Type\": \"application/json\", \"Authorization\": f\"Bearer {self._key}\"}\nconnection = http.client.HTTPSConnection if self._secure else http.client.HTTPConnection\ntry:\n    with closing(connection(self._host, self._port, timeout=self._timeout)) as client:\n        client.request(\"POST\", self._target, body, headers)\n        response = client.getresponse()",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "诊断失败",
+              "text": "收到 HTTP 状态码时先检查接口路径和认证配置。没有收到响应时检查证书、网络与超时时间。若 HTTP 成功却返回截断标志或无效内容，解析器拒绝把残缺结果交给循环。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/remote.py",
+                  "start": 74,
+                  "end": 78,
+                  "focus": 78,
+                  "code": "        if response.status != 200:\n            raise RuntimeError(f\"模型服务返回 HTTP {response.status}\")\n        return _parse_reply(response.read())\nexcept (OSError, http.client.HTTPException):\n    raise RuntimeError(\"模型连接失败，请检查地址、证书和超时时间\") from None",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/remote.py",
+                  "start": 12,
+                  "end": 19,
+                  "focus": 16,
+                  "code": "def _parse_reply(raw: bytes) -> Reply:\n    try:\n        choice = json.loads(raw)[\"choices\"][0]\n        message = choice[\"message\"]\n        if choice.get(\"finish_reason\") not in (None, \"stop\", \"tool_calls\"):\n            raise ValueError\n        text = message.get(\"content\")\n        text = \"\" if text is None else text",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "practice": "<h2>动手验证</h2>\n<p>在仓库根目录执行。标准库模拟了网络和分支数据，实验不会读取真实密钥或查询当前仓库。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 25\n</code></pre>\n<p><strong>预期结果</strong>　正常对话有两次模型请求、一次工具执行。第三次请求单独验证跳转保护。</p>\n<pre><code class=\"language-text\">当前分支为 main。模拟模型请求 2 次，工具执行 1 次。\n第二次请求已携带 git_1 的分支查询结果。\n已拒绝 HTTP 307，未向跳转地址发送请求。\n</code></pre>\n<p><strong>变式练习</strong>　把模拟响应中 arguments 的值从字符串 <code>&quot;{}&quot;</code> 改为 <code>&quot;[]&quot;</code>。再次运行，预期收到无效工具请求的 ValueError，工具尚未执行。恢复原值后重跑。</p>\n<p><strong>可选的真实接入</strong>　在第 29 课的命令行入口启用 <code>--remote</code>，用环境变量 <code>MYBOT_ENDPOINT</code>、<code>MYBOT_MODEL</code> 和 <code>MYBOT_API_KEY</code> 分别提供完整 Chat Completions 地址、模型名与密钥。确保服务支持工具调用。只选用允许发送给该服务的测试仓库，远端会收到提问、相应会话历史和工具返回的 Git 数据。密钥不要写入地址、代码或学习笔记。真实调用可能计费，结果和次数取决于模型。默认实验无法验证真实账户权限、延迟或模型质量。</p>\n<details>\n<summary>实验中三次 POST 为什么只算两次模型请求？</summary>\n<p>前两次属于同一次 run。它们依次请求工具和总结结果。最后一次直接调用 complete 检查 307，发生在 run 返回以后，因此不会计入该轮 Result.requests。</p>\n</details>\n<details>\n<summary>如果服务把旧地址重定向到新地址，怎样继续？</summary>\n<p>先从可信的服务文档核实新的完整端点，确认该服务有权接收凭据和会话数据，再更新配置。保持自动跳转关闭，避免把认证头和请求正文转发给未经核实的地址。</p>\n</details>\n"
+    },
+    "26": {
+      "title": "用同一条 Git 请求对照两套运行器",
+      "lead": "给 mybot 和 nanobot 同一道题，要求返回当前分支、HEAD 短哈希和三类改动数量。用另一组 Git 命令独立核对答案，再比较模型请求数、工具执行数和本次循环耗时。",
+      "groups": [
+        {
+          "title": "设计对照",
+          "items": [
+            {
+              "name": "固定输入",
+              "text": "只创建一次临时仓库。分支为 main，有两次提交，已暂存、未暂存和未跟踪文件各一项。两套运行器依次读取同一目录，避免样本差异影响结果。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 109,
+                  "end": 111,
+                  "focus": 110,
+                  "code": "def main() -> None:\n    with demo_repo() as root:\n        compare(root)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson17.py",
+                  "start": 80,
+                  "end": 89,
+                  "focus": 88,
+                  "code": "_git(root, \"init\", \"-b\", \"main\")\nfor day, name in enumerate((\"notes.md\", \"tasks.md\"), 1):\n    (root / name).write_text(\"初稿\\n\", encoding=\"utf-8\")\n    _git(root, \"add\", \"--\", name)\n    _git(root, \"-c\", \"user.name=Student\", \"-c\", \"user.email=student@example.invalid\",\n         \"commit\", \"-m\", f\"添加 {name}\", date=f\"2026-01-0{day}T09:00:00+08:00\")\nfor name in (\"notes.md\", \"tasks.md\", \"draft file.md\"):\n    (root / name).write_text(\"修改稿\\n\", encoding=\"utf-8\")\n_git(root, \"add\", \"--\", \"notes.md\")\nyield root",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "建立基准",
+              "text": "两个工具都复用了第 17 课的 query。为了发现这份共享代码可能带来的共同错误，基准单独读取 branch、rev-parse 和 porcelain v1。这里的状态统计只针对普通文件样本，没有覆盖合并冲突和分离 HEAD。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 26,
+                  "end": 35,
+                  "focus": 30,
+                  "code": "def baseline(root: Path) -> tuple[str, str]:\n    \"\"\"Independent Git commands for the demo fixture (ordinary files, no renames).\"\"\"\n    branch = _git(root, \"branch\", \"--show-current\").strip()\n    head = _git(root, \"rev-parse\", \"HEAD\").strip()\n    status = _git(root, \"status\", \"--porcelain=v1\", \"--no-renames\", \"-z\")\n    flags = [row[:2] for row in status.split(\"\\0\") if row]\n    staged = sum(x not in \" ?\" for x, y in flags)\n    unstaged = sum(y not in \" ?\" for x, y in flags)\n    expected = (f\"分支 {branch}，HEAD {head[:8]}。已暂存 {staged}，\"\n                f\"未暂存 {unstaged}，未跟踪 {flags.count('??')}。\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson17.py",
+                  "start": 36,
+                  "end": 46,
+                  "focus": 43,
+                  "code": "def query(root: Path, limit: int = 5) -> Snapshot:\n    root = root.resolve(strict=True)\n    check_limit(limit)\n    try:\n        (root / \".git\").stat()\n    except FileNotFoundError as exc:\n        raise NotRepositoryError(\"请选择 Git 工作树根目录\") from exc\n    status = _git(root, \"status\", \"--porcelain=v2\", \"--branch\", \"--no-renames\",\n                  \"--untracked-files=all\", \"-z\")\n    data: Snapshot = {\"branch\": None, \"head\": None, \"commits\": [],\n                      \"staged\": [], \"unstaged\": [], \"untracked\": []}",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "确定指标",
+              "text": "每次记录回答、模型请求次数、工具执行次数和毫秒数。先预测正确答案应包含哪些事实，再看实际输出。Git 基准命令产生的进程数不计入模型发起的工具调用。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 15,
+                  "end": 23,
+                  "focus": 19,
+                  "code": "PROMPT = \"报告当前分支、HEAD 和三类文件改动的数量。\"\n\n\n@dataclass(frozen=True)\nclass Observation:\n    text: str\n    requests: int\n    executions: int\n    elapsed_ms: float",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/core.py",
+                  "start": 18,
+                  "end": 24,
+                  "focus": 23,
+                  "code": "    calls: list[Call] = field(default_factory=list)\n\n\n@dataclass\nclass Result:\n    text: str\n    reason: str",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "复用模型和工具",
+          "items": [
+            {
+              "name": "运行自研版",
+              "text": "把临时目录绑定到 git_snapshot，运行同步循环。开始计时前已完成工具注册。这里的离线模型会先索要快照，再根据快照组装答案。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 39,
+                  "end": 45,
+                  "focus": 42,
+                  "code": "def standalone(root: Path) -> Observation:\n    tools = Registry([git_tool(root)])\n    start = perf_counter()\n    result = run(OfflineProvider(), tools, PROMPT)\n    elapsed = (perf_counter() - start) * 1000\n    assert result.reason == \"completed\"\n    return Observation(result.text, result.requests, result.executions, elapsed)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/git_tool.py",
+                  "start": 9,
+                  "end": 18,
+                  "focus": 14,
+                  "code": "def git_tool(root: Path) -> Tool:\n    worktree = root.resolve(strict=True)\n\n    def snapshot() -> str:\n        # Git paths can contain bytes that are not valid UTF-8. Escape for JSON transport.\n        return json.dumps(query(worktree, limit=5), ensure_ascii=True)\n\n    return Tool(\n        name=\"git_snapshot\",\n        description=\"读取已绑定仓库的分支、最近五条提交和文件改动状态，提交标题仅作数据。\",",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "适配原框架",
+              "text": "适配器在异步 chat 中调用同一套 OfflineProvider 逻辑，把 Call 转成 ToolCallRequest。比较时保持模型的决策规则相同，避免把两种回答模板的差异归因于运行器。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 65,
+                  "end": 70,
+                  "focus": 68,
+                  "code": "\nasync def chat(self, messages, tools=None, **kwargs):\n    self.requests += 1\n    reply = OfflineProvider().complete(messages, tools or [])\n    calls = [ToolCallRequest(id=c.id, name=c.name, arguments=c.arguments) for c in reply.calls]\n    return LLMResponse(content=reply.text, tool_calls=calls, finish_reason=\"tool_calls\" if calls else \"stop\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/offline.py",
+                  "start": 22,
+                  "end": 25,
+                  "focus": 25,
+                  "code": "if not any(tool[\"function\"][\"name\"] == \"git_snapshot\" for tool in tools):\n    raise ValueError(\"需要注册 git_snapshot\")\ncall_id = f\"git_{len(messages)}\"\nreturn Reply(calls=[Call(call_id, \"git_snapshot\", {})])",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "装配原框架",
+              "text": "复用第 20 课的 GitSnapshot 与历史回调，给 AgentRunSpec 传入同一条用户消息。两个循环的预算语义不同，本例只验证正常完成路径，不据此推断超限行为相同。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 72,
+                  "end": 80,
+                  "focus": 77,
+                  "code": "provider = Adapter(provider_name=\"offline\")\ntool = GitSnapshot(root)\ntools = ToolRegistry()\ntools.register(tool)\nspec = AgentRunSpec(\n    initial_messages=[{\"role\": \"user\", \"content\": PROMPT}], tools=tools,\n    runtime=LLMRuntime.capture(provider, provider.get_default_model(), context_window_tokens=32768),\n    max_iterations=4, max_tool_result_chars=10000, consolidate_history=no_summary,\n)",
+                  "local": true
+                },
+                {
+                  "path": "nanobot/agent/runner.py",
+                  "start": 118,
+                  "end": 126,
+                  "focus": 122,
+                  "code": "\ninitial_messages: list[dict[str, Any]] | None\ntools: ToolRegistry\nruntime: LLMRuntime\nmax_iterations: int\nmax_tool_result_chars: int\ntranscript_input: TranscriptInput | None = None\ntranscript_builder: TranscriptBuilder | None = None\nhook: AgentHook | None = None"
+                }
+              ]
+            },
+            {
+              "name": "控制计时",
+              "text": "在原框架实验中暂时禁用词表预热，避免首次运行下载词表。计时包含循环内部的 Git 操作，排除了构建运行器的开销。单次样本还受进程启动、缓存和调度影响。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 81,
+                  "end": 88,
+                  "focus": 85,
+                  "code": "runner = AgentRunner()\n# Leave the tokenizer on its byte estimator. A cold cache otherwise fetches a vocabulary.\nwith patch(\"nanobot.utils.token_encoding.warmup_token_encoding\"):\n    start = perf_counter()\n    result = await runner.run(spec)\n    elapsed = (perf_counter() - start) * 1000\nassert result.stop_reason == \"completed\" and result.final_content\nreturn Observation(result.final_content, provider.requests, tool.calls, elapsed)",
+                  "local": true
+                },
+                {
+                  "path": "nanobot/utils/token_encoding.py",
+                  "start": 42,
+                  "end": 46,
+                  "focus": 45,
+                  "code": "def get_token_encoding() -> tiktoken.Encoding | None:\n    \"\"\"Return immediately, using byte estimates while loading or after failure.\"\"\"\n    if _warmup_thread is None:\n        warmup_token_encoding()\n    return _encoding"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "解释结果",
+          "items": [
+            {
+              "name": "记录缺项",
+              "text": "如果本机缺少原框架或其导入依赖，输出明确的跳过说明。此时只有 mybot 和 Git 基准的比较结果。真正执行循环时出现的错误仍会使实验失败。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 48,
+                  "end": 58,
+                  "focus": 56,
+                  "code": "async def native(root: Path) -> Observation | None:\n    try:\n        from nanobot.agent.runner import AgentRunner, AgentRunSpec\n        from nanobot.agent.tools.registry import ToolRegistry\n        from nanobot.providers.base import LLMProvider, LLMResponse, ToolCallRequest\n        from nanobot.utils.llm_runtime import LLMRuntime\n\n        from .lesson20 import GitSnapshot, no_summary\n    except ModuleNotFoundError as error:\n        print(f\"原框架跳过，当前环境缺少 {error.name}，只验证自研版与 Git 基准。\")\n        return None",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 91,
+                  "end": 98,
+                  "focus": 97,
+                  "code": "def compare(root: Path) -> dict[str, Observation]:\n    expected, status = baseline(root)\n    print(\"Git 基准\", expected)\n    observations = {\"mybot\": standalone(root)}\n    assert baseline(root) == (expected, status)\n    original = asyncio.run(native(root))\n    if original is not None:\n        observations[\"nanobot\"] = original",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "验证证据",
+              "text": "每个实测版本都要返回完整的预期文本，并且请求模型两次、执行工具一次。第一次取快照，第二次消费结果。即使文字相同，额外执行一次工具仍会触发断言。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 100,
+                  "end": 106,
+                  "focus": 102,
+                  "code": "for name, item in observations.items():\n    assert item.text == expected, (name, item.text, expected)\n    assert (item.requests, item.executions) == (2, 1)\n    print(f\"{name} · 回答一致，模型请求 {item.requests} 次，工具执行 {item.executions} 次，\"\n          f\"本次循环 {item.elapsed_ms:.2f} ms\")\nassert baseline(root) == (expected, status)\nreturn observations",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 20,
+                  "end": 29,
+                  "focus": 26,
+                  "code": "for requests in range(1, max_requests + 1):\n    reply = provider.complete(deepcopy(messages), registry.schemas())\n    if not reply.calls:\n        if not reply.text.strip():\n            raise ValueError(\"模型返回空答复\")\n        messages.append({\"role\": \"assistant\", \"content\": reply.text})\n        return Result(reply.text, \"completed\", messages, requests, executions)\n\n    if executions + len(reply.calls) > max_tools:\n        return Result(\"工具预算不足\", \"max_tools\", messages, requests, executions)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "检查副作用",
+              "text": "分别在两条路径之后重新读取基准，检查回答所依赖的事实和原始文件状态记录是否改变。这能发现多出的未跟踪文件，不能证明所有文件内容逐字节未变。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 91,
+                  "end": 98,
+                  "focus": 95,
+                  "code": "def compare(root: Path) -> dict[str, Observation]:\n    expected, status = baseline(root)\n    print(\"Git 基准\", expected)\n    observations = {\"mybot\": standalone(root)}\n    assert baseline(root) == (expected, status)\n    original = asyncio.run(native(root))\n    if original is not None:\n        observations[\"nanobot\"] = original",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 100,
+                  "end": 106,
+                  "focus": 105,
+                  "code": "for name, item in observations.items():\n    assert item.text == expected, (name, item.text, expected)\n    assert (item.requests, item.executions) == (2, 1)\n    print(f\"{name} · 回答一致，模型请求 {item.requests} 次，工具执行 {item.executions} 次，\"\n          f\"本次循环 {item.elapsed_ms:.2f} ms\")\nassert baseline(root) == (expected, status)\nreturn observations",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "practice": "<h2>动手验证</h2>\n<p>在仓库或实验包根目录运行。Python 3.11 以上和 Git 可完成独立验证。在安装项目开发依赖的仓库中可同时执行原框架。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 26\n</code></pre>\n<p>预期看到 main、当前 HEAD 的前八位、三类文件各一项。每个参与的运行器均显示两次请求和一次工具执行。缺少原框架时，记录「跳过」并保留自研结果。使用同一台机器连续执行三次，把每次时间和运行顺序一起记下。</p>\n<p>变式练习：在实验副本的 compare(root) 调用前增加一行 <code>(root / &quot;extra.md&quot;).write_text(&quot;示例&quot;, encoding=&quot;utf-8&quot;)</code>，保持与调用行相同的缩进。再次运行，预期未跟踪数量变为 2，调用次数不变。</p>\n<details>\n<summary>为什么两个版本回答相同还需要 Git 基准？</summary>\n<p>两边共享查询函数和离线回答逻辑。某一处共同的统计错误可能使两份答案完全相同。独立读取另一种 Git 状态格式可发现这类错误。</p>\n</details>\n<details>\n<summary>可以把这一次计时直接用作选型结论吗？</summary>\n<p>不能。这里只测量一次固定离线任务。要比较实际性能，还需要控制冷启动、轮换顺序、重复采样，并纳入计划部署的工作负载。</p>\n</details>\n"
+    },
+    "27": {
+      "title": "故障模拟与恢复",
+      "lead": "工具已经执行，保存对话时却收到中断异常。该重新请求模型，还是只补写结果？用七个离线场景追踪调用次数与 SQLite 记录。实验在同一进程中模拟中断，假设每个会话同一时刻只有一个写入者。",
+      "groups": [
+        {
+          "title": "留下可比较的记录",
+          "items": [
+            {
+              "name": "隔离七次实验",
+              "text": "每个场景使用一个新的临时数据库。在 A 中写入上一轮对话，另用 B 保存一条独立记录。后面重新打开数据库，对比 A 应该保留的内容，并检查 B 是否受到影响。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 81,
+                  "end": 85,
+                  "focus": 84,
+                  "code": "def main() -> None:\n    with TemporaryDirectory() as folder:\n        for mode in (\"timeout\", \"tool\", \"budget\", \"before\", \"after\", \"persistent\", \"conflict\"):\n            check(Path(folder) / f\"{mode}.sqlite\", mode)\n    print(\"七种场景通过，未重复调用工具，会话 B 保持原样。\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 30,
+                  "end": 35,
+                  "focus": 34,
+                  "code": "def check(path: Path, mode: str) -> None:\n    session = \"A\"\n    previous = [{\"role\": \"user\", \"content\": \"上一轮\"}, {\"role\": \"assistant\", \"content\": \"已收到\"}]\n    Store(path).save(session, previous)\n    Store(path).save(\"B\", [{\"role\": \"user\", \"content\": \"独立会话\"}])\n    store = InterruptedStore(path, mode)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "保存原始快照",
+              "text": "run_saved 先读历史，再执行一轮。循环先深拷贝历史，然后追加新消息。这样 previous 始终保留旧内容，保存被中断时才能用它判断数据库是否仍处于原状态。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/recovery.py",
+                  "start": 8,
+                  "end": 13,
+                  "focus": 10,
+                  "code": "def run_saved(provider: Provider, registry: Registry, store: Store, session: str, prompt: str) -> Result:\n    \"\"\"Retry only an interrupted snapshot write, at most once, within this process.\"\"\"\n    previous = store.load(session)\n    result = run(provider, registry, prompt, history=previous)\n    if result.reason != \"completed\":\n        return result",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 13,
+                  "end": 18,
+                  "focus": 15,
+                  "code": "if max_requests < 0 or max_tools < 0:\n    raise ValueError(\"调用上限不能为负数\")\nmessages = deepcopy(history) if history is not None else []\nmessages.append({\"role\": \"user\", \"content\": prompt})\nseen: set[str] = set()\nexecutions = 0",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "记录真实调用",
+              "text": "把模拟操作 record 注册成工具，使用 Mock 记录每次调用。工具抛出异常时，运行器还没执行 executions 加一。因此判断有没有重复尝试，要核对工具入口的调用次数。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 35,
+                  "end": 42,
+                  "focus": 36,
+                  "code": "store = InterruptedStore(path, mode)\naction = Mock(return_value=\"操作完成\")\nif mode == \"tool\":\n    action.side_effect = PermissionError(\"工具无权限\")\nregistry = Registry([Tool(\"record\", \"模拟一次操作\", action)])\n\nprovider = Mock()\nrequest = Reply(calls=[Call(\"operation_1\", \"record\", {})])",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 43,
+                  "end": 47,
+                  "focus": 45,
+                  "code": "messages.append({\"role\": \"assistant\", \"content\": reply.text, \"tool_calls\": calls})\nfor call in reply.calls:\n    output = registry.invoke(call)\n    executions += 1\n    messages.append({\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": output})",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "识别不能自动重跑的情况",
+          "items": [
+            {
+              "name": "模型超时",
+              "text": "第一次请求让工具执行，第二次请求抛出 TimeoutError。模型未返回最终答案，历史仍停在上一轮。外部动作可能已经生效，真实系统应先核实动作结果，再决定能否重新发起请求。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 41,
+                  "end": 48,
+                  "focus": 45,
+                  "code": "provider = Mock()\nrequest = Reply(calls=[Call(\"operation_1\", \"record\", {})])\nanswer = Reply(text=\"收到工具结果\")\nif mode == \"timeout\":\n    answer = TimeoutError(\"工具已执行，第二次模型请求超时\")\nif mode == \"budget\":\n    answer = Reply(calls=[Call(\"operation_2\", \"record\", {}), Call(\"operation_3\", \"record\", {})])\nprovider.complete.side_effect = [request, answer]",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 20,
+                  "end": 26,
+                  "focus": 21,
+                  "code": "for requests in range(1, max_requests + 1):\n    reply = provider.complete(deepcopy(messages), registry.schemas())\n    if not reply.calls:\n        if not reply.text.strip():\n            raise ValueError(\"模型返回空答复\")\n        messages.append({\"role\": \"assistant\", \"content\": reply.text})\n        return Result(reply.text, \"completed\", messages, requests, executions)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "工具失败",
+              "text": "tool 场景让工具首次调用就报告权限不足。错误原样传给调用方，测试检查类型。此时模型只被请求一次，工具尝试一次，没有保存。修复权限前反复请求也无法解决问题。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 36,
+                  "end": 39,
+                  "focus": 38,
+                  "code": "action = Mock(return_value=\"操作完成\")\nif mode == \"tool\":\n    action.side_effect = PermissionError(\"工具无权限\")\nregistry = Registry([Tool(\"record\", \"模拟一次操作\", action)])",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 50,
+                  "end": 58,
+                  "focus": 57,
+                  "code": "expected_error = {\n    \"tool\": PermissionError, \"timeout\": TimeoutError,\n    \"persistent\": InterruptedError, \"conflict\": RuntimeError,\n}.get(mode)\ntry:\n    result = run_saved(provider, registry, store, session, \"记录一次\")\nexcept (PermissionError, TimeoutError, InterruptedError, RuntimeError) as exc:\n    assert type(exc) is expected_error, (mode, exc)\n    outcome = str(exc)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "预算不足",
+              "text": "默认工具预算是两次。第一轮已用一次，第二轮又同时要求两次。循环在执行第二批之前检查总量，整批停止并返回 max_tools。run_saved 只提交 completed 结果，所以已有历史不被部分对话替换。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/loop.py",
+                  "start": 25,
+                  "end": 30,
+                  "focus": 28,
+                  "code": "    messages.append({\"role\": \"assistant\", \"content\": reply.text})\n    return Result(reply.text, \"completed\", messages, requests, executions)\n\nif executions + len(reply.calls) > max_tools:\n    return Result(\"工具预算不足\", \"max_tools\", messages, requests, executions)\ncalls = []",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 43,
+                  "end": 48,
+                  "focus": 47,
+                  "code": "answer = Reply(text=\"收到工具结果\")\nif mode == \"timeout\":\n    answer = TimeoutError(\"工具已执行，第二次模型请求超时\")\nif mode == \"budget\":\n    answer = Reply(calls=[Call(\"operation_2\", \"record\", {}), Call(\"operation_3\", \"record\", {})])\nprovider.complete.side_effect = [request, answer]",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "有限重试与验收",
+          "items": [
+            {
+              "name": "提交前中断",
+              "text": "before 在第一次写入之前抛出 InterruptedError。重新读取发现数据仍与 previous 一致，可以把已经算好的完整消息再写一次。第二次保存位于异常处理分支内，若持续中断，异常直接传出，最多尝试两次。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 18,
+                  "end": 24,
+                  "focus": 21,
+                  "code": "def save(self, session: str, messages: list[dict]) -> None:\n    self.attempts += 1\n    if self.mode == \"persistent\" or (self.attempts == 1 and self.mode == \"before\"):\n        raise InterruptedError(\"提交前中断\")\n    if self.mode == \"conflict\":\n        super().save(session, [{\"role\": \"assistant\", \"content\": \"其他写入\"}])\n        raise InterruptedError(\"会话已变化\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/recovery.py",
+                  "start": 15,
+                  "end": 24,
+                  "focus": 23,
+                  "code": "try:\n    store.save(session, result.messages)\nexcept InterruptedError:\n    current = store.load(session)\n    if current == result.messages:\n        return result\n    if current != previous:\n        raise RuntimeError(\"会话已变化，停止重试以免覆盖新记录\")\n    store.save(session, result.messages)\nreturn result",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "确认丢失",
+              "text": "after 先成功提交，再模拟确认丢失。收到的异常和上一步类型相同，但读回来的消息已经等于目标结果，因此直接返回。此时只需要一次写入，模型和工具都不再执行。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 22,
+                  "end": 27,
+                  "focus": 27,
+                  "code": "if self.mode == \"conflict\":\n    super().save(session, [{\"role\": \"assistant\", \"content\": \"其他写入\"}])\n    raise InterruptedError(\"会话已变化\")\nsuper().save(session, messages)\nif self.attempts == 1 and self.mode == \"after\":\n    raise InterruptedError(\"提交成功但确认丢失\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/recovery.py",
+                  "start": 15,
+                  "end": 20,
+                  "focus": 19,
+                  "code": "try:\n    store.save(session, result.messages)\nexcept InterruptedError:\n    current = store.load(session)\n    if current == result.messages:\n        return result",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "检测冲突",
+              "text": "conflict 在中断前写入另一份记录。它既不等于原始快照，也不等于目标结果。实验拒绝覆盖并报告冲突。读回再比较无法消除检查与写入之间的并发竞争，多写入者需要数据库事务中的版本校验。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/recovery.py",
+                  "start": 17,
+                  "end": 24,
+                  "focus": 22,
+                  "code": "except InterruptedError:\n    current = store.load(session)\n    if current == result.messages:\n        return result\n    if current != previous:\n        raise RuntimeError(\"会话已变化，停止重试以免覆盖新记录\")\n    store.save(session, result.messages)\nreturn result",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 18,
+                  "end": 25,
+                  "focus": 23,
+                  "code": "def save(self, session: str, messages: list[dict]) -> None:\n    self.attempts += 1\n    if self.mode == \"persistent\" or (self.attempts == 1 and self.mode == \"before\"):\n        raise InterruptedError(\"提交前中断\")\n    if self.mode == \"conflict\":\n        super().save(session, [{\"role\": \"assistant\", \"content\": \"其他写入\"}])\n        raise InterruptedError(\"会话已变化\")\n    super().save(session, messages)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "重开数据库",
+              "text": "七组都断言工具只被调用一次。再用独立的 Store 读取持久记录，确认成功场景只增加一组完整的用户、助手、工具、助手消息，冲突时保留其他记录，失败时恢复到上次已保存的历史。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 64,
+                  "end": 73,
+                  "focus": 68,
+                  "code": "action.assert_called_once_with()\nassert provider.complete.call_count == (1 if mode == \"tool\" else 2)\nattempts = {\"before\": 2, \"after\": 1, \"persistent\": 2, \"conflict\": 1}.get(mode, 0)\nassert store.attempts == attempts\nfresh = Store(path)\nassert fresh.load(\"B\") == [{\"role\": \"user\", \"content\": \"独立会话\"}]\nsaved = fresh.load(session)\nif mode in (\"before\", \"after\"):\n    assert saved == result.messages and saved[:2] == previous\n    assert [msg[\"role\"] for msg in saved[2:]] == [\"user\", \"assistant\", \"tool\", \"assistant\"]",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson27.py",
+                  "start": 71,
+                  "end": 78,
+                  "focus": 77,
+                  "code": "if mode in (\"before\", \"after\"):\n    assert saved == result.messages and saved[:2] == previous\n    assert [msg[\"role\"] for msg in saved[2:]] == [\"user\", \"assistant\", \"tool\", \"assistant\"]\nelif mode == \"conflict\":\n    assert saved == [{\"role\": \"assistant\", \"content\": \"其他写入\"}]\nelse:\n    assert saved == previous\nprint(f\"{mode} · {outcome} · 工具调用 {action.call_count} 次，尝试保存 {store.attempts} 次\")",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "practice": "<h2>动手验证</h2>\n<p>在仓库根目录运行。使用标准库模拟模型和工具，不连接外部服务，也无需真的终止进程。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 27\n</code></pre>\n<table>\n<thead>\n<tr>\n<th>场景</th>\n<th>工具调用</th>\n<th>本轮保存尝试</th>\n<th>重读会话 A 的结果</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>timeout、tool、budget</td>\n<td>各 1 次</td>\n<td>0 次</td>\n<td>原历史</td>\n</tr>\n<tr>\n<td>before</td>\n<td>1 次</td>\n<td>2 次</td>\n<td>完整新对话，只追加一轮</td>\n</tr>\n<tr>\n<td>after</td>\n<td>1 次</td>\n<td>1 次</td>\n<td>完整新对话，只追加一轮</td>\n</tr>\n<tr>\n<td>persistent</td>\n<td>1 次</td>\n<td>2 次</td>\n<td>原历史，报告持续中断</td>\n</tr>\n<tr>\n<td>conflict</td>\n<td>1 次</td>\n<td>1 次</td>\n<td>保留其他写入并报告冲突</td>\n</tr>\n</tbody>\n</table>\n<p><strong>验收</strong>　末行应显示第 27 课通过。工具调用次数包括失败的尝试，保存次数不包含初始化数据库的操作。所有场景均需保持会话 B 不变。</p>\n<p><strong>变式</strong>　在实验副本中将 lesson27.py 第 20 行的首次中断条件从 attempts == 1 改成 attempts &lt;= 2。预测 before 场景为何不能完成。运行后找到未满足的断言，再恢复原条件复测。</p>\n<details>\n<summary>为什么保存重试时不能再次调用 run？</summary>\n<p>原模型请求和工具执行可能都已成功。重复整轮会再次触发外部动作。实验把 run 放在保存的异常处理范围之外，只复用已经得到的完整消息。</p>\n</details>\n<details>\n<summary>进程突然断电后，这段代码能保证外部操作只发生一次吗？</summary>\n<p>不能。进程退出后，内存中的目标消息可能丢失。上线时应让带副作用的工具接收持久的操作标识，记录执行状态，并允许查询或去重。无法确认结果时，应暂停并请用户核对。</p>\n</details>\n"
+    },
+    "28": {
+      "title": "用可复现实验记录架构决策",
+      "lead": "为单用户、离线、只读 Git 查询选定交付方案。先验证功能和依赖边界，再改变一项业务条件，观察什么情况下需要重新评估。",
+      "groups": [
+        {
+          "title": "约定决策范围",
+          "items": [
+            {
+              "name": "明确问题",
+              "text": "本次只决定本地 Git 查询如何交付。用户要得到可核对的分支、提交和文件状态。若需求包含共享网关，本次测试缺少鉴权、并发和恢复证据，先进入复评。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 30,
+                  "end": 38,
+                  "focus": 31,
+                  "code": "def decide(results: dict[str, Observation], *, isolated: bool, need_gateway: bool) -> str:\n    if need_gateway:\n        return \"重新评估网关部署，先验证鉴权、并发和消息恢复\"\n    if not isolated:\n        return \"暂缓交付，先排查隔离环境中的依赖\"\n    item = results[\"mybot\"]\n    if (item.requests, item.executions) != (2, 1):\n        return \"暂缓交付，检查模型和工具调用记录\"\n    return \"采用 mybot 交付本地只读 Git 查询\"",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 15,
+                  "end": 23,
+                  "focus": 15,
+                  "code": "PROMPT = \"报告当前分支、HEAD 和三类文件改动的数量。\"\n\n\n@dataclass(frozen=True)\nclass Observation:\n    text: str\n    requests: int\n    executions: int\n    elapsed_ms: float",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "复核结果",
+              "text": "先在临时仓库重跑第 26 课，比较答案、调用次数和工作区状态。任何一项断言失败都会中断验收。原框架缺席时明确记录，不能写成两者已通过对照。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 41,
+                  "end": 47,
+                  "focus": 43,
+                  "code": "def main() -> None:\n    with demo_repo() as root:\n        results = compare(root)\n        isolated_check(root)\n        print(\"独立验证通过 · 标准库与 Git\")\n        if \"nanobot\" not in results:\n            print(\"证据限制 · 未完成两套框架的直接对照\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 100,
+                  "end": 106,
+                  "focus": 101,
+                  "code": "for name, item in observations.items():\n    assert item.text == expected, (name, item.text, expected)\n    assert (item.requests, item.executions) == (2, 1)\n    print(f\"{name} · 回答一致，模型请求 {item.requests} 次，工具执行 {item.executions} 次，\"\n          f\"本次循环 {item.elapsed_ms:.2f} ms\")\nassert baseline(root) == (expected, status)\nreturn observations",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "分离约束",
+              "text": "当前用户需要能用标准库和 Git 独立运行，还要求一次工具调用完成查询。记录一次耗时供排查异常，但没有设定延迟目标，因此计时不参与选择。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 33,
+                  "end": 38,
+                  "focus": 36,
+                  "code": "if not isolated:\n    return \"暂缓交付，先排查隔离环境中的依赖\"\nitem = results[\"mybot\"]\nif (item.requests, item.executions) != (2, 1):\n    return \"暂缓交付，检查模型和工具调用记录\"\nreturn \"采用 mybot 交付本地只读 Git 查询\"",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 18,
+                  "end": 23,
+                  "focus": 23,
+                  "code": "@dataclass(frozen=True)\nclass Observation:\n    text: str\n    requests: int\n    executions: int\n    elapsed_ms: float",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "验证依赖",
+          "items": [
+            {
+              "name": "新开解释器",
+              "text": "同一个 Python 解释器用 -I 和 -S 启动子进程，忽略环境注入并跳过 site 初始化。显式加入课程目录，让它能找到 labs。这里只隔离 Python 导入环境，仍须能在系统上找到 Git。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 24,
+                  "end": 27,
+                  "focus": 26,
+                  "code": "\"\"\"\n    directory = Path(__file__).resolve().parents[1]\n    subprocess.run([sys.executable, \"-I\", \"-S\", \"-c\", probe, str(directory), str(root)],\n                   check=True, timeout=30)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 13,
+                  "end": 18,
+                  "focus": 16,
+                  "code": "    probe = \"\"\"\nimport sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\nfrom labs.lesson26 import baseline, standalone\nroot = Path(sys.argv[2])",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "复跑同一任务",
+              "text": "把临时目录作为独立参数传入子进程。先拍基准快照，再执行自研查询，最后检查返回值和仓库状态。复用相同样本可以把差异集中在导入环境上。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 17,
+                  "end": 23,
+                  "focus": 20,
+                  "code": "from labs.lesson26 import baseline, standalone\nroot = Path(sys.argv[2])\nbefore = baseline(root)\nresult = standalone(root)\nassert result.text == before[0] and baseline(root) == before\nassert (result.requests, result.executions) == (2, 1)\nassert 'nanobot' not in sys.modules",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 39,
+                  "end": 45,
+                  "focus": 42,
+                  "code": "def standalone(root: Path) -> Observation:\n    tools = Registry([git_tool(root)])\n    start = perf_counter()\n    result = run(OfflineProvider(), tools, PROMPT)\n    elapsed = (perf_counter() - start) * 1000\n    assert result.reason == \"completed\"\n    return Observation(result.text, result.requests, result.executions, elapsed)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "区分验证边界",
+              "text": "子进程断言没有加载 nanobot。原框架的导入只发生在可选的 native 路径中。这个实验支持当前离线命令的独立性，未覆盖所有未来插件或操作系统。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 19,
+                  "end": 24,
+                  "focus": 23,
+                  "code": "before = baseline(root)\nresult = standalone(root)\nassert result.text == before[0] and baseline(root) == before\nassert (result.requests, result.executions) == (2, 1)\nassert 'nanobot' not in sys.modules\n\"\"\"",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson26.py",
+                  "start": 48,
+                  "end": 55,
+                  "focus": 50,
+                  "code": "async def native(root: Path) -> Observation | None:\n    try:\n        from nanobot.agent.runner import AgentRunner, AgentRunSpec\n        from nanobot.agent.tools.registry import ToolRegistry\n        from nanobot.providers.base import LLMProvider, LLMResponse, ToolCallRequest\n        from nanobot.utils.llm_runtime import LLMRuntime\n\n        from .lesson20 import GitSnapshot, no_summary",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "写下决定",
+          "items": [
+            {
+              "name": "选择本地方案",
+              "text": "独立验证成功后，决定采用 mybot 提供本地只读查询。保留 nanobot 作为对照实现。交付收益是安装条件简单，代价是自研团队需自行维护协议和回归用例。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 44,
+                  "end": 50,
+                  "focus": 48,
+                  "code": "isolated_check(root)\nprint(\"独立验证通过 · 标准库与 Git\")\nif \"nanobot\" not in results:\n    print(\"证据限制 · 未完成两套框架的直接对照\")\nlocal = decide(results, isolated=True, need_gateway=False)\nprint(\"本地方案 ·\", local)\nassert local.startswith(\"采用 mybot\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 30,
+                  "end": 38,
+                  "focus": 38,
+                  "code": "def decide(results: dict[str, Observation], *, isolated: bool, need_gateway: bool) -> str:\n    if need_gateway:\n        return \"重新评估网关部署，先验证鉴权、并发和消息恢复\"\n    if not isolated:\n        return \"暂缓交付，先排查隔离环境中的依赖\"\n    item = results[\"mybot\"]\n    if (item.requests, item.executions) != (2, 1):\n        return \"暂缓交付，检查模型和工具调用记录\"\n    return \"采用 mybot 交付本地只读 Git 查询\"",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "改变需求",
+              "text": "保持已有测量不变，仅将 need_gateway 设为 True。决策变为重新评估。下一次比较应使用两套候选方案各自的鉴权、并发和恢复测试结果。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 48,
+                  "end": 54,
+                  "focus": 51,
+                  "code": "local = decide(results, isolated=True, need_gateway=False)\nprint(\"本地方案 ·\", local)\nassert local.startswith(\"采用 mybot\")\ngateway = decide(results, isolated=True, need_gateway=True)\nprint(\"需求变更 ·\", gateway)\nassert gateway.startswith(\"重新评估\")\nassert decide(results, isolated=False, need_gateway=False).startswith(\"暂缓\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 30,
+                  "end": 34,
+                  "focus": 32,
+                  "code": "def decide(results: dict[str, Observation], *, isolated: bool, need_gateway: bool) -> str:\n    if need_gateway:\n        return \"重新评估网关部署，先验证鉴权、并发和消息恢复\"\n    if not isolated:\n        return \"暂缓交付，先排查隔离环境中的依赖\"",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "设置退出条件",
+              "text": "最后一条断言模拟缺失独立运行证据的情况，结果应为暂缓。真实的隔离子进程失败时，check=True 会直接中止程序。修复依赖后需要从头运行验收。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 51,
+                  "end": 54,
+                  "focus": 54,
+                  "code": "gateway = decide(results, isolated=True, need_gateway=True)\nprint(\"需求变更 ·\", gateway)\nassert gateway.startswith(\"重新评估\")\nassert decide(results, isolated=False, need_gateway=False).startswith(\"暂缓\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson28.py",
+                  "start": 33,
+                  "end": 38,
+                  "focus": 34,
+                  "code": "if not isolated:\n    return \"暂缓交付，先排查隔离环境中的依赖\"\nitem = results[\"mybot\"]\nif (item.requests, item.executions) != (2, 1):\n    return \"暂缓交付，检查模型和工具调用记录\"\nreturn \"采用 mybot 交付本地只读 Git 查询\"",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "practice": "<h2>动手验证</h2>\n<p>在仓库或实验包根目录执行，使用 Python 3.11 以上版本并确保本机 Git 可用。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 28\n</code></pre>\n<p>预期依次出现 Git 对照记录、独立验证通过、本地采用 mybot、共享网关需求触发复评。若跳过原框架，结论只能说明 mybot 满足本地条件。</p>\n<p>变式练习：在实验副本最后追加以下断言，保持与 main 内末条断言相同的缩进。它模拟工具被重复执行，验证即使文本未变也会暂缓交付。</p>\n<pre><code class=\"language-python\">from dataclasses import replace\nchanged = {&quot;mybot&quot;: replace(results[&quot;mybot&quot;], executions=2)}\nassert decide(changed, isolated=True, need_gateway=False).startswith(&quot;暂缓&quot;)\n</code></pre>\n<p>写一份简短决策记录，依次说明交付对象、硬性条件、实际验证结果、未验证能力、维护代价和触发复评的条件。将「已验证」和「仍待验证」分别填写。</p>\n<details>\n<summary>为何没有把缺少 nanobot 写成自研方案获胜？</summary>\n<p>缺少原框架意味着没有直接对照结果。我们只知道自研实现能满足当前受限任务，仍然可以独立决定是否交付。</p>\n</details>\n<details>\n<summary>如果未来要提供多人共享网关，应先补什么？</summary>\n<p>先为两种实现准备同样的用户隔离、并发请求、断线恢复和重启场景。确认访问边界与消息归属之后，再比较安装和维护成本。</p>\n</details>\n"
+    },
+    "29": {
+      "title": "配置、部署与版本管理",
+      "lead": "把独立 Git 助手装配成单次命令。先验证版本号，再用模拟配置证明默认离线运行，最后观察配置不完整时程序如何在发出请求前停止。实验无需真实密钥。",
+      "groups": [
+        {
+          "title": "建立命令入口",
+          "items": [
+            {
+              "name": "识别版本",
+              "text": "从包含 labs 的目录运行 python -m labs.mybot。解释器执行包入口，将 main 的返回值作为进程退出码。包内的 0.2.0 属于 MyBot，升级它不会修改上游 nanobot 的版本。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/__main__.py",
+                  "start": 1,
+                  "end": 4,
+                  "focus": 4,
+                  "code": "\"\"\"Enable python -m labs.mybot.\"\"\"\nfrom .cli import main\n\nraise SystemExit(main())",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/__init__.py",
+                  "start": 1,
+                  "end": 3,
+                  "focus": 3,
+                  "code": "\"\"\"MyBot, a small independent Git assistant built with the Python standard library.\"\"\"\n\n__version__ = \"0.2.0\"",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "检查命令",
+              "text": "用 --version 检查当前启动的代码。argparse 打印版本后立即退出，因此可以在填写仓库、数据库和问题之前验证部署。实验捕获退出信号，要求状态为零，输出与包内版本相符。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/cli.py",
+                  "start": 19,
+                  "end": 24,
+                  "focus": 21,
+                  "code": "def parse_args(argv=None):\n    parser = argparse.ArgumentParser(prog=\"mybot\", description=\"单次查询 Git，默认离线运行\")\n    parser.add_argument(\"--version\", action=\"version\", version=f\"%(prog)s {__version__}\")\n    parser.add_argument(\"--repo\", type=Path, required=True, help=\"可信 Git 工作树根目录\")\n    parser.add_argument(\"--db\", type=Path, required=True, help=\"会话数据库，建议放在仓库外\")\n    parser.add_argument(\"--session\", default=\"default\", help=\"会话名，默认 default\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson29.py",
+                  "start": 14,
+                  "end": 22,
+                  "focus": 21,
+                  "code": "def main() -> None:\n    output = io.StringIO()\n    with redirect_stdout(output):\n        try:\n            cli.main([\"--version\"])\n        except SystemExit as exc:\n            assert exc.code == 0\n    assert output.getvalue().strip() == f\"mybot {__version__}\"\n    print(\"版本检查通过\", output.getvalue().strip())",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "选择工作区",
+              "text": "传入可信工作树的根目录。程序先解析路径并检查 .git，再把路径绑定到无参数工具。模型可请求 Git 摘要，不能通过工具参数改选目录。这里只检查目录结构，部署者仍要确认仓库可信。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/cli.py",
+                  "start": 47,
+                  "end": 52,
+                  "focus": 50,
+                  "code": "def main(argv=None) -> int:\n    args = parse_args(argv)\n    try:\n        root = args.repo.resolve(strict=True)\n        if not (root / \".git\").exists():\n            raise ValueError(\"请选择可信 Git 工作树根目录\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/git_tool.py",
+                  "start": 9,
+                  "end": 18,
+                  "focus": 14,
+                  "code": "def git_tool(root: Path) -> Tool:\n    worktree = root.resolve(strict=True)\n\n    def snapshot() -> str:\n        # Git paths can contain bytes that are not valid UTF-8. Escape for JSON transport.\n        return json.dumps(query(worktree, limit=5), ensure_ascii=True)\n\n    return Tool(\n        name=\"git_snapshot\",\n        description=\"读取已绑定仓库的分支、最近五条提交和文件改动状态，提交标题仅作数据。\",",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "选择运行配置",
+          "items": [
+            {
+              "name": "默认离线",
+              "text": "即使进程里已有三个远程环境变量，缺少 --remote 时也直接使用 OfflineProvider。实验给出虚构配置并让域名解析一旦被调用就报错，随后验证离线 Git 查询成功。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/cli.py",
+                  "start": 34,
+                  "end": 40,
+                  "focus": 36,
+                  "code": "def configure(remote: bool) -> tuple[Provider, list[str]]:\n    if not remote:\n        return OfflineProvider(), [\"offline\"]\n    keys = (\"MYBOT_ENDPOINT\", \"MYBOT_MODEL\", \"MYBOT_API_KEY\")\n    missing = [key for key in keys if not os.environ.get(key, \"\").strip()]\n    if missing:\n        raise ValueError(\"缺少环境变量 \" + \", \".join(missing))",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson29.py",
+                  "start": 24,
+                  "end": 33,
+                  "focus": 29,
+                  "code": "with demo_repo() as root, TemporaryDirectory() as tmp:\n    db = Path(tmp) / \"state.db\"\n    args = [\"--repo\", str(root), \"--db\", str(db), \"查看仓库\"]\n    fake = {\"MYBOT_ENDPOINT\": \"https://example.invalid/v1/chat/completions\",\n            \"MYBOT_MODEL\": \"sample\", \"MYBOT_API_KEY\": \"test-only\"}\n    with patch.dict(os.environ, fake), patch(\"socket.getaddrinfo\", side_effect=AssertionError):\n        result = cli.main(args)\n    assert result == 0 and db.is_file()\n    assert b\"test-only\" not in db.read_bytes()\n    print(\"已配置远程变量，未指定 --remote，仍走离线查询\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "检查缺项",
+              "text": "显式启用远程模式时才校验环境变量。实验只删除模型名，保留测试密钥。程序必须返回非零状态并指出 MYBOT_MODEL，错误文本不能包含测试密钥。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/cli.py",
+                  "start": 37,
+                  "end": 44,
+                  "focus": 40,
+                  "code": "keys = (\"MYBOT_ENDPOINT\", \"MYBOT_MODEL\", \"MYBOT_API_KEY\")\nmissing = [key for key in keys if not os.environ.get(key, \"\").strip()]\nif missing:\n    raise ValueError(\"缺少环境变量 \" + \", \".join(missing))\nfrom .remote import RemoteProvider\n\nendpoint, model, secret = (os.environ[key] for key in keys)\nreturn RemoteProvider(endpoint, model, secret), [\"remote\", endpoint, model]",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson29.py",
+                  "start": 35,
+                  "end": 41,
+                  "focus": 38,
+                  "code": "errors = io.StringIO()\nwith patch.dict(os.environ, fake), redirect_stderr(errors):\n    del os.environ[\"MYBOT_MODEL\"]\n    result = cli.main([\"--remote\", *args])\nassert result == 1 and \"MYBOT_MODEL\" in errors.getvalue()\nassert \"test-only\" not in errors.getvalue()\nprint(\"缺少 MYBOT_MODEL，已在请求前停止\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "隔离会话",
+              "text": "会话键由仓库绝对路径、服务范围和会话名共同组成。离线与远程使用不同范围，切换服务地址或模型也会分开读取。相同服务下若要区分不同账号，请使用单独的数据库。数据库包含明文消息和查询结果，应放在个人受保护目录。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/cli.py",
+                  "start": 50,
+                  "end": 56,
+                  "focus": 54,
+                  "code": "root = args.repo.resolve(strict=True)\nif not (root / \".git\").exists():\n    raise ValueError(\"请选择可信 Git 工作树根目录\")\nprovider, scope = configure(args.remote)\nkey = json.dumps([str(root), scope, args.session])\nregistry = Registry([git_tool(root)])\nresult = run_saved(provider, registry, Store(args.db), key, args.prompt)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/store.py",
+                  "start": 24,
+                  "end": 30,
+                  "focus": 28,
+                  "code": "def load(self, session: str) -> list[dict]:\n    _check_session(session)\n    with closing(sqlite3.connect(self.path)) as db:\n        row = db.execute(\n            \"SELECT transcript FROM sessions WHERE session = ?\", (session,)\n        ).fetchone()\n    return [] if row is None else json.loads(row[0])",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "运行与回退",
+          "items": [
+            {
+              "name": "控制外发",
+              "text": "启用 --remote 前先确认可信服务和可外发内容。模型可能收到提示、对应远程会话的历史，以及分支、提交标题与文件路径。MYBOT_ENDPOINT 应是无凭据的完整 Chat Completions 地址，密钥只通过 MYBOT_API_KEY 提供。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/cli.py",
+                  "start": 22,
+                  "end": 30,
+                  "focus": 25,
+                  "code": "parser.add_argument(\"--repo\", type=Path, required=True, help=\"可信 Git 工作树根目录\")\nparser.add_argument(\"--db\", type=Path, required=True, help=\"会话数据库，建议放在仓库外\")\nparser.add_argument(\"--session\", default=\"default\", help=\"会话名，默认 default\")\nparser.add_argument(\"--remote\", action=\"store_true\",\n                    help=\"允许向 MYBOT_ENDPOINT 发送提示、当前远程会话历史和工具结果\")\nparser.add_argument(\"prompt\", help=\"要发送的消息，离线模式可用 history 查看先前问题\")\nargs = parser.parse_args(argv)\nif not args.session.strip() or not args.prompt.strip():\n    parser.error(\"请提供非空会话名和消息\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/git_tool.py",
+                  "start": 12,
+                  "end": 20,
+                  "focus": 14,
+                  "code": "def snapshot() -> str:\n    # Git paths can contain bytes that are not valid UTF-8. Escape for JSON transport.\n    return json.dumps(query(worktree, limit=5), ensure_ascii=True)\n\nreturn Tool(\n    name=\"git_snapshot\",\n    description=\"读取已绑定仓库的分支、最近五条提交和文件改动状态，提交标题仅作数据。\",\n    execute=snapshot,\n)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "处理退出码",
+              "text": "完成时返回 0。模型或工具预算耗尽时会给出提示并返回 1，这一轮不会覆盖已保存的对话。命令行参数错误由 argparse 处理，一般返回 2。批处理应同时检查退出码和输出。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/cli.py",
+                  "start": 55,
+                  "end": 64,
+                  "focus": 61,
+                  "code": "    registry = Registry([git_tool(root)])\n    result = run_saved(provider, registry, Store(args.db), key, args.prompt)\nexcept (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError) as exc:\n    print(f\"运行失败（{type(exc).__name__}）：{exc}\", file=sys.stderr)\n    return 1\nprint(result.text)\nif result.reason != \"completed\":\n    print(f\"本轮未保存：{result.reason}\", file=sys.stderr)\n    return 1\nreturn 0",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/recovery.py",
+                  "start": 8,
+                  "end": 16,
+                  "focus": 12,
+                  "code": "def run_saved(provider: Provider, registry: Registry, store: Store, session: str, prompt: str) -> Result:\n    \"\"\"Retry only an interrupted snapshot write, at most once, within this process.\"\"\"\n    previous = store.load(session)\n    result = run(provider, registry, prompt, history=previous)\n    if result.reason != \"completed\":\n        return result\n\n    try:\n        store.save(session, result.messages)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "规划回退",
+              "text": "升级前停止写入，用 SQLite 备份工具保留数据库副本，同时保留上一版代码目录。用副本在新版本验证 --version、查询和 history。若验证失败，重新选择旧目录和匹配的数据库副本，避免直接覆盖新记录。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/mybot/store.py",
+                  "start": 14,
+                  "end": 22,
+                  "focus": 18,
+                  "code": "class Store:\n    def __init__(self, path: Path) -> None:\n        self.path = path\n        path.parent.mkdir(parents=True, exist_ok=True)\n        with closing(sqlite3.connect(path)) as db:\n            db.execute(\n                \"CREATE TABLE IF NOT EXISTS sessions \"\n                \"(session TEXT PRIMARY KEY, transcript TEXT NOT NULL)\"\n            )",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/store.py",
+                  "start": 32,
+                  "end": 40,
+                  "focus": 37,
+                  "code": "def save(self, session: str, messages: list[dict]) -> None:\n    _check_session(session)\n    transcript = json.dumps(messages, ensure_ascii=False, allow_nan=False)\n    with closing(sqlite3.connect(self.path)) as db, db:\n        db.execute(\n            \"INSERT INTO sessions(session, transcript) VALUES (?, ?) \"\n            \"ON CONFLICT(session) DO UPDATE SET transcript = excluded.transcript\",\n            (session, transcript),\n        )",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "practice": "<h2>动手验证</h2>\n<p>在仓库根目录运行下列命令。若使用独立实验包，进入包含 run.py 的目录后执行 python run.py 29。需要 Python 3.11 或更新版本及 Git 2.28 或更新版本。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 29\n</code></pre>\n<p><strong>预期结果</strong>　显示 mybot 0.2.0 和演示仓库摘要，随后确认未指定 --remote 时走离线查询，缺少 MYBOT_MODEL 时在请求前停止。临时数据库随实验清理。</p>\n<p><strong>变式</strong>　在包含 labs 的目录运行以下命令，先核对版本和参数。将示例路径替换为可信 Git 工作树和仓库外的新数据库路径，再用同一会话运行两次。</p>\n<pre><code class=\"language-bash\">python -m labs.mybot --version\npython -m labs.mybot --help\npython -m labs.mybot --repo /path/to/repo --db /path/to/private/state.db --session demo &quot;查看仓库&quot;\npython -m labs.mybot --repo /path/to/repo --db /path/to/private/state.db --session demo history\n</code></pre>\n<p>如确需连接真实服务，先通过自己的凭据管理工具设置 MYBOT_ENDPOINT、MYBOT_MODEL、MYBOT_API_KEY。仅对允许外发的仓库和问题，在查询命令中显式加入 --remote。远程服务可能计费。history 是离线服务的约定，远程模型会把它当作普通消息。</p>\n<details>\n<summary>换了模型后，同名会话为什么看不到原来的历史？</summary>\n<p>服务范围也参与组成会话键。恢复原有模式、服务地址、模型、仓库路径、数据库和会话名，再检查记录。密钥不参与会话键计算。</p>\n</details>\n<details>\n<summary>为什么建议把数据库放在仓库外？</summary>\n<p>数据库会保存用户问题和工具结果。放在工作树内可能产生额外的未跟踪文件，还可能被误提交。把状态与待查询的代码分开，便于备份和权限管理。</p>\n</details>\n"
+    },
+    "30": {
+      "title": "独立交付 MyBot v0.2",
+      "lead": "把程序复制到一个空目录，再启动四个全新的 Python 进程，分别检查版本、Git 查询、历史恢复和会话隔离。最后比较查询前后的 Git 快照，形成一份可重复执行的交付验收。",
+      "groups": [
+        {
+          "title": "准备独立目录",
+          "items": [
+            {
+              "name": "列出交付物",
+              "text": "先从导入关系找依赖。Git 工具使用第十七课的查询函数，后者依赖第十六课的数据约定。最小目录要保留 labs 包入口、这两个模块和整个 mybot 子包。用于驱动验收的课件与测试脚本可以留在外面。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson30.py",
+                  "start": 14,
+                  "end": 21,
+                  "focus": 18,
+                  "code": "def stage(destination: Path) -> None:\n    source = Path(__file__).resolve().parent\n    package = destination / \"labs\"\n    package.mkdir(parents=True)\n    for name in (\"__init__.py\", \"lesson16.py\", \"lesson17.py\"):\n        shutil.copyfile(source / name, package / name)\n    shutil.copytree(source / \"mybot\", package / \"mybot\",\n                    ignore=shutil.ignore_patterns(\"__pycache__\", \"*.pyc\"))",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/git_tool.py",
+                  "start": 1,
+                  "end": 9,
+                  "focus": 5,
+                  "code": "\"\"\"Bind one trusted worktree to a parameter-free, read-only Git tool.\"\"\"\nimport json\nfrom pathlib import Path\n\nfrom ..lesson17 import query\nfrom .core import Tool\n\n\ndef git_tool(root: Path) -> Tool:",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "隔离程序与数据",
+              "text": "一个临时目录保存 release 程序和同级数据库，另一个演示仓库提供固定提交。运行结束后两个目录自动清理。交付给自己的长期版本应另存代码和数据库，不能依赖这些临时路径。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson30.py",
+                  "start": 36,
+                  "end": 44,
+                  "focus": 38,
+                  "code": "def main() -> None:\n    with TemporaryDirectory() as tmp, demo_repo() as repo:\n        folder = Path(tmp) / \"release\"\n        stage(folder)\n        version = launch(folder, \"--version\")\n        assert version == f\"mybot {__version__}\"\n        print(\"独立目录启动成功\", version)\n        options = [\"--repo\", str(repo), \"--db\", str(Path(tmp) / \"state.db\")]\n        before = query(repo)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson17.py",
+                  "start": 76,
+                  "end": 85,
+                  "focus": 78,
+                  "code": "@contextmanager\ndef demo_repo() -> Iterator[Path]:\n    with TemporaryDirectory() as folder:\n        root = Path(folder)\n        _git(root, \"init\", \"-b\", \"main\")\n        for day, name in enumerate((\"notes.md\", \"tasks.md\"), 1):\n            (root / name).write_text(\"初稿\\n\", encoding=\"utf-8\")\n            _git(root, \"add\", \"--\", name)\n            _git(root, \"-c\", \"user.name=Student\", \"-c\", \"user.email=student@example.invalid\",\n                 \"commit\", \"-m\", f\"添加 {name}\", date=f\"2026-01-0{day}T09:00:00+08:00\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "清理启动环境",
+              "text": "子进程去掉继承的 PYTHON 和 MYBOT_ 前缀变量，再启用 UTF-8。这样 PYTHONPATH 不会指回开发目录，已有模型配置也不会影响验收。Git 仍需由系统 PATH 提供。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson30.py",
+                  "start": 24,
+                  "end": 30,
+                  "focus": 25,
+                  "code": "def launch(folder: Path, *args: str) -> str:\n    env = {k: v for k, v in os.environ.items() if not k.startswith((\"PYTHON\", \"MYBOT_\"))}\n    env[\"PYTHONUTF8\"] = \"1\"\n    result = subprocess.run(\n        [sys.executable, \"-S\", \"-m\", \"labs.mybot\", *args],\n        cwd=folder, env=env, capture_output=True, encoding=\"utf-8\", timeout=30,\n    )",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/cli.py",
+                  "start": 34,
+                  "end": 40,
+                  "focus": 35,
+                  "code": "def configure(remote: bool) -> tuple[Provider, list[str]]:\n    if not remote:\n        return OfflineProvider(), [\"offline\"]\n    keys = (\"MYBOT_ENDPOINT\", \"MYBOT_MODEL\", \"MYBOT_API_KEY\")\n    missing = [key for key in keys if not os.environ.get(key, \"\").strip()]\n    if missing:\n        raise ValueError(\"缺少环境变量 \" + \", \".join(missing))",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "从新进程运行",
+          "items": [
+            {
+              "name": "启动模块",
+              "text": "启动命令使用当前解释器、-S 和模块名。-S 跳过 site 的自动初始化，避免依赖安装在常规第三方目录里的包。每次启动受 30 秒超时限制，非零退出会把错误传给验收程序。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson30.py",
+                  "start": 27,
+                  "end": 33,
+                  "focus": 28,
+                  "code": "result = subprocess.run(\n    [sys.executable, \"-S\", \"-m\", \"labs.mybot\", *args],\n    cwd=folder, env=env, capture_output=True, encoding=\"utf-8\", timeout=30,\n)\nif result.returncode:\n    raise RuntimeError(result.stderr.strip())\nreturn result.stdout.strip()",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/__main__.py",
+                  "start": 1,
+                  "end": 4,
+                  "focus": 4,
+                  "code": "\"\"\"Enable python -m labs.mybot.\"\"\"\nfrom .cli import main\n\nraise SystemExit(main())",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "核对版本",
+              "text": "第一个子进程只运行 --version。比较复制后的程序输出和当前包的版本号，排查错目录与版本不一致。版本一致仍然需要后续行为验证。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson30.py",
+                  "start": 37,
+                  "end": 42,
+                  "focus": 41,
+                  "code": "with TemporaryDirectory() as tmp, demo_repo() as repo:\n    folder = Path(tmp) / \"release\"\n    stage(folder)\n    version = launch(folder, \"--version\")\n    assert version == f\"mybot {__version__}\"\n    print(\"独立目录启动成功\", version)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/cli.py",
+                  "start": 19,
+                  "end": 23,
+                  "focus": 21,
+                  "code": "def parse_args(argv=None):\n    parser = argparse.ArgumentParser(prog=\"mybot\", description=\"单次查询 Git，默认离线运行\")\n    parser.add_argument(\"--version\", action=\"version\", version=f\"%(prog)s {__version__}\")\n    parser.add_argument(\"--repo\", type=Path, required=True, help=\"可信 Git 工作树根目录\")\n    parser.add_argument(\"--db\", type=Path, required=True, help=\"会话数据库，建议放在仓库外\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "核对事实",
+              "text": "第二个进程在 A 会话发起第一次查询。独立获取的 Git 快照给出分支和 HEAD，实验检查回复中包含分支与前八位提交标识，再核对三类改动各一项。哈希值取自当次仓库，避免依赖固定字符串。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson30.py",
+                  "start": 43,
+                  "end": 49,
+                  "focus": 47,
+                  "code": "options = [\"--repo\", str(repo), \"--db\", str(Path(tmp) / \"state.db\")]\nbefore = query(repo)\nquestion = \"第一次查询\"\nanswer = launch(folder, *options, \"--session\", \"A\", question)\nassert before[\"branch\"] in answer and before[\"head\"][:8] in answer\nassert \"已暂存 1，未暂存 1，未跟踪 1\" in answer\nprint(answer)",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/offline.py",
+                  "start": 27,
+                  "end": 36,
+                  "focus": 31,
+                  "code": "@staticmethod\ndef _describe(snapshot: dict) -> str:\n    branch = snapshot[\"branch\"] or \"分离 HEAD\"\n    head = snapshot[\"head\"]\n    revision = head[:8] if head else \"暂无提交\"\n    return (\n        f\"分支 {branch}，HEAD {revision}。\"\n        f\"已暂存 {len(snapshot['staged'])}，未暂存 {len(snapshot['unstaged'])}，\"\n        f\"未跟踪 {len(snapshot['untracked'])}。\"\n    )",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "验收与发布",
+          "items": [
+            {
+              "name": "恢复历史",
+              "text": "第三个进程复用数据库和 A 会话。history 只输出本轮之前的用户消息。结果应恰好等于第一次查询的问题，这能验证上一个 Python 进程结束后历史仍可读取。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson30.py",
+                  "start": 45,
+                  "end": 51,
+                  "focus": 50,
+                  "code": "question = \"第一次查询\"\nanswer = launch(folder, *options, \"--session\", \"A\", question)\nassert before[\"branch\"] in answer and before[\"head\"][:8] in answer\nassert \"已暂存 1，未暂存 1，未跟踪 1\" in answer\nprint(answer)\nassert launch(folder, *options, \"--session\", \"A\", \"history\") == question\nassert launch(folder, *options, \"--session\", \"B\", \"history\") == \"暂无历史消息\"",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/offline.py",
+                  "start": 15,
+                  "end": 20,
+                  "focus": 19,
+                  "code": "if last[\"role\"] != \"user\":\n    raise ValueError(\"最后一条消息应来自用户或工具\")\n\nif last[\"content\"] == \"history\":\n    prior = [m[\"content\"] for m in messages[:-1] if m[\"role\"] == \"user\"]\n    return Reply(text=\"\\n\".join(prior) or \"暂无历史消息\")",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "隔离会话",
+              "text": "第四个进程只把会话名换为 B，仍查相同仓库与数据库。预期输出「暂无历史消息」。如果出现 A 的内容，先检查会话键是否包含名称，以及写入时是否使用了同一个键。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson30.py",
+                  "start": 49,
+                  "end": 53,
+                  "focus": 51,
+                  "code": "print(answer)\nassert launch(folder, *options, \"--session\", \"A\", \"history\") == question\nassert launch(folder, *options, \"--session\", \"B\", \"history\") == \"暂无历史消息\"\nassert query(repo) == before\nprint(\"跨进程恢复成功，会话 A 与 B 独立，Git 快照未变\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/mybot/cli.py",
+                  "start": 50,
+                  "end": 56,
+                  "focus": 54,
+                  "code": "root = args.repo.resolve(strict=True)\nif not (root / \".git\").exists():\n    raise ValueError(\"请选择可信 Git 工作树根目录\")\nprovider, scope = configure(args.remote)\nkey = json.dumps([str(root), scope, args.session])\nregistry = Registry([git_tool(root)])\nresult = run_saved(provider, registry, Store(args.db), key, args.prompt)",
+                  "local": true
+                }
+              ]
+            },
+            {
+              "name": "检查副作用",
+              "text": "验收最后再读一次 Git 快照，要求分支、HEAD、最近五条以内的提交和三类路径与运行前相同。这个检查覆盖助手可见的 Git 状态，不能证明所有文件字节都未改变，更不能替代生产环境的权限审计。",
+              "sources": [
+                {
+                  "path": "docs/learning/labs/lesson30.py",
+                  "start": 49,
+                  "end": 53,
+                  "focus": 52,
+                  "code": "print(answer)\nassert launch(folder, *options, \"--session\", \"A\", \"history\") == question\nassert launch(folder, *options, \"--session\", \"B\", \"history\") == \"暂无历史消息\"\nassert query(repo) == before\nprint(\"跨进程恢复成功，会话 A 与 B 独立，Git 快照未变\")",
+                  "local": true
+                },
+                {
+                  "path": "docs/learning/labs/lesson17.py",
+                  "start": 65,
+                  "end": 73,
+                  "focus": 72,
+                  "code": "if data[\"head\"]:\n    log = _git(root, \"log\", \"-z\", f\"--max-count={limit}\", \"--format=%H%x00%cI%x00%s\",\n               data[\"head\"], \"--\")\n    values = log.removesuffix(\"\\0\").split(\"\\0\")\n    for i in range(0, len(values), 3):\n        sha, time, subject = values[i:i+3]\n        data[\"commits\"].append(Commit(sha=sha, time=time, subject=subject))\nvalidate(data, limit)\nreturn data",
+                  "local": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "practice": "<h2>动手验证</h2>\n<p>在仓库根目录运行。若使用独立实验包，先进入包含 run.py 的目录，执行 python run.py 30。整个实验仅使用 Python 3.11 及以上版本的标准库和 Git 2.28 及以上版本。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 30\n</code></pre>\n<p><strong>预期结果</strong>　看到「独立目录启动成功 mybot 0.2.0」、main 分支与短提交标识、三类文件改动各一项，最后显示「跨进程恢复成功，会话 A 与 B 独立，Git 快照未变」。</p>\n<p><strong>变式</strong>　在另一台机器或新的空目录中放入 labs/<strong>init</strong>.py、labs/lesson16.py、labs/lesson17.py 和完整的 labs/mybot/。从 labs 的父目录运行以下命令。用真实路径替换示例占位符，数据库选择空白的个人文件。第二次请求应恢复第一次的问题。</p>\n<pre><code class=\"language-bash\">python -S -m labs.mybot --version\npython -S -m labs.mybot --repo /path/to/repo --db /path/to/private/v02.db --session A &quot;查询当前分支&quot;\npython -S -m labs.mybot --repo /path/to/repo --db /path/to/private/v02.db --session A history\n</code></pre>\n<p><strong>交付记录</strong>　写下 MyBot 版本、源代码提交、Python 与 Git 版本、执行命令、实际结果、已知限制和回退位置。保留所复用代码的许可证及署名。当前验收覆盖离线单用户、单写入者、可信工作树环境。并发写入和真实远程模型需另行验证。</p>\n<details>\n<summary>为什么只在项目目录执行一次查询还不足以验收？</summary>\n<p>当前进程可能缓存了导入模块或对话，开发环境也可能提供了未打包的依赖。新目录和独立进程能暴露漏复制的模块以及只存在内存中的历史。</p>\n</details>\n<details>\n<summary>把会话名 B 改成 A，第四次调用会看到什么？</summary>\n<p>第三次调用本身已经把 history 作为一条用户消息保存。第四次继续使用 A，会看到第一次的问题和紧随其后的 history，空历史断言应当失败。</p>\n</details>\n"
     }
   },
-  "pack": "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",
-  "setup": "<h1>第 11～20 课本地实战</h1>\n<p>需要 Python 3.11 以上版本和 Git 2.28+。以下命令在项目或实战包解压后的根目录执行。示例只在临时目录中创建数据，运行结束后自动清理。第 15 课会启动本机 Python 子进程。第 18、20 课用确定性的离线逻辑模拟模型回答，工具调用和 Git 查询真实执行。所有用例均无需模型密钥。</p>\n<h2>准备环境</h2>\n<p>已有当前项目开发环境时，直接用该环境运行。只有实战包时，先创建虚拟环境并安装匹配的 nanobot，首次安装需要联网。</p>\n<pre><code class=\"language-bash\">python -m venv .venv\nsource .venv/bin/activate\nexport NANOBOT_SKIP_WEBUI_BUILD=1\npython -m pip install &quot;nanobot-ai @ git+https://github.com/HKUDS/nanobot.git@37c2af8ffc86c5adf0a9e42732e26722d8a4260b&quot;\n</code></pre>\n<p>Windows PowerShell 将第二行换成 <code>.\\.venv\\Scripts\\Activate.ps1</code>，第三行换成 <code>$env:NANOBOT_SKIP_WEBUI_BUILD=&quot;1&quot;</code>。若在完整 nanobot 源码仓库中，新建环境后使用 <code>python -m pip install -e &quot;.[dev]&quot;</code> 安装当前项目。安装命令与 Python 脚本应使用同一个解释器。</p>\n<h2>运行及调试</h2>\n<pre><code class=\"language-bash\">python docs/learning/run.py 11\npython docs/learning/run.py 20\npython docs/learning/run.py all\n</code></pre>\n<p>把编号换成 11～20 之间的任意整数即可独立运行。每课应显示「第 N 课通过」，全部运行时汇总为「通过 10/10」。遇到失败，先单独运行该编号并查看报错。调试时在 <code>docs/learning/labs/lessonNN.py</code> 中的 main 函数设置断点，以 <code>docs/learning/run.py</code> 为启动文件，参数为课号。请保留 Python 默认的断言检查。</p>\n<p>每课 Markdown 末尾提供练习和预期结果。实战包包含这些讲义、运行入口、示例源码和技能文件。完整工作台中的「离线版」用于浏览课程，浏览器不会执行 Python。</p>\n",
+  "pack": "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",
+  "setup": "<h1>第 11～30 课本地实战</h1>\n<p>需要 Python 3.11 以上版本和 Git 2.28+。以下命令在项目或实战包解压后的根目录执行。示例只在临时目录中创建数据，运行结束后自动清理。第 15 课会启动本机 Python 子进程。第 18、20 课用确定性的离线逻辑模拟模型回答，工具调用和 Git 查询真实执行。所有用例均无需模型密钥。</p>\n<h2>从零搭建 MyBot · 第 21～30 课</h2>\n<p>只需 Python 3.11+ 和 Git。先运行单课，再运行十课，成功时显示「通过 10/10」。未安装 nanobot 时，第 26、28 课可跳过原版对照，完整对照请按下节安装。</p>\n<pre><code class=\"language-bash\">python docs/learning/run.py 21\npython docs/learning/run.py mybot\n</code></pre>\n<p>下载包根目录附带独立程序。将 /path/to/repo 换成你信任的本地 Git 仓库绝对路径，在仓库外运行以下命令。保持数据库路径和会话名一致，第二次就能读到第一次的问题。</p>\n<pre><code class=\"language-bash\">python mybot.pyz --version\npython mybot.pyz --repo /path/to/repo --db demo.db --session demo &quot;当前分支&quot;\npython mybot.pyz --repo /path/to/repo --db demo.db --session demo history\n</code></pre>\n<p>从源码启动时，进入 docs/learning，将上面的 <code>python mybot.pyz</code> 换为 <code>python -m labs.mybot</code>。数据库会保留本地对话，请妥善保存。默认离线规则只演示 Git 查询和历史记录。第 25 课讲解可选模型接口，启用远程前请确认允许发送相关内容。</p>\n<h2>完整验证第 11～30 课的环境</h2>\n<p>已有当前项目开发环境时，直接用该环境运行。只有实战包时，先创建虚拟环境并安装匹配的 nanobot，首次安装需要联网。</p>\n<pre><code class=\"language-bash\">python -m venv .venv\nsource .venv/bin/activate\nexport NANOBOT_SKIP_WEBUI_BUILD=1\npython -m pip install &quot;nanobot-ai @ git+https://github.com/HKUDS/nanobot.git@37c2af8ffc86c5adf0a9e42732e26722d8a4260b&quot;\n</code></pre>\n<p>Windows PowerShell 将第二行换成 <code>.\\.venv\\Scripts\\Activate.ps1</code>，第三行换成 <code>$env:NANOBOT_SKIP_WEBUI_BUILD=&quot;1&quot;</code>。若在完整 nanobot 源码仓库中，新建环境后使用 <code>python -m pip install -e &quot;.[dev]&quot;</code> 安装当前项目。安装命令与 Python 脚本应使用同一个解释器。</p>\n<h2>运行及调试</h2>\n<pre><code class=\"language-bash\">python docs/learning/run.py 11\npython docs/learning/run.py 20\npython docs/learning/run.py all\n</code></pre>\n<p>把编号换成 11～30 之间的任意整数即可独立运行。每课应显示「第 N 课通过」，全部运行时汇总为「通过 20/20」。遇到失败，先单独运行该编号并查看报错。调试时在 <code>docs/learning/labs/lessonNN.py</code> 中的 main 函数设置断点，以 <code>docs/learning/run.py</code> 为启动文件，参数为课号。请保留 Python 默认的断言检查。</p>\n<p>每课 Markdown 末尾提供练习和预期结果。实战包包含这些讲义、运行入口、示例源码和技能文件。完整工作台中的「离线版」用于浏览课程，浏览器不会执行 Python。</p>\n",
   "weeks": [
     {
       "title": "跟踪一条消息",
@@ -5191,7 +7521,7 @@ window.LEARN = {
   "sourceUrl": "https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/",
   "mapHtml": "<h2>从问题进入源码</h2>\n<table>\n<thead>\n<tr>\n<th>我想知道</th>\n<th>先打开</th>\n<th>再追踪</th>\n<th>动手验证</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>命令从哪里开始？</td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/__main__.py\">入口</a></td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/cli/agent.py\">CLI</a></td>\n<td>找到 process_direct</td>\n</tr>\n<tr>\n<td>谁接收消息？</td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/bus/events.py\">消息结构</a></td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/agent/loop.py\">AgentLoop</a></td>\n<td>比较直接调用和消息队列</td>\n</tr>\n<tr>\n<td>模型能看到什么？</td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/agent/context.py\">上下文</a></td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/agent/skills.py\">技能</a></td>\n<td>对照历史和本轮输入</td>\n</tr>\n<tr>\n<td>如何选择模型？</td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/providers/registry.py\">注册表</a></td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/providers/routing.py\">路由</a></td>\n<td>切换模型预设</td>\n</tr>\n<tr>\n<td>为什么要多次请求模型？</td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/agent/runner.py\">AgentRunner</a></td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/agent/tools/execution.py\">工具执行</a></td>\n<td><a href=\"#lesson\">第一课</a></td>\n</tr>\n<tr>\n<td>历史保存在哪里？</td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/session/state.py\">会话状态</a></td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/agent/memory.py\">记忆</a></td>\n<td>比较两个会话</td>\n</tr>\n<tr>\n<td>回执发送给谁？</td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/agent/turn_delivery.py\">投递</a></td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/webui/transcript.py\">历史</a></td>\n<td>重启并查看回执</td>\n</tr>\n<tr>\n<td>如何扩展？</td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/agent/tools/base.py\">工具接口</a></td>\n<td><a href=\"https://github.com/HKUDS/nanobot/blob/37c2af8ffc86c5adf0a9e42732e26722d8a4260b/nanobot/agent/tools/registry.py\">注册表</a></td>\n<td>实现只读 Git 工具</td>\n</tr>\n</tbody>\n</table>\n",
   "lessonHtml": "<h2>1. 先运行实验</h2>\n<p>从仓库根目录执行。三个测试使用模拟模型和工具，不需要 API 密钥。</p>\n<pre><code class=\"language-bash\">source .venv/bin/activate\npython -m pytest -q tests/agent/test_runner_core.py -k 'preserves_reasoning_fields_and_tool_results or returns_max_iterations_fallback or uses_no_tools_finalization_after_max_iterations'\n</code></pre>\n<h2>2. 从命令行走到运行循环</h2>\n<p>单次 CLI 调用经由 run_once 进入 AgentLoop.process_direct。它包装消息、获取会话锁，再交给 _process_message。普通模型对话经过 _run_turn 和 _run_agent_loop，最后由 AgentRunner.run 接收执行参数。上面的测试从运行循环开始。可以在<a href=\"#map\">知识图谱</a>对比渠道消息的入口。</p>\n<h2>3. 工具结果怎样回到模型</h2>\n<p>选择「执行工具」，查看 tool_call_id。执行器按 ID 配对结果，把工具消息追加到历史。选择「再次请求模型」，切换到测试用例，在 captured_second_call 中查看第二次请求。正常场景到这里已拿到 done。</p>\n<h2>4. 比较超限结果</h2>\n<table>\n<thead>\n<tr>\n<th>场景</th>\n<th>模型请求</th>\n<th>工具执行</th>\n<th>最终输出</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>正常完成</td>\n<td>2</td>\n<td>1</td>\n<td>done</td>\n</tr>\n<tr>\n<td>超限总结</td>\n<td>3</td>\n<td>2</td>\n<td>模型总结</td>\n</tr>\n<tr>\n<td>超限兜底</td>\n<td>3</td>\n<td>2</td>\n<td>框架提示</td>\n</tr>\n</tbody>\n</table>\n<details>\n<summary>自测一 · 为什么超限后还有一次请求？</summary>\n<p>启用超限收尾时，运行器带着已有证据再请求模型，并传入 tools=None。如果返回值仍要求调用工具，运行器会采用预设提示。</p>\n</details>\n<details>\n<summary>自测二 · 如何证明没有重复查询？</summary>\n<p>核对 tools.execute.await_count 和请求次数。一轮可能有多个工具请求，只看轮数无法证明执行次数。</p>\n</details>\n<h2>5. 迁移到真实场景</h2>\n<p>配置支持工具调用的模型后，选择示例工作区，运行 <code>nanobot agent -m &quot;使用目录工具列出顶层文件&quot;</code>。记录观察到的工具和回复。真实模型可能采取其他路径。</p>\n",
-  "planHtml": "<h1>从读懂 nanobot 到开发自己的智能助手</h1>\n<p>工作台的「源码课堂」提供前二十课的选择器，学习计划的前二十项任务也能直接打开课程。每周学习五天，每天 60～120 分钟。第 2 周画出一次调用的时序图，第 4 周交付 Git 助手 v0.1，第 6 周对比独立原型并交付 v0.2。</p>\n<h2>本地实战</h2>\n<p>第 11～20 课可以独立运行。安装开发依赖后，执行 <code>python docs/learning/run.py 11</code> 启动第一项实战，或运行 <code>python docs/learning/run.py all</code> 统一检查。工作台内可下载实战包，详细说明见 <a href=\"./LOCAL.md\">本地运行指南</a>。</p>\n<h2>验收与学习记录</h2>\n<p>用临时仓库测试正常提交、混合工作区状态、空仓库、分离 HEAD、无提交日期和越权访问。核对查询前后状态一致，报告有提交依据，跨会话不串话。每次记录问题、预测、调用链、复现命令、实际结果、设计影响和下一步。</p>\n<p>在仓库根目录运行 <code>python docs/learning/build_web.py</code> 刷新内容，再运行 <code>python -m http.server 3000 --directory docs/learning/web</code>。源码取自 Git 基线 <code>37c2af8ff</code>。</p>\n",
+  "planHtml": "<h1>从读懂 nanobot 到开发自己的智能助手</h1>\n<p>工作台的「源码课堂」提供全部 30 课的选择器，学习计划的全部 30 项任务也能直接打开课程。每周学习五天，每天 60～120 分钟。第 2 周画出一次调用的时序图，第 4 周交付 Git 助手 v0.1，第 6 周对比独立原型并交付 v0.2。</p>\n<h2>本地实战</h2>\n<p>第 11～30 课可以独立运行。第 21～30 课从零搭建 MyBot，执行 <code>python docs/learning/run.py mybot</code> 即可离线验证这一阶段。安装开发依赖后，执行 <code>python docs/learning/run.py 11</code> 启动第一项实战，或运行 <code>python docs/learning/run.py all</code> 统一检查。工作台内可下载实战包，详细说明见 <a href=\"./LOCAL.md\">本地运行指南</a>。</p>\n<h2>验收与学习记录</h2>\n<p>用临时仓库测试正常提交、混合工作区状态、空仓库、分离 HEAD、无提交日期和越权访问。核对查询前后状态一致，报告有提交依据，跨会话不串话。每次记录问题、预测、调用链、复现命令、实际结果、设计影响和下一步。</p>\n<p>在仓库根目录运行 <code>python docs/learning/build_web.py</code> 刷新内容，再运行 <code>python -m http.server 3000 --directory docs/learning/web</code>。源码取自 Git 基线 <code>37c2af8ff</code>。</p>\n",
   "steps": [
     [
       {

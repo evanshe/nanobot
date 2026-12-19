@@ -54,3 +54,5 @@
 #local-lab article{overflow-wrap:anywhere}
 .st-file:not([href]){cursor:text;text-decoration:none}
 @media(max-width:660px){.lab-line code{width:100%}.lab-line a{margin-left:0}}
+#practice table,#lab-exercises table{width:100%;min-width:0;overflow-wrap:anywhere;table-layout:auto;border-collapse:collapse}
+#practice :is(td,th),#lab-exercises :is(td,th){padding:6px 4px;border-bottom:1px solid var(--line);font-size:13px}

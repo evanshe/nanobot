@@ -1,4 +1,4 @@
-"""Run one practical lesson or check all ten, with no model credentials."""
+"""Run one practical lesson or check a group, with no model credentials."""
 import argparse
 import importlib
 import subprocess
@@ -6,18 +6,19 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LESSONS = tuple(str(n) for n in range(11, 21))
+LESSONS = tuple(str(n) for n in range(11, 31))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="运行 nanobot 实战课程")
-    parser.add_argument("lesson", choices=(*LESSONS, "all"), help="课程编号或 all")
+    parser.add_argument("lesson", choices=(*LESSONS, "mybot", "all"), help="课程编号、mybot 或 all")
     choice = parser.parse_args().lesson
     if not __debug__:
         parser.error("请关闭 Python 的 -O 优化模式，实验需要执行断言。")
-    if choice == "all":
+    if choice in ("all", "mybot"):
+        selected = LESSONS if choice == "all" else LESSONS[10:]
         failures = []
-        for number in LESSONS:
+        for number in selected:
             print(f"\n── 第 {number} 课 ──", flush=True)
             command = [sys.executable, str(HERE / "run.py"), number]
             try:
@@ -26,7 +27,7 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 print("运行超时", file=sys.stderr)
                 failures.append(number)
-        print(f"\n通过 {len(LESSONS)-len(failures)}/{len(LESSONS)}")
+        print(f"\n通过 {len(selected)-len(failures)}/{len(selected)}")
         if failures:
             print("未通过的课程", ", ".join(failures))
         return int(bool(failures))
