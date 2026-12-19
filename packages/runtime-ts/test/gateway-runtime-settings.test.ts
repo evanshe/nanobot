@@ -30,3 +30,14 @@ test('internal runtime settings persist strict complete patches with Python allo
     const reopened = new GatewayRuntimeSettings(nodePath, options); assert.deepEqual(await reopened.read(), changed.runtimeConfig);
   } finally { await settings.drain().catch(() => {}); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('two config feature owners share ordered reload/save without losing disjoint changes', async () => {
+  const { GatewayConfiguration } = await import('../src/gateway/configuration.ts');
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-config-owner-')), path = join(directory, 'config.json'), options = { home: directory, userHome: directory, env: {}, timezone: 'UTC' };
+  const shared = new GatewayConfiguration(path, options), first = new GatewayRuntimeSettings(shared), second = new GatewayRuntimeSettings(shared);
+  try {
+    await Promise.all([first.update({ 'gateway.port': 9912 }), second.update({ 'agents.defaults.max_tool_iterations': 8 })]);
+    const data = await first.read(); assert.equal(data['gateway.port'], 9912); assert.equal(data['agents.defaults.max_tool_iterations'], 8);
+    const reopened = await loadConfig(path, options); assert.equal(reopened.data.gateway.port, 9912); assert.equal(reopened.data.agents.defaults.maxToolIterations, 8);
+  } finally { await shared.drain(); await rm(directory, { recursive: true, force: true }); }
+});
