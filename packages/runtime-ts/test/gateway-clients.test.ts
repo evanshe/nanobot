@@ -26,9 +26,12 @@ test('actual local WebUI/TUI client modules decode shared real TS gateway text a
     async function connection() { const token = await (await fetch(url + '/auth/token', { headers: { Authorization: 'Bearer synthetic' } })).json(); return `${url.replace('http:', 'ws:')}/ws?token=${token.token}&terminal_protocol=1&terminal_instance=${identity.gatewayId}`; }
     web = new WebUIClient({ url: await connection(), reconnect: false, socketFactory: (endpoint: string) => new WebSocket(endpoint) });
     const webErrors: unknown[] = [], webFrames: ConfigObject[] = [], terminalFrames: ConfigObject[] = [], terminalErrors: string[] = []; web.onError((error: unknown) => webErrors.push(error)); let ready = false; web.onReady(() => { ready = true; }); web.connect(); await until(() => ready);
-    const chat = await web.newChat(); web.onChat(chat, (event: ConfigObject) => webFrames.push(event));
+    const earlyBootstrap = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic' } })).json(), apiHeaders = { Authorization: `Bearer ${earlyBootstrap.api_token}` }, workspaces = await (await fetch(url + '/api/workspaces', { headers: apiHeaders })).json(), scope = workspaces.default_scope;
+    await assert.rejects(web.newChat(5000, { ...scope, access_mode: 'full' }), /configured development workspace/); await assert.rejects(web.newChat(5000, { ...scope, project_path: source.workspaceRoot }), /configured development workspace/);
+    assert.deepEqual((await (await fetch(url + '/api/sessions', { headers: apiHeaders })).json()).sessions, []); assert.equal(calls, 0); webErrors.length = 0;
+    const chat = await web.newChat(5000, scope); web.onChat(chat, (event: ConfigObject) => webFrames.push(event));
     terminal = new TUIClient({ url: await connection(), expectedGatewayId: identity.gatewayId, chatId: chat, reconnect: false, onEvent: (event: ConfigObject) => terminalFrames.push(event), onStatus: (state: string, detail?: string) => { if (state === 'error') terminalErrors.push(detail ?? state); } }); terminal.connect(); await until(() => terminalFrames.some(frame => frame.event === 'attached'));
-    assert.equal(web.sendMessage(chat, 'synthetic actual-client input', undefined, { turnId: 'actual:1' }), true);
+    assert.equal(web.sendMessage(chat, 'synthetic actual-client input', undefined, { turnId: 'actual:1', workspaceScope: scope }), true);
     await until(() => webFrames.some(frame => frame.event === 'turn_end') && terminalFrames.some(frame => frame.event === 'turn_end'));
     assert.deepEqual(webErrors, []); assert.deepEqual(terminalErrors, []); assert.equal(calls, 1);
     assert.equal(webFrames.filter(frame => frame.event === 'message_accepted').length, 1); assert.equal(webFrames.filter(frame => frame.event === 'user_message').length, 0); assert.equal(terminalFrames.filter(frame => frame.event === 'user_message').length, 1);

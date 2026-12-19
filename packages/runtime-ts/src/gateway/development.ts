@@ -52,7 +52,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     const errors = outcomes.filter((result): result is PromiseRejectedResult => result.status === 'rejected'); if (errors.length) throw new AggregateError(errors.map(result => result.reason), 'development gateway cleanup failed');
   };
   try {
-    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults); chat = new GatewayChat(loop, store.state, bus, { streaming: true, uploads, media });
+    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults); chat = new GatewayChat(loop, store.state, bus, { streaming: true, uploads, media, workspaceDefaults: defaults });
     const configuration = new GatewayConfiguration(configPath, configOptions), skills = await GatewaySkills.create({ configuration, workspace: roots.workspaceRoot, builtinDirectory: fileURLToPath(new URL('../../resources/skills/', import.meta.url)), context, environment: {} });
     gateway = await startGatewayHttp({ secret: options.secret, version: options.version, port: options.port, chat, attachments: uploads, media, skills, reads: new GatewayReads(store.state, defaults, media), sidebar: new GatewaySidebarState(join(roots.configRoot, 'webui', 'sidebar-state.json'), store.state), workspaces: new GatewayWorkspaces(join(roots.configRoot, 'webui', 'workspace-state.json'), defaults) });
     let closing: Promise<void> | undefined;

@@ -31,7 +31,7 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
   let calls = 0;
   const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), bus = new MessageBus<AgentRuntime>();
   const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace, { builtinSkillsDirectory: builtin }), dataDirectory: join(directory, 'data'), tools: { definitions: [], validate: () => [], execute: async () => { throw new Error('no tools'); } }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', model: { chatStream: async () => { calls++; return response('synthetic answer'); } }, maxTokens: 32, temperature: 0, contextWindowTokens: 10000 }) });
-  const chat = new GatewayChat(loop, store.state, bus), reads = new GatewayReads(store.state, { defaultWorkspace: workspace, defaultRestrictToWorkspace: true });
+  const chat = new GatewayChat(loop, store.state, bus, { workspaceDefaults: { defaultWorkspace: workspace, defaultRestrictToWorkspace: true } }), reads = new GatewayReads(store.state, { defaultWorkspace: workspace, defaultRestrictToWorkspace: true });
   const gateway = await startGatewayHttp({ secret: 'synthetic', version: 'same-release', chat, reads });
   try {
     const a = await connect(gateway.url), b = await connect(gateway.url), webui = await connect(gateway.url, 'synthetic', true);
@@ -44,6 +44,9 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
     for (const peer of [a, b]) { assert.equal((await peer.next('message')).text, 'synthetic answer'); assert.equal((await peer.next('turn_end')).outcome, 'completed'); }
     assert.equal(a.frames.filter(frame => frame.event === 'user_message').length, 0);
     assert.equal(calls, 1);
+    await store.state.mutateMetadata('websocket:' + id, metadata => { metadata.workspace_scope = { project_path: builtin, access_mode: 'restricted' }; });
+    b.send({ type: 'message', chat_id: id, turn_id: 'scope:foreign', content: 'must not read foreign session scope' }); assert.match(String((await b.next('error')).detail), /configured development workspace/); assert.equal(calls, 1); assert.equal((await store.state.read('websocket:' + id))?.messages.length, 2);
+    await store.state.mutateMetadata('websocket:' + id, metadata => { metadata.workspace_scope = { project_path: workspace, access_mode: 'restricted' }; });
     a.socket.terminate(); const c = await connect(gateway.url); c.send({ type: 'attach', chat_id: id }); await c.next('attached');
     const headers = { Authorization: `Bearer ${webui.token.api_token}` };
     const history = await (await fetch(`${gateway.url}/api/sessions/${encodeURIComponent('websocket:' + id)}/webui-thread`, { headers })).json();
