@@ -69,6 +69,9 @@ async def main():
                 turns = await asyncio.gather(turn(a), turn(b))
             finally:
                 await b.close()
+            await a.send(json.dumps({"type": "message", "chat_id": chat, "turn_id": "process:stop", "content": "/stop", "webui": True, "locale": "en"}))
+            stopped = await event(a, "message_accepted")
+            assert stopped["turn_id"] == "process:stop" and stopped["starts_turn"] is False
         history = get("/api/sessions/" + quote("websocket:" + chat, safe="") + "/webui-thread", bootstrap["api_token"])
         print(json.dumps({"chat_id": chat, "turns": turns, "history": history, "identity": bootstrap["terminal"], "api_token": bootstrap["api_token"]}))
     finally:

@@ -121,7 +121,8 @@ export class GatewayChat {
       this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat }); return;
     }
     if (type !== 'message') throw new GatewayReadError(501, 'gateway action is not implemented');
-    if (Object.keys(value).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'media'].includes(name))) throw new GatewayReadError(501, 'message options are not implemented');
+    if (Object.keys(value).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'media', 'locale'].includes(name))) throw new GatewayReadError(501, 'message options are not implemented');
+    if (value.locale !== undefined && (typeof value.locale !== 'string' || !value.locale || value.locale.length > 64)) throw new GatewayReadError(400, 'invalid command locale');
     const references: string[] = [];
     if (value.media !== undefined) {
       if (!this.#uploads || !this.#media) throw new GatewayReadError(501, 'message attachments are not implemented');
@@ -132,12 +133,14 @@ export class GatewayChat {
     }
     if (value.webui !== undefined && typeof value.webui !== 'boolean') throw new GatewayReadError(400, 'invalid presentation flag');
     if (typeof value.content !== 'string' || !value.content.trim() && !references.length || value.content.length > 256_000) throw new GatewayReadError(400, 'invalid message content');
-    if (value.content.trim() === '/stop') {
-      const count = await this.#loop.stopSession(key); peer.send({ event: 'message', chat_id: chat, text: count ? 'Stopped.' : 'No active task.' }); return;
-    }
-    if (value.content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'command is not implemented');
     const turn = value.turn_id ?? randomUUID();
     if (typeof turn !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(turn)) throw new GatewayReadError(400, 'invalid turn_id');
+    if (value.content.trim() === '/stop') {
+      const count = await this.#loop.stopSession(key);
+      if (value.webui === true) peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false });
+      else peer.send({ event: 'message', chat_id: chat, text: count ? 'Stopped.' : 'No active task.' }); return;
+    }
+    if (value.content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'command is not implemented');
     if (this.#active.has(chat) || this.#controls.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
     // Reserve before storage awaits so concurrent peers cannot admit two executions.
     this.attach(peer, chat);

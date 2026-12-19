@@ -102,7 +102,8 @@ test('active client stop cancels once, rejects concurrent execution and listener
     b.send({ type: 'attach', chat_id: id }); await b.next('attached');
     b.send({ type: 'fork_chat', source_chat_id: id, before_user_index: 0, request_id: 'fork:busy' }); assert.equal((await b.next('error')).request_id, 'fork:busy');
     b.send({ type: 'message', chat_id: id, content: 'duplicate execution' }); assert.equal((await b.next('error')).detail, 'chat already has an active turn'); assert.equal(calls, 1);
-    b.send({ type: 'message', chat_id: id, content: '/stop' }); await b.next('message');
+    b.send({ type: 'message', chat_id: id, content: '/stop', turn_id: [] }); assert.equal((await b.next('error')).detail, 'invalid turn_id'); assert.equal(a.frames.some(frame => frame.event === 'turn_end'), false);
+    b.send({ type: 'message', chat_id: id, content: '/stop', webui: true, locale: 'zh-CN', turn_id: 'stop:1' }); assert.equal((await b.next('message_accepted')).starts_turn, false);
     assert.equal((await a.next('stream_end')).text, 'synthetic partial');
     assert.equal((await a.next('turn_end')).outcome, 'cancelled'); assert.equal((await b.next('turn_end')).outcome, 'cancelled'); assert.equal(calls, 1);
     reached = new Promise<void>(resolve => { started = resolve; });

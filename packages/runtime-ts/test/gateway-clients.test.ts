@@ -41,6 +41,9 @@ test('actual local WebUI/TUI client modules decode shared real TS gateway text a
     await web.sendAttachments(chat, '', [image], { turnId: 'actual:image' }); await until(() => terminalFrames.some(frame => frame.event === 'turn_end' && frame.turn_id === 'actual:image')); assert.equal(calls, 3);
     const media = terminalFrames.find(frame => frame.event === 'user_message' && frame.turn_id === 'actual:image')?.media_urls; assert.ok(Array.isArray(media)); assert.equal(media.length, 1);
     assert.deepEqual(webErrors, []); assert.deepEqual(terminalErrors, []);
+    terminal.send('/stop', {}, undefined, 'actual:stop:tui'); await until(() => terminalFrames.some(frame => frame.event === 'message_accepted' && frame.turn_id === 'actual:stop:tui'));
+    assert.equal(web.sendMessage(chat, '/stop', undefined, { turnId: 'actual:stop:web' }), true); await until(() => webFrames.some(frame => frame.event === 'message_accepted' && frame.turn_id === 'actual:stop:web'));
+    assert.equal(terminalFrames.find(frame => frame.turn_id === 'actual:stop:tui')?.starts_turn, false); assert.equal(webFrames.find(frame => frame.turn_id === 'actual:stop:web')?.starts_turn, false); assert.equal(calls, 3); assert.deepEqual(webErrors, []); assert.deepEqual(terminalErrors, []);
     const bootstrap = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic' } })).json(); assert.deepEqual(bootstrap.terminal.webui.capabilities, []);
     const history = await (await fetch(url + '/api/sessions/' + encodeURIComponent('websocket:' + chat) + '/webui-thread', { headers: { Authorization: `Bearer ${bootstrap.api_token}` } })).json(); assert.equal(history.events.find((frame: ConfigObject) => frame.event === 'stream_end').text, 'synthetic actual-client answer'); assert.equal(calls, 3);
     for (const asset of ['/', '/index.html', '/assets/client.js']) assert.equal((await fetch(url + asset)).status, 404);
