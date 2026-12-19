@@ -35,7 +35,9 @@ export class GatewayRuntimeSettings {
   readonly #configuration: GatewayConfiguration;
   constructor(path: string | GatewayConfiguration, options: ConfigOptions = {}) { this.#configuration = typeof path === 'string' ? new GatewayConfiguration(path, options) : path; }
   read(): Promise<ConfigObject> { return this.#configuration.run(config => payload(config.data)); }
-  update(values: ConfigObject, options: { localBrowser?: boolean } = {}): Promise<{ changed: boolean; runtimeConfig: ConfigObject }> { return this.#configuration.run(async current => {
+  update(values: ConfigObject, options: { localBrowser?: boolean } = {}): Promise<{ changed: boolean; runtimeConfig: ConfigObject }> { return this.updateAndProject(values, options, (config, changed) => ({ changed, runtimeConfig: payload(config.data) })); }
+  /** Projection and optional admission policy stay in the same FIFO as validation/save. */
+  updateAndProject<T>(values: ConfigObject, options: { localBrowser?: boolean; validateChange?: (before: ConfigObject, after: ConfigObject) => void }, project: (config: Configuration, changed: boolean) => T | Promise<T>): Promise<T> { return this.#configuration.run(async current => {
     const unknown = Object.keys(values).filter(path => !allowed.has(path)).sort(); if (unknown.length) throw new GatewayReadError(400, 'Unknown runtime setting: ' + unknown[0]);
     const raw: unknown = JSON.parse(JSON.stringify(current.data)); if (!object(raw)) throw new Error('configuration serialization failed');
     const before = payload(current.data), candidate = raw;
@@ -54,10 +56,13 @@ export class GatewayRuntimeSettings {
     if (Object.hasOwn(values, 'tools.exec.sandbox') && !['', 'bwrap', 'seatbelt'].includes(String(after['tools.exec.sandbox']))) throw new GatewayReadError(400, 'tools.exec.sandbox: choose no sandbox, bwrap, or seatbelt');
     if (Object.hasOwn(values, 'tools.ssrf_whitelist')) for (const raw of Array.isArray(after['tools.ssrf_whitelist']) ? after['tools.ssrf_whitelist'] : []) { const [address, bits, ...rest] = String(raw).split('/'), family = isIP(address), prefix = bits === undefined ? family === 4 ? 32 : 128 : Number(bits); if (!family || rest.length || bits !== undefined && !/^\d+$/.test(bits) || !Number.isInteger(prefix) || prefix < 0 || prefix > (family === 4 ? 32 : 128)) throw new GatewayReadError(400, 'tools.ssrf_whitelist: enter valid IP addresses or CIDR ranges'); }
     if (values['tools.web.use_proxy'] === true) { const proxy = after['network.proxy']; if (typeof proxy !== 'string' || !proxy) throw new GatewayReadError(400, 'network proxy is not configured'); const resolved = proxy.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => { const value = this.#configuration.environment[name]; if (value === undefined) throw new GatewayReadError(400, 'proxy environment reference is unavailable'); return value; }); if (resolved.includes('${') || !normalizeProxy(resolved)) throw new GatewayReadError(400, 'proxy environment reference is unavailable'); }
+    options.validateChange?.(before, after);
     const changed = !isDeepStrictEqual(before, after);
     // decode plus the exported DTO contract establishes ConfigData at this boundary.
-    if (changed) await saveConfig(new Configuration(decoded as ConfigData, current.sourcePath, current.userHome, current.oauthSettings));
-    return { changed, runtimeConfig: after };
+    const next = new Configuration(decoded as ConfigData, current.sourcePath, current.userHome, current.oauthSettings);
+    const result = await project(next, changed);
+    if (changed) await saveConfig(next);
+    return result;
   }).catch(error => { if (error instanceof DecodeError) throw new GatewayReadError(400, error.message); throw error; }); }
   async drain(): Promise<void> { await this.#configuration.drain(); }
 }

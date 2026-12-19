@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { saveConfig } from '@nanobot/runtime';
+import type { ConfigObject } from '@nanobot/runtime';
 import { GatewayConfiguration } from '../src/gateway/configuration.ts';
 import { GatewayRuntimeSettings } from '../src/gateway/runtime-settings.ts';
 import { GatewaySettings } from '../src/gateway/settings.ts';
@@ -36,4 +37,23 @@ test('complete authenticated settings reads match Python and track reversible pe
     assert.equal((await configuration.run(config => config.data.providers.openai.apiKey)), 'SYNTH_PRIVATE_SETTINGS_KEY');
     assert.equal((await fetch(gateway.url + '/health')).status, 503);
   } finally { await gateway.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('restricted settings mutation projects inside the config FIFO and refuses unimplemented changes atomically', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-settings-update-')), path = join(directory, 'config.json'), configuration = new GatewayConfiguration(path, { home: directory, userHome: directory, env: {}, timezone: 'UTC' });
+  await configuration.run(async config => { config.data.agents.defaults.workspace = directory; config.data.agents.defaults.timezone = 'UTC'; config.data.agents.defaults.timezoneMode = 'manual'; config.data.tools.exec.enable = false; config.data.tools.restrictToWorkspace = true; config.data.providers.openai.apiKey = 'SYNTH_KEEP_PRIVATE_UPDATE'; await saveConfig(config); });
+  const settings = await GatewaySettings.create(configuration, { version: '0.4.2', developmentRuntimeUpdates: true }), runtime = new GatewayRuntimeSettings(configuration);
+  try {
+    const baseline = await runtime.read(), before = await readFile(path, 'utf8');
+    await assert.rejects((await GatewaySettings.create(configuration, { version: '0.4.2' })).updateRuntime({ values: {} }), /not enabled/);
+    const invalid: ConfigObject[] = [{ values: [] }, { values: {}, localBrowser: true }, { values: { 'agents.defaults.max_tool_iterations': 7, 'tools.exec.enable': true } }, { values: { 'tools.restrict_to_workspace': false } }, { values: { 'agents.defaults.dream.enabled': false } }, { values: { 'gateway.host': '0.0.0.0' } }, { values: { 'tools.webui_allow_remote_package_install': true } }];
+    for (const payload of invalid) { await assert.rejects(settings.updateRuntime(payload)); assert.equal(await readFile(path, 'utf8'), before); }
+    await assert.rejects(settings.updateRuntime({ values: { 'tools.webui_allow_remote_package_install': true } }, { localBrowser: true }), /development runtime change/); assert.equal(await readFile(path, 'utf8'), before);
+    const [first, second] = await Promise.all([settings.updateRuntime({ values: { 'agents.defaults.max_tool_iterations': 7 } }), settings.updateRuntime({ values: { 'agents.defaults.max_tool_result_chars': 2048, 'agents.defaults.provider_retry_mode': 'persistent' } })]);
+    const firstRuntime = first.runtime_config as Record<string, unknown>, secondRuntime = second.runtime_config as Record<string, unknown>;
+    assert.equal(firstRuntime['agents.defaults.max_tool_iterations'], 7); assert.equal(firstRuntime['agents.defaults.max_tool_result_chars'], baseline['agents.defaults.max_tool_result_chars']); assert.equal(secondRuntime['agents.defaults.max_tool_iterations'], 7); assert.equal(secondRuntime['agents.defaults.max_tool_result_chars'], 2048); assert.equal(secondRuntime['agents.defaults.provider_retry_mode'], 'persistent'); assert.deepEqual(second.apply_state, { status: 'pending', sections: ['runtime'] });
+    const saved = await readFile(path, 'utf8'); assert.deepEqual(await settings.updateRuntime({ values: {} }), second); assert.equal(await readFile(path, 'utf8'), saved); assert.doesNotMatch(JSON.stringify(second), /SYNTH_KEEP_PRIVATE_UPDATE/);
+    await assert.rejects(runtime.updateAndProject({ 'agents.defaults.max_tool_iterations': 9 }, {}, () => { throw new Error('projection refused'); }), /projection refused/); assert.equal(await readFile(path, 'utf8'), saved);
+    const restored = await settings.updateRuntime({ values: baseline }); assert.equal(restored.requires_restart, false); assert.equal(await configuration.run(config => config.data.providers.openai.apiKey), 'SYNTH_KEEP_PRIVATE_UPDATE');
+  } finally { await settings.drain(); await rm(directory, { recursive: true, force: true }); }
 });

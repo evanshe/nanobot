@@ -6,6 +6,7 @@ import { WorkspaceScopeError } from '../security/workspace.ts';
 import type { GatewaySkills } from './skills.ts';
 import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
+import type { GatewaySettings } from './settings.ts';
 import type { GatewayStarPrompt } from './star-prompt.ts';
 import { RuntimeMaintenanceError } from '../bus/admission.ts';
 import type { GatewayChat } from './chat.ts';
@@ -20,9 +21,9 @@ function canonical(value: Json): Json {
 export class GatewayMutations {
   readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #workspaces?: GatewayWorkspaces; readonly #skills?: GatewaySkills; readonly #hasAutomations: (key: string) => Promise<boolean>;
   readonly #operations = new Map<string, Operation>();
-  readonly #starPrompt?: GatewayStarPrompt;
+  readonly #starPrompt?: GatewayStarPrompt; readonly #settings?: GatewaySettings;
   readonly #now: () => number;
-  constructor(chat: GatewayChat, options: { admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
+  constructor(chat: GatewayChat, options: { admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
   async request(trustedWebui: boolean, envelope: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<ConfigObject> {
     const request = envelope.request_id;
     if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
@@ -41,6 +42,10 @@ export class GatewayMutations {
       const task = Promise.resolve().then(async (): Promise<ConfigObject> => {
         try {
           return await this.#admission.withActivity(async () => {
+          if (action === 'settings.runtime_config.update') {
+            if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
+            return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateRuntime(payload, authority) };
+          }
           if (action === 'star_prompt.claim' || action === 'star_prompt.dismiss') {
             if (!this.#starPrompt) throw new GatewayReadError(503, 'reminder owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#starPrompt.mutate(action === 'star_prompt.claim' ? 'claim' : 'dismiss', payload) };

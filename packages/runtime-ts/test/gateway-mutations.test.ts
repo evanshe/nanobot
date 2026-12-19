@@ -3,15 +3,18 @@ import { test } from 'node:test';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { AgentLoop, ContextBuilder, MessageBus, GatewayChat, openSessionStore } from '@nanobot/runtime';
+import { AgentLoop, ContextBuilder, MessageBus, GatewayChat, openSessionStore, saveConfig } from '@nanobot/runtime';
 import type { AgentRuntime, ChatResponse, ConfigObject } from '@nanobot/runtime';
+import { GatewayConfiguration } from '../src/gateway/configuration.ts';
+import { GatewaySettings } from '../src/gateway/settings.ts';
 import { GatewayMutations } from '../src/gateway/mutations.ts';
 test('internal trusted WebUI deletion cancels and settles a live turn once, correlates replay and preserves protected sessions', { timeout: 10000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-mutations-')), workspace = join(directory, 'workspace'), builtin = join(directory, 'builtin'); await mkdir(workspace); await mkdir(builtin);
   const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), bus = new MessageBus<AgentRuntime>();
   let calls = 0, automationChecks = 0, started!: () => void; const reached = new Promise<void>(resolve => { started = resolve; });
   const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace, { builtinSkillsDirectory: builtin }), dataDirectory: join(directory, 'data'), tools: { definitions: [], validate: () => [], execute: async () => { throw new Error('no tools'); } }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', maxTokens: 32, temperature: 0, contextWindowTokens: 10000, model: { chatStream: async (_request, _callbacks, signal) => { calls++; started(); return new Promise<ChatResponse>((_resolve, reject) => { signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }); }); } } }) });
-  const chat = new GatewayChat(loop, store.state, bus), owner = new GatewayMutations(chat, { admission: bus.admission, hasAutomations: async key => { automationChecks++; return key === 'websocket:protected'; } });
+  const configuration = new GatewayConfiguration(join(directory, 'config.json'), { home: directory, userHome: directory, env: {}, timezone: 'UTC' }); await configuration.run(async config => { config.data.agents.defaults.workspace = workspace; await saveConfig(config); }); const settings = await GatewaySettings.create(configuration, { version: '0.4.2', developmentRuntimeUpdates: true });
+  const chat = new GatewayChat(loop, store.state, bus), owner = new GatewayMutations(chat, { admission: bus.admission, settings, hasAutomations: async key => { automationChecks++; return key === 'websocket:protected'; } });
   try {
     const frames: ConfigObject[] = [], peer = { send(frame: ConfigObject) { frames.push(frame); } };
     const turn = chat.dispatch(peer, 'synthetic', 'synthetic', { type: 'message', content: 'blocked synthetic input', turn_id: 'blocked:1' }); await reached;
@@ -30,5 +33,9 @@ test('internal trusted WebUI deletion cancels and settles a live turn once, corr
     const recovery = await owner.request(true, { ...request, request_id: 'recovery:disabled', action: 'recovery.continue', payload: {} }); assert.equal((recovery.error as ConfigObject).status, 501);
     const pause = bus.admission.pauseIfIdle(() => false);
     const maintenance = await owner.request(true, { ...request, request_id: 'delete:maintenance', payload: { key: 'websocket:protected2' } }); assert.equal((maintenance.error as ConfigObject).status, 503); pause();
+    const patch = { type: 'webui_request', request_id: 'settings:1', action: 'settings.runtime_config.update', payload: { values: { 'agents.defaults.max_tool_iterations': 7 } } };
+    assert.equal(((await owner.request(false, patch)).error as ConfigObject).status, 403); const [updated, repeated] = await Promise.all([owner.request(true, patch), owner.request(true, patch)]); assert.equal(updated.ok, true); assert.equal(updated.request_id, 'settings:1'); assert.deepEqual(updated, repeated);
+    await owner.request(true, { ...patch, request_id: 'settings:2', payload: { values: { 'agents.defaults.max_tool_iterations': 8 } } }); assert.deepEqual(await owner.request(true, patch), updated); assert.equal(((await settings.read()).runtime_config as ConfigObject)['agents.defaults.max_tool_iterations'], 8); assert.equal((updated.result as ConfigObject).requires_restart, true);
+    assert.equal(((await owner.request(true, { ...patch, payload: { values: { 'agents.defaults.max_tool_iterations': 9 } } })).error as ConfigObject).status, 409);
   } finally { await owner.drain(); await chat.close(); await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
