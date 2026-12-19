@@ -1,3 +1,4 @@
+import { webuiQuoteRuntimeContext } from '../session/quote.ts';
 import { basename } from 'node:path';
 import { InboundMessage } from '../bus/index.ts';
 import { object } from '../config/decoder.ts';
@@ -26,7 +27,7 @@ import type { WorkspaceDefaults, WorkspaceScope } from '../security/workspace.ts
 import type { ConfigObject } from '../config/decoder.ts';
 class GatewayWorkspaceError extends GatewayReadError {}
 type StreamTurn = { turn: string; generation: string; sequence: number; answer: string; reasoning: string; answerStart: number | null; reasoningStart: number | null; ended: boolean; segment: number; sources: GatewayResponseSources; error?: unknown };
-type ChatPresentation = Readonly<{ authenticatedWebui: boolean; modelControl: boolean; sessionMentions: unknown }>;
+type ChatPresentation = Readonly<{ authenticatedWebui: boolean; modelControl: boolean; sessionMentions: unknown; quotedContext: ReturnType<typeof webuiQuoteRuntimeContext> }>;
 export type ChatPeer = { send(frame: ConfigObject): void };
 /** Development client adapter; the supplied loop/bus must be dedicated to this listener. */
 export class GatewayChat {
@@ -191,8 +192,9 @@ export class GatewayChat {
       } finally { this.#controls.delete(chat); release(); }
     }
     if (type !== 'message') throw new GatewayReadError(501, 'gateway action is not implemented');
-    if (Object.keys(value).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'media', 'locale', 'workspace_scope', 'session_mentions'].includes(name))) throw new GatewayReadError(501, 'message options are not implemented');
+    if (Object.keys(value).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'media', 'locale', 'workspace_scope', 'session_mentions', 'quoted_context'].includes(name))) throw new GatewayReadError(501, 'message options are not implemented');
     if (value.session_mentions !== undefined && (!authenticatedWebui || value.webui !== true || !this.#sessionAccess)) throw new GatewayReadError(authenticatedWebui && value.webui === true ? 501 : 403, authenticatedWebui && value.webui === true ? 'session reference owner is not implemented' : 'session references require an authenticated WebUI presentation');
+    if (value.quoted_context !== undefined && (!authenticatedWebui || value.webui !== true)) throw new GatewayReadError(403, 'quoted context requires an authenticated WebUI presentation');
     const requestedScope = value.workspace_scope === undefined ? undefined : await this.#workspaceScope(value.workspace_scope);
     if (value.locale !== undefined && (typeof value.locale !== 'string' || !value.locale || value.locale.length > 64)) throw new GatewayReadError(400, 'invalid command locale');
     const references: string[] = [];
@@ -222,7 +224,7 @@ export class GatewayChat {
     // Reserve before storage awaits so concurrent peers cannot admit two executions.
     this.attach(peer, chat);
     const controller = new AbortController(); this.#turnControllers.set(chat, controller);
-    const presentation: ChatPresentation = { authenticatedWebui, modelControl: authenticatedWebui && value.webui === true && turn.startsWith('webui-system:'), sessionMentions: structuredClone(value.session_mentions ?? null) };
+    const presentation: ChatPresentation = { authenticatedWebui, modelControl: authenticatedWebui && value.webui === true && turn.startsWith('webui-system:'), sessionMentions: structuredClone(value.session_mentions ?? null), quotedContext: webuiQuoteRuntimeContext(value.quoted_context) };
     const task = modelArgs === null ? this.#execute(peer, client, chat, key, turn, value.content, references, controller.signal, requestedScope, presentation) : this.#executeModelCommand(peer, chat, key, turn, value.content, modelArgs, typeof value.locale === 'string' ? value.locale : undefined, controller.signal, requestedScope, presentation);
     this.#active.set(chat, task); void task.finally(() => { if (this.#active.get(chat) === task) this.#active.delete(chat); if (this.#turnControllers.get(chat) === controller) this.#turnControllers.delete(chat); }).catch(() => {});
     await task;
@@ -279,7 +281,7 @@ export class GatewayChat {
     const unsubscribe = this.#bus.on('turn_completed', event => { if (event.context.sessionKey === key && event.context.metadata.webui_turn_id === turn) outcome = event.outcome ?? 'completed'; });
     try {
       if (this.#closed || signal.aborted) { const error = new Error('gateway turn cancelled'); error.name = 'AbortError'; throw error; }
-      const result = await this.#loop.processMessage(new InboundMessage({ sessionKeyOverride: key, sessionGeneration: session.generation, requireExistingSession: true, channel: 'websocket', chatId: chat, senderId: client, content, media: media.map(item => item.path), metadata: { webui_turn_id: turn, ...(mentions.length ? { session_mentions: mentions } : {}), ...(object(session.metadata.workspace_scope) ? { workspace_scope: session.metadata.workspace_scope } : {}) } }), { signal, enableStreaming: this.#streaming, publishCompletion: true, allowInjection: false });
+      const result = await this.#loop.processMessage(new InboundMessage({ sessionKeyOverride: key, sessionGeneration: session.generation, requireExistingSession: true, channel: 'websocket', chatId: chat, senderId: client, content, media: media.map(item => item.path), metadata: { webui_turn_id: turn, ...(presentation.quotedContext ? { _runtime_context_blocks: [presentation.quotedContext] } : {}), ...(mentions.length ? { session_mentions: mentions } : {}), ...(object(session.metadata.workspace_scope) ? { workspace_scope: session.metadata.workspace_scope } : {}) } }), { signal, enableStreaming: this.#streaming, publishCompletion: true, allowInjection: false });
       answer = result?.content ?? '';
     } catch (error) { outcome = error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed'; } finally { unsubscribe(); }
     try {

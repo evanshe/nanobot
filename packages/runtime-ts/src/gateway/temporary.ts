@@ -1,3 +1,4 @@
+import { webuiQuoteRuntimeContext } from '../session/quote.ts';
 import { randomUUID } from 'node:crypto';
 import { AgentLoopCancellation } from '../agent/loop.ts';
 import type { AgentLoop, AgentRuntime } from '../agent/loop.ts';
@@ -16,7 +17,7 @@ import { modelCommandArguments } from './model-command.ts';
 import type { GatewayModelCommands } from './model-command.ts';
 import type { GatewaySessionAccess } from './session-access.ts';
 import { commitModelCommand } from './model-command-display.ts';
-type TemporaryMessageOptions = { turnId?: string; onAccepted?: () => void; publishCompletion?: boolean; streaming?: boolean; locale?: string; sessionMentions?: unknown };
+type TemporaryMessageOptions = { turnId?: string; onAccepted?: () => void; publishCompletion?: boolean; streaming?: boolean; locale?: string; sessionMentions?: unknown; quotedContext?: ReturnType<typeof webuiQuoteRuntimeContext> };
 const disabledTools = ['create_goal', 'update_goal', 'subagent', 'cron'];
 /** Internal WebUI-only owner. The incomplete listener deliberately does not expose it. */
 export class GatewayTemporaryChats {
@@ -66,7 +67,7 @@ export class GatewayTemporaryChats {
     if (signal.aborted) throw new GatewayReadError(409, 'temporary turn cancelled before admission');
     const mentions = options.sessionMentions == null ? [] : await this.#sessionAccess!.normalizeMentions(options.sessionMentions, session.key, signal); this.authorize(owner, chat); signal.throwIfAborted();
     options.onAccepted?.(); signal.throwIfAborted();
-    return this.#loop.processMessage(new InboundMessage({ sessionKeyOverride: session.key, sessionGeneration: session.generation, requireExistingSession: true, channel: 'websocket', chatId: chat, senderId: 'webui', content, metadata: { workspace_scope: session.metadata.workspace_scope, ...(mentions.length ? { session_mentions: mentions } : {}), ...(options.locale ? { locale: options.locale } : {}), ...(options.turnId ? { webui_turn_id: options.turnId } : {}) } }), { signal, allowInjection: false, enableStreaming: options.streaming === true, publishCompletion: options.publishCompletion === true });
+    return this.#loop.processMessage(new InboundMessage({ sessionKeyOverride: session.key, sessionGeneration: session.generation, requireExistingSession: true, channel: 'websocket', chatId: chat, senderId: 'webui', content, metadata: { workspace_scope: session.metadata.workspace_scope, ...(options.quotedContext ? { _runtime_context_blocks: [options.quotedContext] } : {}), ...(mentions.length ? { session_mentions: mentions } : {}), ...(options.locale ? { locale: options.locale } : {}), ...(options.turnId ? { webui_turn_id: options.turnId } : {}) } }), { signal, allowInjection: false, enableStreaming: options.streaming === true, publishCompletion: options.publishCompletion === true });
   }
   /** Same-release envelope owner for internal WebUI acceptance; not a network auth bypass. */
   async dispatch(peer: ChatPeer, trustedWebui: boolean, envelope: ConfigObject): Promise<void> {
@@ -89,7 +90,7 @@ export class GatewayTemporaryChats {
         await this.discard(peer, chat); return;
       }
       if (envelope.type !== 'message') throw new GatewayReadError(501, 'temporary chat action is not implemented');
-      if (Object.keys(envelope).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'locale', 'workspace_scope', 'session_mentions'].includes(name))) throw new GatewayReadError(501, 'temporary message options are not implemented');
+      if (Object.keys(envelope).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'locale', 'workspace_scope', 'session_mentions', 'quoted_context'].includes(name))) throw new GatewayReadError(501, 'temporary message options are not implemented');
       if (envelope.locale !== undefined && (typeof envelope.locale !== 'string' || !envelope.locale || envelope.locale.length > 64)) throw new GatewayReadError(400, 'invalid command locale');
       if (envelope.workspace_scope !== undefined) {
         try { const defaults = { defaultWorkspace: this.#workspace, defaultRestrictToWorkspace: true, environment: {} }, expected = await defaultWorkspaceScope(this.#workspace, true, defaults), selected = await validateWorkspaceScopePayload(envelope.workspace_scope, defaults); if (selected.projectPath !== expected.projectPath || !selected.restrictToWorkspace) throw new GatewayReadError(501, 'temporary workspace selection is not implemented'); } catch (error) { if (error instanceof WorkspaceScopeError) throw new GatewayReadError(error.status, error.message); throw error; }
@@ -97,6 +98,7 @@ export class GatewayTemporaryChats {
       const content = envelope.content, turn = envelope.turn_id ?? randomUUID();
       if (typeof content !== 'string' || !content.trim() || content.length > 256000 || typeof turn !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(turn) || envelope.webui !== undefined && typeof envelope.webui !== 'boolean') throw new GatewayReadError(400, 'invalid temporary message');
       if (envelope.session_mentions !== undefined && (envelope.webui !== true || !this.#sessionAccess)) throw new GatewayReadError(envelope.webui === true ? 501 : 403, envelope.webui === true ? 'temporary session reference owner is not implemented' : 'session references require an authenticated WebUI presentation');
+      if (envelope.quoted_context !== undefined && envelope.webui !== true) throw new GatewayReadError(403, 'quoted context requires an authenticated WebUI presentation');
       if (content.trim() === '/stop') { await this.message(peer, chat, content); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false }); return; }
       if (this.#active.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
       const receipt = `${chat}\0${turn}`; if (this.#receipts.has(receipt)) throw new GatewayReadError(409, 'turn_id was already accepted');
@@ -109,7 +111,7 @@ export class GatewayTemporaryChats {
       this.#active.add(chat); const stream = new TemporaryDisplayStream(chat, turn, peer, () => !this.#closed && !this.#retired.has(peer) && this.#owners.get(chat) === peer); this.#streams.set(chat, stream); let accepted = false, outcome = 'completed';
       const unsubscribe = this.#bus.on('turn_completed', event => { if (event.context.sessionKey === `websocket:${chat}` && event.context.metadata.webui_turn_id === turn) outcome = event.outcome ?? 'completed'; });
       try {
-        const result = await this.message(peer, chat, content, { turnId: turn, publishCompletion: true, streaming: true, ...(envelope.session_mentions === undefined ? {} : { sessionMentions: structuredClone(envelope.session_mentions) }), ...(typeof envelope.locale === 'string' ? { locale: envelope.locale } : {}), onAccepted: () => { accepted = true; this.#receipts.add(receipt); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true }); } });
+        const result = await this.message(peer, chat, content, { turnId: turn, publishCompletion: true, streaming: true, quotedContext: webuiQuoteRuntimeContext(envelope.quoted_context), ...(envelope.session_mentions === undefined ? {} : { sessionMentions: structuredClone(envelope.session_mentions) }), ...(typeof envelope.locale === 'string' ? { locale: envelope.locale } : {}), onAccepted: () => { accepted = true; this.#receipts.add(receipt); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true }); } });
         if (this.#owners.get(chat) === peer) stream.finish(result?.content ?? '', outcome);
       } catch (error) {
         if (accepted && this.#owners.get(chat) === peer) stream.finish('', error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed');
