@@ -1,8 +1,4 @@
-import { GatewayStatusCommands } from './status-command.ts';
-import { estimateAgentPromptBytes } from '../agent/requests.ts';
-import { isPathWithin } from '../security/paths.ts';
-import { validateWorkspaceScopePayload, withWorkspaceScope, WorkspaceScopeError } from '../security/workspace.ts';
-import { GatewayReadError } from './reads.ts';
+import { GatewayStatusCommands, estimateGatewayStatusPrompt } from './status-command.ts';
 import { GatewayHelpCommands } from './help-command.ts';
 import { GatewayBackground } from './background.ts';
 import { chmod, lstat, mkdir } from 'node:fs/promises';
@@ -75,14 +71,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     const errors = outcomes.filter((result): result is PromiseRejectedResult => result.status === 'rejected'); if (errors.length) throw new AggregateError(errors.map(result => result.reason), 'development gateway cleanup failed');
   };
   try {
-    const statusCommands = new GatewayStatusCommands({ configuration, runtime: modelRuntime, state: store.state, version: options.version, estimate: async (session, history, signal) => {
-      signal?.throwIfAborted();
-      try {
-        const scope = await validateWorkspaceScopePayload(session.metadata.workspace_scope, defaults);
-        if (!scope.restrictToWorkspace || !isPathWithin(roots.workspaceRoot, scope.projectPath)) throw new GatewayReadError(501, 'only restricted projects within the configured development workspace are implemented');
-        return await withWorkspaceScope(scope, async () => { const transcript = await context.buildTranscript({ history, currentMessage: '[token-probe]', sessionSummary: object(session.metadata._last_summary) && typeof session.metadata._last_summary.text === 'string' ? { text: session.metadata._last_summary.text, last_active: typeof session.metadata._last_summary.last_active === 'string' ? session.metadata._last_summary.last_active : session.updatedAt } : null }, { projectWorkspace: scope.projectPath, channel: 'websocket', includeMemory: session.policy.persist, hasCron: false }); signal?.throwIfAborted(); return estimateAgentPromptBytes(transcript); });
-      } catch (error) { if (error instanceof WorkspaceScopeError) throw new GatewayReadError(error.status, error.message); throw error; }
-    } });
+    const statusCommands = new GatewayStatusCommands({ configuration, runtime: modelRuntime, state: store.state, version: options.version, estimate: (session, history, signal) => estimateGatewayStatusPrompt(context, session, history, defaults, signal) });
     const helpCommands = new GatewayHelpCommands(configuration.environment), modelCommands = new GatewayModelCommands(configuration, modelRuntime), sessionAccess = new GatewaySessionAccess(store.state);
     uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults); chat = new GatewayChat(loop, store.state, bus, { statusCommands, helpCommands, sessionAccess, modelCommands, streaming: true, uploads, media, workspaceDefaults: defaults });
     const skills = await GatewaySkills.create({ configuration, workspace: roots.workspaceRoot, builtinDirectory: fileURLToPath(new URL('../../resources/skills/', import.meta.url)), context, environment: {} });

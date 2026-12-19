@@ -1,3 +1,9 @@
+import type { ContextBuilder } from '../agent/context.ts';
+import { estimateAgentPromptBytes } from '../agent/requests.ts';
+import { isPathWithin } from '../security/paths.ts';
+import { validateWorkspaceScopePayload, withWorkspaceScope, WorkspaceScopeError } from '../security/workspace.ts';
+import type { WorkspaceDefaults } from '../security/workspace.ts';
+import { object } from '../config/decoder.ts';
 import copy from './status-command-copy.json' with { type: 'json' };
 import { commandLocaleCode } from './command-locale.ts';
 import { storedGatewayUsage } from './usage.ts';
@@ -34,4 +40,14 @@ export class GatewayStatusCommands {
     if (provider === 'tavily') { parts.push(line('search.unavailable', { error: current.search.apiKey || environment.TAVILY_API_KEY ? 'Usage reporting is not implemented by this gateway' : 'TAVILY_API_KEY not configured' })); } else parts.push(line('search.unsupported'));
     const language = commandLocaleCode(locale || environment.LC_ALL || environment.LC_MESSAGES || environment.LANG || 'en'); return { event: { kind: 'command_result', command: '/status', parts }, text: parts.map(part => { const translations: Readonly<Record<string, string>> = copy[part.key]; return (translations[language] ?? translations.en).replace(/\{(\w+)\}/g, (_match, key: string) => String(part.values[key])); }).join('\n'), selection: null };
   }
+}
+
+/** A status estimate must revalidate scope immediately before reading context. */
+export async function estimateGatewayStatusPrompt(context: ContextBuilder, session: SessionRecord, history: readonly ConfigObject[], defaults: WorkspaceDefaults, signal?: AbortSignal): Promise<number> {
+  signal?.throwIfAborted();
+  try {
+    const scope = await validateWorkspaceScopePayload(session.metadata.workspace_scope, defaults);
+    if (!scope.restrictToWorkspace || !await isPathWithin(scope.projectPath, defaults.defaultWorkspace, defaults)) throw new GatewayReadError(501, 'only restricted projects within the configured development workspace are implemented');
+    return await withWorkspaceScope(scope, async () => { const transcript = await context.buildTranscript({ history, currentMessage: '[token-probe]', sessionSummary: object(session.metadata._last_summary) && typeof session.metadata._last_summary.text === 'string' ? { text: session.metadata._last_summary.text, last_active: typeof session.metadata._last_summary.last_active === 'string' ? session.metadata._last_summary.last_active : session.updatedAt } : null }, { projectWorkspace: scope.projectPath, channel: 'websocket', includeMemory: session.policy.persist, hasCron: false }); signal?.throwIfAborted(); return estimateAgentPromptBytes(transcript); });
+  } catch (error) { if (error instanceof WorkspaceScopeError) throw new GatewayReadError(error.status, error.message); throw error; }
 }
