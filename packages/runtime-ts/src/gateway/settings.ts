@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { saveConfig } from '../config/index.ts';
 import { updateSettingsAgent } from './settings-agent-update.ts';
+import { updateSettingsModelOrder } from './settings-model-order.ts';
 import { deleteSettingsModel } from './settings-model-delete.ts';
 import { createSettingsModel } from './settings-model-create.ts';
 import { updateSettingsModel } from './settings-model-update.ts';
@@ -53,6 +54,10 @@ export class GatewaySettings {
   updateAgent(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'agent settings mutation requires an applied development binding'));
     return this.#configuration.run(async current => { const change = updateSettingsAgent(current, payload); this.#validateModel(change.next, binding, { environment: this.#configuration.environment }); this.#validateModel(change.next, binding, { metadata: { _nanobot_model_preset: 'default' }, environment: this.#configuration.environment }); const result = await this.project(change.next); if (change.changed) await saveConfig(change.next); return result; });
+  }
+  updateModelOrder(payload: ConfigObject): Promise<ConfigObject> {
+    if (!this.#modelRuntime) return Promise.reject(new GatewayReadError(501, 'model call order mutation requires an applied chain runtime'));
+    return this.#configuration.run(async current => { const change = updateSettingsModelOrder(current, payload); this.#modelRuntime!.snapshot(change.next, { environment: this.#configuration.environment }); const result = await this.project(change.next); if (change.changed) await saveConfig(change.next); return result; });
   }
   deleteModel(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
