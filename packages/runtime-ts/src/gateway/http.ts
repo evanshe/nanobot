@@ -4,12 +4,13 @@ import { GatewayCredentials, secretMatches } from './auth.ts';
 import { GatewayReadError } from './reads.ts';
 import type { GatewayReads } from './reads.ts';
 import { bindGatewaySockets } from './socket.ts';
+import type { GatewayMedia } from './media.ts';
 import type { GatewayAttachments } from './attachments.ts';
 import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import type { GatewayChat } from './chat.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments };
+export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -60,6 +61,11 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
       jsonResponse(response, 201, { reference }); return;
     }
     if (request.method !== 'GET') { jsonResponse(response, 405, { error: 'Method not allowed' }); return; }
+    const media = /^\/api\/media\/([^/]+)\/([^/]+)$/.exec(parsed.pathname);
+    if (media) {
+      if (!options.media) throw new GatewayReadError(503, 'media owner unavailable');
+      await options.media.serve(media[1], media[2], response); return;
+    }
     if (parsed.pathname === '/health') { jsonResponse(response, 503, { status: 'degraded', ready: false, process: 'alive' }); return; }
     if (parsed.pathname === '/webui/bootstrap' || parsed.pathname === '/webui/terminal' || parsed.pathname === '/auth/token') {
       if (!secretMatches(bearer(request), options.secret) && !secretMatches(singleHeader(request, 'x-nanobot-auth'), options.secret)) { jsonResponse(response, 401, { error: 'Unauthorized' }); return; }
@@ -109,5 +115,5 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('gateway listener has no TCP address'); }
   url = `http://127.0.0.1:${address.port}`;
-  return { url, identity, credentials, async close() { closing = true; credentials.clear(); const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await sockets.close(); server.closeAllConnections(); const resources = await Promise.allSettled([options.chat?.close(), options.sidebar?.drain(), options.workspaces?.drain(), options.attachments?.close()]); await stopped; for (const result of resources) if (result.status === 'rejected') throw result.reason; } };
+  return { url, identity, credentials, async close() { closing = true; credentials.clear(); const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await sockets.close(); server.closeAllConnections(); const resources = await Promise.allSettled([options.chat?.close(), options.sidebar?.drain(), options.workspaces?.drain(), options.attachments?.close(), options.media?.close()]); await stopped; for (const result of resources) if (result.status === 'rejected') throw result.reason; } };
 }

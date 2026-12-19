@@ -1,0 +1,105 @@
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { constants } from 'node:fs';
+import { copyFile, mkdir, open, opendir, realpath, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import type { ServerResponse } from 'node:http';
+import { object } from '../config/decoder.ts';
+import type { ConfigObject } from '../config/decoder.ts';
+import type { SessionState } from '../session/state.ts';
+import { atomicPrivateWrite, fsyncDirectory } from '../session/files.ts';
+import { workspaceScopeFromMetadata } from '../security/workspace.ts';
+import type { WorkspaceDefaults } from '../security/workspace.ts';
+import type { GatewayAttachments, StagedAttachment } from './attachments.ts';
+import { GatewayReadError, websocketSessionKey } from './reads.ts';
+const imageMimes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+type MediaEntry = { generation: string; mime: string; size: number; name: string; scope: ConfigObject };
+function entry(value: unknown): value is MediaEntry {
+  return object(value) && typeof value.generation === 'string' && typeof value.mime === 'string' && imageMimes.has(value.mime) && typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size > 0 && value.size <= 6 * 1024 * 1024 && typeof value.name === 'string' && value.name.length <= 320 && object(value.scope) && typeof value.scope.project_path === 'string' && ['restricted', 'full'].includes(String(value.scope.access_mode));
+}
+const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const remove = async (path: string) => unlink(path).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; });
+/** Durable uploaded raster media: opaque signed URLs bind session generation and accepted scope. */
+export class GatewayMedia {
+  readonly #root: string; readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #secret = randomBytes(32);
+  readonly #issued = new Map<string, number>(); readonly #now: () => number; readonly #ttl: number; readonly #controllers = new Set<AbortController>();
+  readonly #tasks = new Set<Promise<unknown>>(); #closed = false;
+  #track<T>(task: Promise<T>): Promise<T> { this.#tasks.add(task); void task.finally(() => this.#tasks.delete(task)).catch(() => {}); return task; }
+  private constructor(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { now?: () => number; ttlSeconds?: number }) { this.#root = root; this.#state = state; this.#defaults = { ...defaults }; this.#now = options.now ?? (() => performance.now() / 1000); this.#ttl = options.ttlSeconds ?? 300; if (!Number.isFinite(this.#ttl) || this.#ttl <= 0) throw new RangeError('invalid media URL lifetime'); }
+  static async create(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { now?: () => number; ttlSeconds?: number } = {}): Promise<GatewayMedia> {
+    await mkdir(root, { recursive: true, mode: 0o700 }); const path = await realpath(root), journal = join(path, '.pending-media'); await mkdir(journal, { recursive: true, mode: 0o700 });
+    let scanned = 0; for await (const marker of await opendir(journal)) {
+      if (++scanned > 4096) throw new Error('media journal exceeds capacity'); if (!marker.isFile() || !marker.name.endsWith('.json') || !idPattern.test(marker.name.slice(0, -5))) continue;
+      const file = await open(join(journal, marker.name), 'r'); let raw: unknown;
+      try { const bytes = Buffer.alloc(4097), read = await file.read(bytes, 0, bytes.length, 0); if (read.bytesRead > 4096) throw new Error('invalid media journal'); raw = JSON.parse(bytes.subarray(0, read.bytesRead).toString()); } finally { await file.close(); }
+      if (!object(raw) || typeof raw.key !== 'string' || !websocketSessionKey(raw.key) || typeof raw.generation !== 'string') throw new Error('invalid media journal');
+      const id = marker.name.slice(0, -5), header = await state.readHeader(raw.key), records = header?.metadata._ts_gateway_media;
+      if (!header || header.generation !== raw.generation || !object(records) || !entry(records[id])) await remove(join(path, id + '.bin'));
+      await remove(join(journal, marker.name));
+    }
+    return new GatewayMedia(path, state, defaults, options);
+  }
+  #records(metadata: ConfigObject): ConfigObject { const records = metadata._ts_gateway_media; return object(records) ? records : {}; }
+  adoptUpload(uploads: GatewayAttachments, token: string, references: readonly string[], key: string, generation: string): Promise<readonly StagedAttachment[]> {
+    return this.#track(uploads.claimUpload(token, references, entries => this.#adopt(entries, key, generation)));
+  }
+  async #adopt(entries: readonly StagedAttachment[], key: string, generation: string): Promise<readonly StagedAttachment[]> {
+    if (this.#closed || !websocketSessionKey(key)) throw new GatewayReadError(403, 'media scope unavailable');
+    if (entries.length > 4 || entries.some(item => !imageMimes.has(item.mime))) throw new GatewayReadError(501, 'only uploaded raster images are implemented for durable media');
+    const header = await this.#state.readHeader(key); if (!header || !header.policy.persist || header.generation !== generation || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(403, 'media scope unavailable');
+    const scope = await workspaceScopeFromMetadata(header.metadata, this.#defaults), prepared: { id: string; target: string; marker: string; source: StagedAttachment }[] = []; let committed = false;
+    try {
+      for (const source of entries) {
+        const input = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        try {
+          const info = await input.stat(), bytes = Buffer.alloc(12), read = await input.read(bytes, 0, bytes.length, 0), head = bytes.subarray(0, read.bytesRead);
+          const mime = head.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png' : head.subarray(0, 3).equals(Buffer.from([255, 216, 255])) ? 'image/jpeg' : ['GIF87a', 'GIF89a'].includes(head.subarray(0, 6).toString()) ? 'image/gif' : head.subarray(0, 4).toString() === 'RIFF' && head.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : '';
+          if (!info.isFile() || info.size !== source.size || mime !== source.mime) throw new GatewayReadError(400, 'uploaded image MIME does not match its content');
+        } finally { await input.close(); }
+        const id = randomUUID(), target = join(this.#root, id + '.bin'), marker = join(this.#root, '.pending-media', id + '.json');
+        prepared.push({ id, target, marker, source }); await atomicPrivateWrite(marker, JSON.stringify({ key, generation })); await copyFile(source.path, target, constants.COPYFILE_EXCL);
+        const file = await open(target, 'r'); try { await file.sync(); } finally { await file.close(); } await fsyncDirectory(this.#root);
+      }
+      await this.#state.mutateMetadata(key, metadata => {
+        const records = { ...this.#records(metadata) }; if (Object.keys(records).length + prepared.length > 1024) throw new GatewayReadError(429, 'session media capacity exceeded');
+        for (const item of prepared) records[item.id] = { generation, mime: item.source.mime, size: item.source.size, name: item.source.name, scope: scope.metadata() }; metadata._ts_gateway_media = records;
+      }, { expectedGeneration: generation }); committed = true;
+      // A leftover committed journal is safe: startup checks the authoritative generation/record.
+      await Promise.allSettled(prepared.map(item => remove(item.marker)));
+      return prepared.map(item => ({ path: item.target, mime: item.source.mime, size: item.source.size, name: item.source.name }));
+    } finally { if (!committed) for (const item of prepared) { await remove(item.target); await remove(item.marker); } }
+  }
+  async descriptors(key: string, generation: string, metadata: ConfigObject, paths: readonly string[]): Promise<ConfigObject[]> {
+    if (this.#closed || !websocketSessionKey(key)) throw new GatewayReadError(403, 'media scope unavailable');
+    const scope = await workspaceScopeFromMetadata(metadata, this.#defaults), records = this.#records(metadata), result: ConfigObject[] = [];
+    for (const path of paths) {
+      const found = Object.entries(records).find(([id]) => idPattern.test(id) && join(this.#root, id + '.bin') === path);
+      if (!found || !entry(found[1]) || found[1].generation !== generation || found[1].scope.project_path !== scope.projectPath || found[1].scope.access_mode !== scope.accessMode) throw new GatewayReadError(403, 'media scope unavailable');
+      const [id, value] = found;
+      for (const [payload, expires] of this.#issued) if (this.#now() > expires) this.#issued.delete(payload);
+      if (this.#issued.size >= 10000) throw new GatewayReadError(503, 'media URL capacity exceeded');
+      const payload = Buffer.from(JSON.stringify({ id, key, generation, nonce: randomBytes(8).toString('hex') })).toString('base64url'), signature = createHmac('sha256', this.#secret).update(payload).digest('base64url'); this.#issued.set(payload, this.#now() + this.#ttl);
+      result.push({ url: `/api/media/${signature}/${payload}`, mime: value.mime, name: value.name, kind: 'image' });
+    }
+    return result;
+  }
+  serve(signature: string, payload: string, response: ServerResponse): Promise<void> { return this.#track(this.#serve(signature, payload, response)); }
+  async #serve(signature: string, payload: string, response: ServerResponse): Promise<void> {
+    const denied = () => new GatewayReadError(403, 'media URL unavailable');
+    if (this.#closed || !/^[A-Za-z0-9_-]{43}$/.test(signature) || !/^[A-Za-z0-9_-]{1,2048}$/.test(payload) || !this.#issued.has(payload) || this.#now() > this.#issued.get(payload)!) throw denied();
+    const expected = createHmac('sha256', this.#secret).update(payload).digest(), actual = Buffer.from(signature, 'base64url'); if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw denied();
+    const raw: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString()); if (!object(raw) || typeof raw.id !== 'string' || !idPattern.test(raw.id) || typeof raw.key !== 'string' || !websocketSessionKey(raw.key) || typeof raw.generation !== 'string') throw denied();
+    const header = await this.#state.readHeader(raw.key); if (!header || !header.policy.persist || header.generation !== raw.generation || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw denied();
+    const value = this.#records(header.metadata)[raw.id]; if (!entry(value) || value.generation !== raw.generation) throw denied(); const scope = await workspaceScopeFromMetadata(header.metadata, this.#defaults); if (value.scope.project_path !== scope.projectPath || value.scope.access_mode !== scope.accessMode) throw denied();
+    if (this.#closed || !this.#issued.has(payload)) throw denied();
+    const controller = new AbortController(), abort = () => controller.abort(); this.#controllers.add(controller); response.once('close', abort);
+    let file; try {
+      file = await open(join(this.#root, raw.id + '.bin'), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); const info = await file.stat(); if (!info.isFile() || info.size !== value.size || this.#closed || !this.#issued.has(payload) || this.#now() > this.#issued.get(payload)!) throw denied();
+      response.writeHead(200, { 'Content-Type': value.mime, 'Content-Length': value.size, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Referrer-Policy': 'no-referrer', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(value.name)}` });
+      const stream = file.createReadStream({ autoClose: false, signal: controller.signal });
+      for await (const chunk of stream) { controller.signal.throwIfAborted(); if (!response.write(chunk)) await once(response, 'drain', { signal: controller.signal }); } response.end();
+    } catch (error) { if (!response.headersSent && !response.destroyed) throw error instanceof GatewayReadError ? error : denied(); response.destroy(); }
+    finally { response.off('close', abort); this.#controllers.delete(controller); if (file) await file.close(); }
+  }
+  async close(): Promise<void> { this.#closed = true; this.#issued.clear(); for (const controller of this.#controllers) controller.abort(); await Promise.allSettled([...this.#tasks]); }
+}

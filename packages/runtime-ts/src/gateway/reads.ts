@@ -1,3 +1,4 @@
+import type { GatewayMedia } from './media.ts';
 import { projectTraces } from './trace.ts';
 import { projectToolValue } from './tool-events.ts';
 import { createHash } from 'node:crypto';
@@ -5,8 +6,8 @@ import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import type { SessionState } from '../session/state.ts';
 import { parseObject } from '../session/records.ts';
-import { HistoryReader, integer, string } from '../session/history.ts';
-import type { HistoryFact, HistoryTurn } from '../session/history.ts';
+import { HistoryReader, HistoryFact, integer, string } from '../session/history.ts';
+import type { HistoryTurn } from '../session/history.ts';
 import { recoveryStateFromMetadata } from '../session/recovery.ts';
 import { workspaceScopeFromMetadata } from '../security/workspace.ts';
 import type { WorkspaceDefaults } from '../security/workspace.ts';
@@ -71,8 +72,24 @@ function compactCompletedStreams(events: ConfigObject[]): ConfigObject[] {
 }
 /** Read adapter supports bounded complete-turn text history; other projections fail explicitly. */
 export class GatewayReads {
-  readonly #state: SessionState; readonly #defaults: WorkspaceDefaults;
-  constructor(state: SessionState, defaults: WorkspaceDefaults) { this.#state = state; this.#defaults = defaults; }
+  readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #media?: GatewayMedia;
+  constructor(state: SessionState, defaults: WorkspaceDefaults, media?: GatewayMedia) { this.#state = state; this.#defaults = defaults; this.#media = media; }
+  async #project(key: string, ordinal: number, entries: readonly [number, HistoryFact][], metadata: ConfigObject, generation: string, enrich: boolean): Promise<ConfigObject[]> {
+    const result: ConfigObject[] = [];
+    for (const [position, fact] of entries) {
+      let normalized = fact, paths: string[] | undefined;
+      if (fact.content.media_paths !== undefined) {
+        if (!this.#media) throw new GatewayReadError(501, 'media projection is not implemented');
+        if (!Array.isArray(fact.content.media_paths) || fact.content.media_paths.length > 4 || fact.content.media_paths.some(path => typeof path !== 'string')) throw new GatewayReadError(501, 'unsupported media projection');
+        paths = fact.content.media_paths.filter((path): path is string => typeof path === 'string'); const { media_paths: _paths, ...content } = fact.content;
+        normalized = new HistoryFact(fact.kind, content, { turnId: fact.turnId, phase: fact.phase, sequence: fact.sequence, createdAtMs: fact.createdAtMs });
+      }
+      const event = projectFact(key, ordinal, position, normalized);
+      if (paths && enrich) event.media_urls = await this.#media!.descriptors(key, generation, metadata, paths);
+      result.push(event);
+    }
+    return result;
+  }
   async sessions(signal?: AbortSignal): Promise<ConfigObject> {
     const rows = await this.#state.snapshot(snapshot => snapshot.all('SELECT s.key,s.created_at,s.updated_at,s.visible_updated_at,s.title,s.preview,s.metadata,coalesce(h.updated_at_ms,0) AS history_time,coalesce(h.preview,\'\') AS history_preview FROM sessions s LEFT JOIN history_heads h ON s.key=h.session_key'), signal);
     const sessions: ConfigObject[] = [];
@@ -102,7 +119,7 @@ export class GatewayReads {
       const metadata = parseObject(row.metadata); if (metadata.session_type !== undefined && metadata.session_type !== 'conversation' || metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
       const reader = new HistoryReader(snapshot, key), ordinal = Number(parsed[1]), turn = (await reader.turns({ after: ordinal, before: ordinal + 1 }))[0];
       if (!turn || turn.recordCount > 4000 || turn.byteCount > 20 * 1024 * 1024) throw new GatewayReadError(404, 'trace detail not found');
-      const entries = await reader.readEntries(ordinal), projected = projectTraces(compactCompletedStreams(entries.map(([position, fact]) => projectFact(key, ordinal, position, fact))), ordinal);
+      const entries = await reader.readEntries(ordinal), projected = projectTraces(compactCompletedStreams(await this.#project(key, ordinal, entries, metadata, (await reader.revision())![0], false)), ordinal);
       const detail = projected.details.get(ref); if (!detail) throw new GatewayReadError(404, 'trace detail not found'); return detail;
     }, signal);
   }
@@ -125,7 +142,7 @@ export class GatewayReads {
       for (const turn of await reader.turns({ before: before === undefined ? total : Math.min(before, total), after: after ?? 0, reverse: after === undefined })) {
         if (records + turn.recordCount > 4000 || bytes + turn.byteCount > 20 * 1024 * 1024) throw new GatewayReadError(501, 'fragmented history paging is not implemented');
         if (await reader.hasMissingInputReferences(turn.ordinal) || turn.userCount === 0 && await reader.hasNavigationAnswer(turn.ordinal)) throw new GatewayReadError(501, 'canonical history backfill is not implemented');
-        const entries = await reader.readEntries(turn.ordinal), events = projectTraces(compactCompletedStreams(entries.map(([position, fact]) => projectFact(key, turn.ordinal, position, fact))), turn.ordinal).events;
+        const entries = await reader.readEntries(turn.ordinal), events = projectTraces(compactCompletedStreams(await this.#project(key, turn.ordinal, entries, metadata, (await reader.revision())![0], true)), turn.ordinal).events;
         selected.push({ turn, events }); records += turn.recordCount; bytes += turn.byteCount; count += Math.max(1, events.length);
         if (count >= limit) break;
       }

@@ -15,7 +15,7 @@ type Reservation = { owner: object; mime: string; size: number; request: Incomin
 export class GatewayAttachments {
   readonly #root: string; readonly #deleting = new Map<string, Entry>(); readonly #tokens = new Map<string, object>(); readonly #entries = new Map<string, Entry>(); readonly #active = new Set<Reservation>();
   readonly #ttl: number; readonly #now: () => number; readonly #idle: number; readonly #total: number;
-  readonly #cleanup = new Set<Promise<unknown>>(); #closed = false;
+  readonly #cleanup = new Set<Promise<unknown>>(); readonly #claiming = new Set<string>(); readonly #claims = new Map<Promise<unknown>, object>(); #closed = false;
   private constructor(root: string, options: { ttlSeconds?: number; now?: () => number; idleTimeoutMs?: number; totalTimeoutMs?: number }) {
     this.#root = root; this.#ttl = options.ttlSeconds ?? 600; this.#now = options.now ?? (() => performance.now() / 1000); this.#idle = options.idleTimeoutMs ?? 30000; this.#total = options.totalTimeoutMs ?? 300000;
     if (![this.#ttl, this.#idle, this.#total].every(value => Number.isFinite(value) && value > 0)) throw new RangeError('attachment deadlines must be positive');
@@ -38,11 +38,12 @@ export class GatewayAttachments {
     this.#track((async () => { await this.#unlink(entry.path); this.#deleting.delete(reference); })());
   }
   async #unlink(path: string): Promise<void> { for (const target of [path, join(this.#root, '.pending-attachments', basename(path))]) await unlink(target).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }); }
-  #prune(): void { for (const [reference, entry] of this.#entries) if (this.#now() > entry.expires) this.#remove(reference); }
+  #prune(): void { for (const [reference, entry] of this.#entries) if (this.#now() > entry.expires && !this.#claiming.has(reference)) this.#remove(reference); }
   async revoke(owner: object): Promise<void> {
     for (const [token, actual] of this.#tokens) if (actual === owner) this.#tokens.delete(token);
-    for (const [reference, entry] of this.#entries) if (entry.owner === owner) this.#remove(reference);
     const tasks = [...this.#active].filter(item => item.owner === owner); for (const item of tasks) item.request.destroy(new Error('upload connection closed'));
+    await Promise.allSettled([...this.#claims].filter(([, actual]) => actual === owner).map(([task]) => task));
+    for (const [reference, entry] of this.#entries) if (entry.owner === owner) this.#remove(reference);
     await Promise.allSettled(tasks.map(item => item.task)); await Promise.allSettled([...this.#cleanup]);
   }
   upload(token: string, request: IncomingMessage, mime: string, size: number, name: string, begin: () => void): Promise<string> {
@@ -77,6 +78,13 @@ export class GatewayAttachments {
       } finally { await file.close(); }
       this.#entries.set(reference, { ...entry, owner, expires: this.#now() + this.#ttl }); committed = true; return reference;
     } finally { clearTimeout(timeout); request.setTimeout(0); if (!committed) await this.#unlink(entry.path).catch(error => { this.#deleting.set(reference, { ...entry, owner, expires: 0 }); throw error; }); }
+  }
+  claimUpload<T>(token: string, references: readonly string[], accept: (entries: readonly StagedAttachment[]) => Promise<T>): Promise<T> { return this.claim(this.#owner(token), references, accept); }
+  claim<T>(owner: object, references: readonly string[], accept: (entries: readonly StagedAttachment[]) => Promise<T>): Promise<T> {
+    if (![...this.#tokens.values()].includes(owner) || references.some(reference => this.#claiming.has(reference))) throw new GatewayReadError(400, 'Invalid attachment reference');
+    const entries = this.inspect(owner, references); for (const reference of references) this.#claiming.add(reference);
+    const task = Promise.resolve().then(() => accept(entries)).then(result => { for (const reference of references) { this.#claiming.delete(reference); this.#remove(reference); } return result; }).finally(() => { for (const reference of references) this.#claiming.delete(reference); this.#claims.delete(task); });
+    this.#claims.set(task, owner); return task;
   }
   inspect(owner: object, references: readonly string[]): readonly StagedAttachment[] {
     this.#prune(); if (new Set(references).size !== references.length) throw new GatewayReadError(400, 'Duplicate attachment reference');
