@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,9 +18,10 @@ with patch.dict(os.environ, {}, clear=True):
         "plugin_server_icons": {}, "proxy_configured": False, "installed_count": 0,
     }, None)
 path = Path(__file__).resolve().parents[1] / "packages/runtime-ts/src/gateway/settings-mcp-catalog.json"
-encoded = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
-if args.check:
-    if path.read_text() != encoded:
-        raise SystemExit("MCP metadata catalog is stale")
-else:
-    path.write_text(encoded)
+for destination, data in [(path, value), (path.with_name("settings-mcp-fields.json"), {preset.name: [asdict(field) for field in preset.fields] for preset in MCP_PRESETS})]:
+    encoded = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    if args.check:
+        if destination.read_text() != encoded:
+            raise SystemExit("MCP metadata catalog is stale")
+    else:
+        destination.write_text(encoded)

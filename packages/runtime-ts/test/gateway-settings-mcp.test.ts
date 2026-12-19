@@ -44,7 +44,34 @@ test('custom HTTP MCP configuration read matches Python without connection or se
     for (const unsupported of [{ ...server, auth: 'oauth' as const }, { ...server, command: 'unverified-tool' }, { ...server, url: 'http://SYNTH_USER_PRIVATE:SYNTH_PASSWORD_PRIVATE@127.0.0.1:1/mcp' }, { ...server, url: 'file:///SYNTH_PATH_PRIVATE' }]) {
       await configuration.run(async config => { config.data.tools.mcpServers = { Custom: unsupported }; await saveConfig(config); }); const before = await readFile(path, 'utf8'), response = await fetch(url, { headers }); assert.equal(response.status, 501); assert.doesNotMatch(await response.text(), /SYNTH_.*PRIVATE/); assert.equal(await readFile(path, 'utf8'), before);
     }
-    const metadata = (await import('../src/gateway/settings-mcp-catalog.json', { with: { type: 'json' } })).default; await configuration.run(async config => { config.data.tools.mcpServers = { [metadata.presets[0].name]: { ...server } }; await saveConfig(config); }); assert.equal((await fetch(url, { headers })).status, 501);
+    const metadata = (await import('../src/gateway/settings-mcp-catalog.json', { with: { type: 'json' } })).default; await configuration.run(async config => { config.data.tools.mcpServers = { [metadata.presets[0].name]: { ...server, auth: 'oauth' } }; await saveConfig(config); }); assert.equal((await fetch(url, { headers })).status, 501);
     assert.equal(connections, 0); t.diagnostic(`${compared} complete actual Python custom HTTP MCP payloads compared; zero service connections`);
   } finally { await gateway.close(); await settings.drain(); service.closeAllConnections(); await new Promise<void>(resolve => service.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('built-in HTTP MCP rows and explicit environment presence match complete Python catalogs', { timeout: 20000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-mcp-builtin-')), path = join(directory, 'config.json'), workspace = join(directory, 'workspace'), root = fileURLToPath(new URL('../../../', import.meta.url)); await mkdir(workspace);
+  const metadata = (await import('../src/gateway/settings-mcp-catalog.json', { with: { type: 'json' } })).default, definitions: Record<string, { target: string[]; value_prefix: string; env_var: string | null }[]> = (await import('../src/gateway/settings-mcp-fields.json', { with: { type: 'json' } })).default; let compared = 0;
+  try {
+    for (const variant of ['missing', 'values', 'environment', 'unconfigured-environment']) {
+      const environment: Record<string, string> = {}; if (variant.includes('environment')) for (const fields of Object.values(definitions)) for (const field of fields) if (field.env_var) environment[field.env_var] = 'SYNTH_MCP_ENVIRONMENT_PRIVATE';
+      const configuration = new GatewayConfiguration(path, { home: directory, userHome: directory, env: environment, timezone: 'UTC' });
+      await configuration.run(async config => {
+        config.data.agents.defaults.workspace = workspace; config.data.tools.mcpServers = {};
+        if (variant !== 'unconfigured-environment') for (const row of metadata.presets) {
+          const server = { type: 'streamableHttp' as const, auth: null, command: '', args: [] as string[], env: {} as Record<string, string>, cwd: '', url: 'http://127.0.0.1:1/synthetic-mcp', headers: {} as Record<string, string>, useProxy: false, toolTimeout: 20, enabledTools: ['*'] };
+          if (variant === 'values') for (const field of definitions[row.name]) {
+            const [kind, key] = field.target, value = 'SYNTH_MCP_VALUE_PRIVATE'; if (kind === 'env') server.env[key] = value; if (kind === 'header') server.headers[key] = field.value_prefix + value; if (kind === 'arg') server.args.push(key + '=' + value); if (kind === 'url_param') { const url = new URL(server.url); url.searchParams.append(key, value); server.url = url.toString(); }
+          }
+          config.data.tools.mcpServers[row.name] = server;
+        }
+        await saveConfig(config);
+      });
+      const settings = await GatewaySettings.create(configuration, { version: '0.4.2' });
+      try {
+        const before = await readFile(path, 'utf8'), child = spawn(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-settings-mcp-reference.py', import.meta.url))], { cwd: directory, env: { PATH: '', HOME: directory, NANOBOT_HOME: directory, PYTHONPATH: root, ...environment } }); let output = '', errors = ''; child.stdout.on('data', bytes => { output += bytes; }); child.stderr.on('data', bytes => { errors += bytes; }); child.stdin.end(JSON.stringify({ path })); const [status] = await once(child, 'close'); assert.equal(status, 0, errors); const actual = await settings.mcpPresets(); assert.deepEqual(actual, JSON.parse(output)); assert.equal(await readFile(path, 'utf8'), before); assert.doesNotMatch(JSON.stringify(actual), /SYNTH_MCP_(?:VALUE|ENVIRONMENT)_PRIVATE/); compared++;
+      } finally { await settings.drain(); }
+    }
+    t.diagnostic(`${compared} complete actual Python built-in/environment catalogs compared across ${metadata.presets.length} preset definitions; no live connection owner`);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

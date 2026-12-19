@@ -79,7 +79,7 @@ export class GatewaySettings {
       return result;
     });
   }
-  mcpPresets(): Promise<ConfigObject> { return this.#configuration.run(settingsMcpPresets); }
+  mcpPresets(): Promise<ConfigObject> { return this.#configuration.run(config => settingsMcpPresets(config, this.#configuration.environment)); }
   migrateModels(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
     if (Object.keys(payload).length) return Promise.reject(new GatewayReadError(400, 'model migration accepts no options'));

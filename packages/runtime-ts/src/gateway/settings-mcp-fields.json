@@ -1,0 +1,906 @@
+{
+  "browserbase": [
+    {
+      "name": "browserbase_api_key",
+      "label": "Browserbase API key",
+      "target": [
+        "url_param",
+        "browserbaseApiKey"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "BROWSERBASE_API_KEY",
+      "placeholder": "bb_live_...",
+      "value_prefix": ""
+    }
+  ],
+  "playwright": [],
+  "context7": [
+    {
+      "name": "context7_api_key",
+      "label": "Context7 API key",
+      "target": [
+        "arg",
+        "--api-key"
+      ],
+      "secret": true,
+      "required": false,
+      "env_var": "CONTEXT7_API_KEY",
+      "placeholder": "ctx7_...",
+      "value_prefix": ""
+    }
+  ],
+  "firecrawl": [],
+  "parallel-search": [],
+  "exa": [],
+  "microsoft-learn": [],
+  "aws-docs": [],
+  "brave-search": [
+    {
+      "name": "brave_api_key",
+      "label": "Brave Search API key",
+      "target": [
+        "env",
+        "BRAVE_API_KEY"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "BRAVE_API_KEY",
+      "placeholder": "BSA...",
+      "value_prefix": ""
+    }
+  ],
+  "postman": [
+    {
+      "name": "postman_api_key",
+      "label": "Postman API key",
+      "target": [
+        "env",
+        "POSTMAN_API_KEY"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "POSTMAN_API_KEY",
+      "placeholder": "PMAK-...",
+      "value_prefix": ""
+    }
+  ],
+  "figma": [],
+  "xmind": [],
+  "notion": [],
+  "linear": [],
+  "github": [
+    {
+      "name": "github_token",
+      "label": "GitHub token",
+      "target": [
+        "env",
+        "GITHUB_PERSONAL_ACCESS_TOKEN"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "GITHUB_PERSONAL_ACCESS_TOKEN",
+      "placeholder": "ghp_...",
+      "value_prefix": ""
+    }
+  ],
+  "supabase": [
+    {
+      "name": "supabase_access_token",
+      "label": "Supabase access token",
+      "target": [
+        "env",
+        "SUPABASE_ACCESS_TOKEN"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "SUPABASE_ACCESS_TOKEN",
+      "placeholder": "sbp_...",
+      "value_prefix": ""
+    }
+  ],
+  "stripe": [],
+  "monday": [],
+  "clickup": [],
+  "todoist": [],
+  "airtable": [],
+  "miro": [],
+  "whimsical": [],
+  "supabase-remote": [],
+  "neon": [],
+  "vercel": [],
+  "render": [
+    {
+      "name": "render_api_key",
+      "label": "Render API key",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "RENDER_API_KEY",
+      "placeholder": "rnd_...",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "railway": [],
+  "wordpress-com": [],
+  "webflow": [],
+  "wix": [],
+  "granola": [],
+  "fireflies": [],
+  "otter": [],
+  "plaud": [],
+  "read-ai": [],
+  "superhuman-mail": [],
+  "calendly": [],
+  "attio": [],
+  "close": [],
+  "apollo": [],
+  "ashby": [],
+  "gusto": [],
+  "ramp": [],
+  "mercury": [],
+  "higgsfield": [],
+  "openart": [],
+  "runway": [],
+  "posthog": [],
+  "amplitude": [],
+  "statsig": [],
+  "hex": [],
+  "motherduck": [],
+  "consensus": [],
+  "scite": [],
+  "tavily": [],
+  "atlassian": [],
+  "trello": [],
+  "readwise": [],
+  "github-remote": [
+    {
+      "name": "github_token",
+      "label": "GitHub personal access token",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "GITHUB_PERSONAL_ACCESS_TOKEN",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "coda": [
+    {
+      "name": "coda_token",
+      "label": "Coda MCP token",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "CODA_MCP_TOKEN",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "deepnote": [
+    {
+      "name": "deepnote_api_key",
+      "label": "Deepnote workspace API key",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "DEEPNOTE_API_KEY",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "hunter": [
+    {
+      "name": "hunter_api_key",
+      "label": "Hunter API key",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "HUNTER_API_KEY",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "ahrefs": [
+    {
+      "name": "ahrefs_mcp_key",
+      "label": "Ahrefs MCP key",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "AHREFS_MCP_KEY",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "agentmail": [
+    {
+      "name": "agentmail_api_key",
+      "label": "AgentMail API key",
+      "target": [
+        "header",
+        "x-api-key"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "AGENTMAIL_API_KEY",
+      "placeholder": "Paste your token",
+      "value_prefix": ""
+    }
+  ],
+  "similarweb": [
+    {
+      "name": "similarweb_api_key",
+      "label": "Similarweb API key",
+      "target": [
+        "header",
+        "api-key"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "SIMILARWEB_API_KEY",
+      "placeholder": "Paste your token",
+      "value_prefix": ""
+    }
+  ],
+  "instacart": [
+    {
+      "name": "instacart_api_key",
+      "label": "Instacart Developer Platform API key",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "INSTACART_API_KEY",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "datadog": [
+    {
+      "name": "mcp_url",
+      "label": "MCP server URL",
+      "target": [
+        "url",
+        "url"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": null,
+      "placeholder": "Copy the MCP endpoint for your Datadog site",
+      "value_prefix": ""
+    },
+    {
+      "name": "datadog_access_token",
+      "label": "Datadog personal or service access token",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "DATADOG_ACCESS_TOKEN",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "digitalocean": [
+    {
+      "name": "mcp_url",
+      "label": "MCP server URL",
+      "target": [
+        "url",
+        "url"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": null,
+      "placeholder": "https://apps.mcp.digitalocean.com/mcp",
+      "value_prefix": ""
+    },
+    {
+      "name": "digitalocean_token",
+      "label": "DigitalOcean API token",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "DIGITALOCEAN_API_TOKEN",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "metabase": [
+    {
+      "name": "mcp_url",
+      "label": "MCP server URL",
+      "target": [
+        "url",
+        "url"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": null,
+      "placeholder": "https://your-metabase.example.com/api/metabase-mcp",
+      "value_prefix": ""
+    }
+  ],
+  "sigma": [
+    {
+      "name": "mcp_url",
+      "label": "MCP server URL",
+      "target": [
+        "url",
+        "url"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": null,
+      "placeholder": "Copy the Sigma MCP URL from Profile → Integrations",
+      "value_prefix": ""
+    }
+  ],
+  "descript": [
+    {
+      "name": "mcp_url",
+      "label": "MCP server URL",
+      "target": [
+        "url",
+        "url"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": null,
+      "placeholder": "Copy the URL from Settings → Descript MCP",
+      "value_prefix": ""
+    }
+  ],
+  "hugging-face": [
+    {
+      "name": "hugging_face_token",
+      "label": "Hugging Face token (optional)",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": false,
+      "env_var": "HF_TOKEN",
+      "placeholder": "hf_...",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "wolfram": [],
+  "openai-docs": [],
+  "redis-docs": [],
+  "firebase": [],
+  "mongodb": [
+    {
+      "name": "mongodb_connection_string",
+      "label": "MongoDB connection string",
+      "target": [
+        "env",
+        "MDB_MCP_CONNECTION_STRING"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "MDB_MCP_CONNECTION_STRING",
+      "placeholder": "mongodb+srv://user:password@cluster.mongodb.net/database",
+      "value_prefix": ""
+    }
+  ],
+  "clickhouse": [
+    {
+      "name": "clickhouse_host",
+      "label": "ClickHouse host",
+      "target": [
+        "env",
+        "CLICKHOUSE_HOST"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": "CLICKHOUSE_HOST",
+      "placeholder": "your-service.clickhouse.cloud",
+      "value_prefix": ""
+    },
+    {
+      "name": "clickhouse_port",
+      "label": "ClickHouse HTTP port",
+      "target": [
+        "env",
+        "CLICKHOUSE_PORT"
+      ],
+      "secret": false,
+      "required": false,
+      "env_var": "CLICKHOUSE_PORT",
+      "placeholder": "8443",
+      "value_prefix": ""
+    },
+    {
+      "name": "clickhouse_user",
+      "label": "ClickHouse user",
+      "target": [
+        "env",
+        "CLICKHOUSE_USER"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": "CLICKHOUSE_USER",
+      "placeholder": "default",
+      "value_prefix": ""
+    },
+    {
+      "name": "clickhouse_password",
+      "label": "ClickHouse password",
+      "target": [
+        "env",
+        "CLICKHOUSE_PASSWORD"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "CLICKHOUSE_PASSWORD",
+      "placeholder": "Paste your password",
+      "value_prefix": ""
+    }
+  ],
+  "redis": [
+    {
+      "name": "redis_url",
+      "label": "Redis connection URL",
+      "target": [
+        "arg",
+        "--url"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "REDIS_URL",
+      "placeholder": "rediss://default:password@your-redis-host:6379/0",
+      "value_prefix": ""
+    }
+  ],
+  "dbt": [
+    {
+      "name": "dbt_host",
+      "label": "dbt account hostname",
+      "target": [
+        "env",
+        "DBT_HOST"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": "DBT_HOST",
+      "placeholder": "your-account.us1.dbt.com",
+      "value_prefix": ""
+    }
+  ],
+  "google-workspace": [
+    {
+      "name": "google_client_id",
+      "label": "Google OAuth client ID",
+      "target": [
+        "env",
+        "GOOGLE_OAUTH_CLIENT_ID"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": "GOOGLE_OAUTH_CLIENT_ID",
+      "placeholder": "your-client.apps.googleusercontent.com",
+      "value_prefix": ""
+    },
+    {
+      "name": "google_client_secret",
+      "label": "Google OAuth client secret",
+      "target": [
+        "env",
+        "GOOGLE_OAUTH_CLIENT_SECRET"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "GOOGLE_OAUTH_CLIENT_SECRET",
+      "placeholder": "Paste your client secret",
+      "value_prefix": ""
+    }
+  ],
+  "microsoft-365": [],
+  "adobe-express-docs": [],
+  "klaviyo": [],
+  "windsor": [],
+  "gong": [],
+  "magicpath": [],
+  "wisdom": [],
+  "mixpanel": [],
+  "heygen": [],
+  "tinyfish": [],
+  "vanta": [],
+  "omni": [],
+  "metricool": [],
+  "supermetrics": [],
+  "resend": [],
+  "smartsheet": [
+    {
+      "name": "smartsheet_token",
+      "label": "Smartsheet API token",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "SMARTSHEET_API_TOKEN",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "lusha": [
+    {
+      "name": "lusha_api_key",
+      "label": "Lusha API key",
+      "target": [
+        "header",
+        "x-api-key"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "LUSHA_API_KEY",
+      "placeholder": "Paste your token",
+      "value_prefix": ""
+    }
+  ],
+  "semrush": [
+    {
+      "name": "semrush_api_key",
+      "label": "Semrush API key",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "SEMRUSH_API_KEY",
+      "placeholder": "Paste your token",
+      "value_prefix": "Apikey "
+    }
+  ],
+  "blockscout": [
+    {
+      "name": "blockscout_api_key",
+      "label": "Blockscout PRO API key",
+      "target": [
+        "header",
+        "Blockscout-MCP-Pro-Api-Key"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "BLOCKSCOUT_PRO_API_KEY",
+      "placeholder": "Paste your token",
+      "value_prefix": ""
+    }
+  ],
+  "snowflake": [
+    {
+      "name": "snowflake_mcp_url",
+      "label": "MCP server URL",
+      "target": [
+        "url",
+        "url"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": null,
+      "placeholder": "https://org-account.snowflakecomputing.com/api/v2/databases/db/schemas/schema/mcp-servers/server",
+      "value_prefix": ""
+    },
+    {
+      "name": "snowflake_token",
+      "label": "Snowflake programmatic access token",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "SNOWFLAKE_PAT",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "parallel-task": [
+    {
+      "name": "parallel_api_key",
+      "label": "Parallel API key",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "PARALLEL_API_KEY",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "zoho-crm": [
+    {
+      "name": "zoho_mcp_url",
+      "label": "MCP server URL",
+      "target": [
+        "url",
+        "url"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": null,
+      "placeholder": "https://your-server.zohomcp.in/mcp/server-id/message",
+      "value_prefix": ""
+    }
+  ],
+  "azure": [],
+  "tableau": [
+    {
+      "name": "tableau_server",
+      "label": "Tableau server URL",
+      "target": [
+        "env",
+        "SERVER"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": "SERVER",
+      "placeholder": "https://your-site.online.tableau.com",
+      "value_prefix": ""
+    },
+    {
+      "name": "tableau_site",
+      "label": "Tableau site name",
+      "target": [
+        "env",
+        "SITE_NAME"
+      ],
+      "secret": false,
+      "required": false,
+      "env_var": "SITE_NAME",
+      "placeholder": "your-site",
+      "value_prefix": ""
+    },
+    {
+      "name": "tableau_pat_name",
+      "label": "Personal access token name",
+      "target": [
+        "env",
+        "PAT_NAME"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": "PAT_NAME",
+      "placeholder": "nanobot",
+      "value_prefix": ""
+    },
+    {
+      "name": "tableau_pat_value",
+      "label": "Personal access token",
+      "target": [
+        "env",
+        "PAT_VALUE"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "PAT_VALUE",
+      "placeholder": "",
+      "value_prefix": ""
+    }
+  ],
+  "bigquery": [
+    {
+      "name": "bigquery_project",
+      "label": "Google Cloud project ID",
+      "target": [
+        "env",
+        "BIGQUERY_PROJECT"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": "BIGQUERY_PROJECT",
+      "placeholder": "your-project",
+      "value_prefix": ""
+    }
+  ],
+  "salesforce": [],
+  "shopify-dev": [],
+  "aws": [
+    {
+      "name": "aws_profile",
+      "label": "AWS profile (optional)",
+      "target": [
+        "env",
+        "AWS_PROFILE"
+      ],
+      "secret": false,
+      "required": false,
+      "env_var": "AWS_PROFILE",
+      "placeholder": "default",
+      "value_prefix": ""
+    }
+  ],
+  "alation": [
+    {
+      "name": "alation_url",
+      "label": "Alation instance URL",
+      "target": [
+        "env",
+        "ALATION_BASE_URL"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": "ALATION_BASE_URL",
+      "placeholder": "https://your-instance.alationcloud.com",
+      "value_prefix": ""
+    },
+    {
+      "name": "alation_client_id",
+      "label": "Alation service-account client ID",
+      "target": [
+        "env",
+        "ALATION_CLIENT_ID"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": "ALATION_CLIENT_ID",
+      "placeholder": "",
+      "value_prefix": ""
+    },
+    {
+      "name": "alation_client_secret",
+      "label": "Alation service-account client secret",
+      "target": [
+        "env",
+        "ALATION_CLIENT_SECRET"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "ALATION_CLIENT_SECRET",
+      "placeholder": "",
+      "value_prefix": ""
+    }
+  ],
+  "wispr-flow": [],
+  "gitbook": [],
+  "floot": [],
+  "clay": [],
+  "wpwriter": [],
+  "wpvibe": [],
+  "vidiq": [],
+  "caliber": [],
+  "coros": [],
+  "namecheap": [],
+  "godaddy": [],
+  "thoughtspot-docs": [],
+  "hostinger-mail": [
+    {
+      "name": "hostinger_token",
+      "label": "Hostinger API token",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "HOSTINGER_API_TOKEN",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "gsc-wizard": [
+    {
+      "name": "gsc_api_key",
+      "label": "GSC Wizard API key",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "GSC_WIZARD_API_KEY",
+      "placeholder": "gscw_live_...",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "pocket": [
+    {
+      "name": "pocket_api_key",
+      "label": "Pocket API key",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "POCKET_API_KEY",
+      "placeholder": "pk_...",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "expedia": [
+    {
+      "name": "expedia_api_key",
+      "label": "Expedia API key",
+      "target": [
+        "env",
+        "EXPEDIA_API_KEY"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "EXPEDIA_API_KEY",
+      "placeholder": "Paste your API key",
+      "value_prefix": ""
+    }
+  ],
+  "legal-data-hunter": [],
+  "ringcentral": [],
+  "ubersuggest": [],
+  "talarion": [
+    {
+      "name": "talarion_api_key",
+      "label": "Talarion workspace API key",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "TALARION_API_KEY",
+      "placeholder": "tlrn_...",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "databricks": [
+    {
+      "name": "databricks_mcp_url",
+      "label": "MCP service URL",
+      "target": [
+        "url",
+        "url"
+      ],
+      "secret": false,
+      "required": true,
+      "env_var": null,
+      "placeholder": "https://your-workspace/ai-gateway/mcp-services/system.ai.genie_one_mcp",
+      "value_prefix": ""
+    },
+    {
+      "name": "databricks_token",
+      "label": "Databricks access token",
+      "target": [
+        "header",
+        "Authorization"
+      ],
+      "secret": true,
+      "required": true,
+      "env_var": "DATABRICKS_TOKEN",
+      "placeholder": "Paste your token",
+      "value_prefix": "Bearer "
+    }
+  ],
+  "ticktick": []
+}
