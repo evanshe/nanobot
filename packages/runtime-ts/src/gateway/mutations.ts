@@ -42,6 +42,10 @@ export class GatewayMutations {
       const task = Promise.resolve().then(async (): Promise<ConfigObject> => {
         try {
           return await this.#admission.withActivity(async () => {
+          if (action === 'settings.agent.update') {
+            if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
+            return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateAgent(payload) };
+          }
           if (action === 'settings.model_configuration.update') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateModel(payload) };
