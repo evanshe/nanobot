@@ -31,5 +31,5 @@ export async function startInternalWebUIBridge(runtime: Awaited<ReturnType<typeo
     });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); }); const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing bridge address'); url = `http://127.0.0.1:${address.port}`;
-  return { url, async close() { closed = true; const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); for (const connection of sockets.clients) connection.terminate(); await new Promise<void>(resolve => sockets.close(() => resolve())); await Promise.allSettled([...disconnects]); server.closeAllConnections(); await stopped; } };
+  return { url, disconnectAll() { for (const connection of sockets.clients) connection.close(1012, 'synthetic missed-stream reconnect'); }, async close() { closed = true; const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); for (const connection of sockets.clients) connection.terminate(); await new Promise<void>(resolve => sockets.close(() => resolve())); await Promise.allSettled([...disconnects]); server.closeAllConnections(); await stopped; } };
 }

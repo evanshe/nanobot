@@ -39,8 +39,12 @@ try {
   await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await until(() => outbound.some(frame => frame.type === 'new_chat'));
   if (args.internal) {
-    await until(() => inbound.some(frame => frame.event === 'turn_end'));
+    await until(async () => (await call('Runtime.evaluate', { expression: `document.getElementById('root')?.innerText.includes('synthetic browser ans')`, returnByValue: true })).result.value);
+    const initialReady = inbound.filter(frame => frame.event === 'ready').length; console.log(JSON.stringify({ stage5Phase: 'disconnect' }));
+    await until(() => inbound.filter(frame => frame.event === 'ready').length > initialReady);
     await until(async () => (await call('Runtime.evaluate', { expression: `document.getElementById('root')?.innerText.includes('synthetic browser answer')`, returnByValue: true })).result.value);
+    assert.equal(inbound.filter(frame => frame.event === 'turn_end').length, 0); assert.equal(inbound.filter(frame => frame.event === 'stream_end').length, 0);
+    assert.equal(inbound.filter(frame => frame.event === 'delta').map(frame => frame.text).join(''), 'synthetic browser ans');
     const readyCount = inbound.filter(frame => frame.event === 'ready').length;
     await call('Page.reload', { ignoreCache: true }); await until(() => inbound.filter(frame => frame.event === 'ready').length > readyCount);
     await until(async () => (await call('Runtime.evaluate', { expression: `document.getElementById('root')?.innerText.includes('synthetic browser answer')`, returnByValue: true })).result.value);
@@ -48,5 +52,5 @@ try {
   } else await until(() => inbound.some(frame => frame.event === 'error' && frame.detail === 'gateway action is not implemented'));
   assert.deepEqual(external, []); assert.ok(assets.length > 0); assert.ok(assets.every(asset => new URL(asset).origin === new URL(local).origin)); assert.ok(requests.some(url => new URL(url).pathname === '/webui/bootstrap'));
   assert.ok(requests.every(url => !url.startsWith('http') || [new URL(local).origin, new URL(args.gateway).origin].includes(new URL(url).origin)));
-  console.log(JSON.stringify({ localAssets: assets.length, ready: true, ...(args.internal ? { displayedAnswer: true, reloadRecovered: true } : { rejectedAction: 'new_chat' }), externalRequests: 0, dataPaths: [...new Set(requests.filter(url => /^\/(api|webui)\//.test(new URL(url).pathname)).map(url => new URL(url).pathname))], outboundShapes: outbound.filter(frame => frame.type).map(frame => ({ type: frame.type, ...(typeof frame.action === 'string' ? { action: frame.action } : {}), fields: Object.keys(frame) })) }));
+  console.log(JSON.stringify({ localAssets: assets.length, ready: true, ...(args.internal ? { displayedAnswer: true, automaticReconnectRecovered: true, missedTerminal: true, reloadRecovered: true } : { rejectedAction: 'new_chat' }), externalRequests: 0, dataPaths: [...new Set(requests.filter(url => /^\/(api|webui)\//.test(new URL(url).pathname)).map(url => new URL(url).pathname))], outboundShapes: outbound.filter(frame => frame.type).map(frame => ({ type: frame.type, ...(typeof frame.action === 'string' ? { action: frame.action } : {}), fields: Object.keys(frame) })) }));
 } finally { socket?.close(); if (chromium && chromium.exitCode === null && chromium.signalCode === null) { const stopped = new Promise(resolve => chromium.once('close', resolve)); chromium.kill('SIGTERM'); await stopped; } await server.close(); }
