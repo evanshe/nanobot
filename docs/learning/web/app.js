@@ -22,6 +22,9 @@ const paths = {
 const icon = name => `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[name]}"/></svg>`;
 document.querySelectorAll('[data-icon]').forEach(el => el.insertAdjacentHTML('afterbegin', icon(el.dataset.icon)));
 
+const courses = window.LEARN.courses;
+const route = day => day === 1 ? '#lesson' : day === 2 ? '#startup' : '#lesson-' + day;
+let currentDay = 2;
 const key = 'nanobot.learn.v1';
 let state = { week: 0, done: [] };
 function memoryOnly() { $('storage').textContent = '存储不可用，进度仅本次有效'; }
@@ -60,8 +63,8 @@ $('week-switch').innerHTML = ['上一周','下一周'].map((label,i) =>
 
 function refreshProgress() {
   const count = weeks.reduce((sum, week) => sum + completed(week), 0);
-  $('finish2').disabled = state.done.includes(2);
-  $('finish2').textContent = state.done.includes(2) ? '第二天已完成' : '标记第二天完成';
+  $('finish2').disabled = state.done.includes(currentDay);
+  $('finish2').textContent = state.done.includes(currentDay) ? `第 ${currentDay} 天已完成` : `标记第 ${currentDay} 天完成`;
   $('total').value = count;
   $('percent').textContent = Math.round(count / 30 * 100) + '%';
   $('count').textContent = `已完成 ${count} / 30 项任务`;
@@ -95,7 +98,7 @@ function selectWeek(index) {
         <label for="day-${id}"><span>DAY ${String(id).padStart(2,'0')}</span>${title}</label>
         <p>${html}</p>
       </div>
-      ${id === 1 ? `<a href="#lesson" aria-label="进入第一课">${icon('arrow')}</a>` : ''}
+      ${id <= 10 ? `<a href="${route(id)}" class="open-course">第 ${id} 课 ${icon('arrow')}</a>` : ''}
     </div>`).join('');
   refreshProgress();
 }
@@ -142,13 +145,14 @@ $('graph').innerHTML = `
     `<button class="node" data-node="${i}">${icon(symbol)}<b>${name}</b><span>${desc}</span></button>`).join('');
 
 function inspectNode(i) {
+  const day = [2, 3, 10, 6, 4, 7, 1, 5, 9][i];
   const [name, desc, symbol, row, definition] = modules[i];
   const {question,first,then,verify} = map[row];
   document.querySelectorAll('.node').forEach((n,j) => n.setAttribute('aria-pressed', i === j));
   $('inspector').innerHTML = `<div class="eyebrow">${icon(symbol)}${desc}</div>
     <h2>${name}</h2><p>${definition}</p><h3>${question}</h3>
     <dl><dt>先打开</dt><dd>${first}</dd><dt>再追踪</dt><dd>${then}</dd><dt>动手验证</dt><dd>${verify}</dd></dl>
-    <a class="btn" href="#lesson">进入第一课 ${icon('arrow')}</a>`;
+    <a class="btn" href="${route(day)}">进入第 ${day} 课 ${icon('arrow')}</a>`;
 }
 document.querySelectorAll('.node').forEach((button,i) => button.onclick = () => {
   inspectNode(i);
@@ -257,19 +261,41 @@ $('play').onclick = () => {
   }
   renderTrace();
 };
-const stopStartup = mountStartup($('startup-lab'), window.LEARN.startup, window.LEARN.sourceUrl);
-$('practice').innerHTML = window.LEARN.startup.practice;
-$('finish2').onclick = () => complete(2,true);
+const picker = $('course-picker');
+picker.add(new Option('01 · 工具调用循环', '#lesson'));
+for (const [day, course] of Object.entries(courses)) {
+  picker.add(new Option(day.padStart(2,'0')+' · '+course.title, route(Number(day))));
+}
+picker.onchange = () => { location.hash = picker.value; };
+let stopCourse;
+function showCourse(day) {
+  currentDay = day;
+  const course = courses[day];
+  picker.value = route(day);
+  $('course-number').textContent = '第 '+day+' 课 / 10';
+  $('course-title').textContent = course.title;
+  $('course-lead').innerHTML = course.lead;
+  $('practice').innerHTML = course.practice;
+  $('previous-course').href = route(day-1);
+  $('previous-course').textContent = '← 第 '+(day-1)+' 课';
+  $('next-course').href = day < 10 ? route(day+1) : '#plan';
+  $('next-course').textContent = day < 10 ? '第 '+(day+1)+' 课 →' : '返回学习计划 →';
+  stopCourse = mountStartup($('startup-lab'), course, window.LEARN.sourceUrl);
+  refreshProgress();
+}
+$('finish2').onclick = () => complete(currentDay,true);
 function navigate() {
-  stopStartup();
-  const page = ['#plan','#map','#lesson','#startup'].includes(location.hash) ? location.hash : '#plan';
+  stopCourse?.();
   pause();
   renderTrace();
+  const day = Object.keys(courses).map(Number).find(n => route(n) === location.hash);
+  const page = day ? '#startup' : ['#map','#lesson'].includes(location.hash) ? location.hash : '#plan';
+  if (day) showCourse(day);
   document.querySelectorAll('nav a').forEach(link => {
     const active = link.hash === page;
     link.setAttribute('aria-current',active ? 'page':'false');
     $(link.hash.slice(1)).hidden = !active;
-    if (active) document.title = link.textContent + ' · nanobot 学习工作台';
+    if (active) document.title = (day ? courses[day].title : link.textContent) + ' · nanobot 学习工作台';
   });
   window.scrollTo(0,0);
 }

@@ -1,5 +1,6 @@
 """Build the offline course from the pinned implementation and its tests."""
 import json
+import re
 import subprocess
 from pathlib import Path
 from textwrap import dedent
@@ -19,7 +20,8 @@ files = {
 
 def snippet(path, start, end, focus):
     lines = files[path][start - 1:end]
-    assert len(lines) == end - start + 1 and start <= focus <= end
+    if not (1 <= start <= focus <= end <= len(files[path]) and files[path][focus-1].strip()):
+        raise ValueError(f"Invalid source focus {path}:{start}-{end}:{focus}")
     return dict(path=path, start=start, end=end, focus=focus, code=dedent("\n".join(lines)))
 
 
@@ -61,29 +63,36 @@ def scenario(i):
     return steps
 
 
-def startup(md):
-    lesson = (BASE / "02-startup.md").read_text()
-    _, rest = lesson.split("## 启动与分发")
-    body, practice = rest.split("## 动手验证")
+def read_reference(ref):
+    module, span, focus = ref.strip().split(":")
+    path = module if "." in module else f"nanobot/{module}.py"
+    if path not in files:
+        files[path] = subprocess.check_output(
+            ["git", "show", f"{REV}:{path}"], cwd=BASE, text=True
+        ).splitlines()
+    start, end = map(int, span.split("-"))
+    return snippet(path, start, end, int(focus))
+
+
+def read_course(md, number):
+    lesson, = BASE.glob(f"{number:02}-*.md")
+    body, practice = lesson.read_text(encoding="utf-8").split("## 动手验证", 1)
+    intro, *sections = re.split(r"^## ", body, flags=re.M)
+    heading, description = intro.split("\n", 1)
     groups = []
-    for section in ("启动与分发" + body).split("## "):
+    for section in sections:
         title, *lines = section.strip().splitlines()
         items = []
         for line in filter(None, lines):
-            name, main, related, text = line[2:].split("｜")
-            sources = []
-            for ref in (main, related):
-                module, span, focus = ref.split(":")
-                path = f"nanobot/{module}.py"
-                if path not in files:
-                    files[path] = subprocess.check_output(
-                        ["git", "show", f"{REV}:{path}"], cwd=BASE, text=True
-                    ).splitlines()
-                start, end = map(int, span.split("-"))
-                sources.append(snippet(path, start, end, int(focus)))
+            name, main, related, text = line.removeprefix("- ").split("｜")
+            sources = [read_reference(ref) for ref in (main, related)]
             items.append(dict(name=name, text=text, sources=sources))
+        if not items:
+            raise ValueError(f"{lesson}: empty section {title}")
         groups.append(dict(title=title, items=items))
-    return dict(groups=groups, practice=md.render("## 动手验证" + practice))
+    return dict(title=heading.split("·", 1)[-1].strip(),
+                lead=md.renderInline(description.strip().split("\n")[0]),
+                groups=groups, practice=md.render("## 动手验证" + practice))
 
 
 def build():
@@ -107,7 +116,7 @@ def build():
             rows.append(dict(zip(("question", "first", "then", "verify"), cells, strict=True)))
     assert len(rows) == 9 and len(weeks) == 6
     lesson = (BASE / "01-tool-loop.md").read_text().split("\n", 1)[1]
-    return dict(startup=startup(md), weeks=weeks, map=rows[1:], sourceUrl=URL, mapHtml=md.render(graph),
+    return dict(courses={n: read_course(md, n) for n in range(2, 11)}, weeks=weeks, map=rows[1:], sourceUrl=URL, mapHtml=md.render(graph),
                 lessonHtml=md.render(lesson), planHtml=md.render(plan.split("### ")[0]),
                 steps=[scenario(i) for i in range(3)])
 

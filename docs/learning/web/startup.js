@@ -50,6 +50,7 @@ function mountStartup(root, course, base) {
     index=i;
     draw();
   }
+  find('.st-phases').replaceChildren();
   groups.forEach((group,i)=>{
     const button = document.createElement('button');
     button.textContent = group.title;
