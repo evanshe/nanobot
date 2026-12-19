@@ -25,6 +25,7 @@ export function shouldFallback(response: ChatResponse): boolean {
   return [...structured, text].some(value => fallbackTokens.some(token => value.includes(token)));
 }
 export type FallbackCandidate = Readonly<{ model: AgentModel; provider: string; modelName: string; preset: string; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; supportsImages?: boolean }>;
+type FallbackRunOptions = AgentRetryOptions & { onFallbackSelected?: (model: string, signal: AbortSignal) => Promise<void> };
 type Terminal = { status?: Extract<AgentEvent, { kind: 'retry_status' }>; message?: Extract<AgentEvent, { kind: 'retry_wait' }> };
 function mergeUsage(left: ChatUsage | null, right: ChatUsage): ChatUsage {
   if (!left) return { ...right };
@@ -40,8 +41,8 @@ export class FallbackAgentModel implements AgentModel {
     for (const candidate of candidates) if (!Number.isSafeInteger(candidate.contextWindowTokens) || candidate.contextWindowTokens <= 0 || !Number.isSafeInteger(candidate.maxTokens) || candidate.maxTokens <= 0) throw new RangeError('Invalid fallback generation budget');
     this.#candidates = Object.freeze(candidates.map(candidate => Object.freeze({ ...candidate }))); this.#attributeSources = options.attributeSources === true; this.#clock = options.clock ?? (() => performance.now()); this.contextWindowTokens = Math.min(...candidates.map(candidate => candidate.contextWindowTokens));
   }
-  withRetry(options: AgentRetryOptions = {}): AgentModel { return { chatStream: (request, callbacks, signal) => options.mode === 'persistent' ? this.#persistent(request, callbacks ?? {}, signal ?? new AbortController().signal, options) : this.#run(request, callbacks ?? {}, signal ?? new AbortController().signal, options) }; }
-  async #persistent(request: ChatRequest, callbacks: ChatCallbacks, signal: AbortSignal, options: AgentRetryOptions): Promise<ChatResponse> {
+  withRetry(options: FallbackRunOptions = {}): AgentModel { return { chatStream: (request, callbacks, signal) => options.mode === 'persistent' ? this.#persistent(request, callbacks ?? {}, signal ?? new AbortController().signal, options) : this.#run(request, callbacks ?? {}, signal ?? new AbortController().signal, options) }; }
+  async #persistent(request: ChatRequest, callbacks: ChatCallbacks, signal: AbortSignal, options: FallbackRunOptions): Promise<ChatResponse> {
     let attempts = 0, usage: ChatUsage | null = null;
     const model: AgentModel = { chatStream: async (wire, deltas, abort) => { const response = await this.#run(wire, deltas ?? {}, abort ?? signal, { ...options, mode: 'standard', terminalEvents: false }); attempts += response.request_count ?? 0; if (response.usage) usage = mergeUsage(usage, response.usage); return response; } };
     const recover = callbacks.onStreamRecover ?? options.onStreamRecover;
@@ -50,7 +51,7 @@ export class FallbackAgentModel implements AgentModel {
     return { ...response, request_count: attempts, usage: aggregate ? { ...aggregate, request_count: attempts, context_tokens: response.usage?.context_tokens ?? aggregate.context_tokens } : null };
   }
   chatStream(request: ChatRequest, callbacks: ChatCallbacks = {}, signal = new AbortController().signal): Promise<ChatResponse> { return this.#run(request, callbacks, signal, {}); }
-  async #run(request: ChatRequest, callbacks: ChatCallbacks, signal: AbortSignal, options: AgentRetryOptions & { terminalEvents?: boolean }): Promise<ChatResponse> {
+  async #run(request: ChatRequest, callbacks: ChatCallbacks, signal: AbortSignal, options: FallbackRunOptions & { terminalEvents?: boolean }): Promise<ChatResponse> {
     const events = options.events ?? NO_EVENTS; let streamed = false, suppressContent = false, attempts = 0, usage: ChatUsage | null = null, last: ChatResponse | null = null, primaryTerminal: Terminal = {}, lastTerminal: Terminal = {}; let primaryAttempted = false, primaryErrorKind: string | null = null;
     const recover = callbacks.onStreamRecover ?? options.onStreamRecover;
     const resetStream = async () => { streamed = false; if (recover) await recover(); else suppressContent = true; };
@@ -87,6 +88,7 @@ export class FallbackAgentModel implements AgentModel {
       if (last.finish_reason !== 'error') {
         if (index === 0) { this.#failures = 0; this.#trippedAt = null; }
         else if (!this.#attributeSources) { try { await events.emit({ kind: 'response_source', source: { provider: candidate.provider, model: candidate.modelName, preset: candidate.preset, fallback: true } }, signal); } catch (error) { signal.throwIfAborted(); console.warn('Could not notify fallback model selection'); } }
+        if (index && options.onFallbackSelected) { try { await options.onFallbackSelected(candidate.modelName, signal); } catch (error) { signal.throwIfAborted(); console.warn('Could not notify fallback model selection'); } }
         return finish({ ...last, ...(index ? { is_fallback: true } : {}) });
       }
       if (index === 0) {

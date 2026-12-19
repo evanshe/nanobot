@@ -42,10 +42,10 @@ function inputMetadata(message: InboundMessage): ConfigObject {
   if (Array.isArray(message.metadata.local_media_paths)) result.local_media_paths = structuredClone(message.metadata.local_media_paths);
   return result;
 }
-type RoutedOperationEvent = EventMap['stream_delta' | 'stream_end' | 'model_request' | 'recovery_state' | 'response_source' | 'retry_status' | 'progress' | 'file_edit' | 'context_compaction' | 'retry_wait'];
+type RoutedOperationEvent = EventMap['turn_model_updated' | 'stream_delta' | 'stream_end' | 'model_request' | 'recovery_state' | 'response_source' | 'retry_status' | 'progress' | 'file_edit' | 'context_compaction' | 'retry_wait'];
 function routable(event: AgentEvent, message: InboundMessage, streaming: boolean): event is RoutedOperationEvent {
   if (['stream_delta', 'stream_end'].includes(event.kind)) return streaming;
-  if (['model_request', 'recovery_state', 'response_source', 'retry_status'].includes(event.kind)) return message.channel === 'websocket';
+  if (['turn_model_updated', 'model_request', 'recovery_state', 'response_source', 'retry_status'].includes(event.kind)) return message.channel === 'websocket';
   return ['progress', 'file_edit', 'context_compaction', 'retry_wait'].includes(event.kind);
 }
 export class AgentLoopCancellation extends Error {
@@ -297,7 +297,7 @@ export class AgentLoop {
         await state.checkpointView(draft, record);
         for (const id of preceding.consumedFollowupIds) { const entry = injectedEntries.get(id); if (entry) entry.durable = true; }
       };
-      const retry = { ...this.#options.retry, events: runnerEvents }, model = runtime.model instanceof FallbackAgentModel ? runtime.model.withRetry(retry) : new RetryingAgentModel(runtime.model, retry);
+      const retry = { ...this.#options.retry, events: runnerEvents }, model = runtime.model instanceof FallbackAgentModel ? runtime.model.withRetry({ ...retry, onFallbackSelected: async (model, signal) => { await runnerEvents.emit({ kind: 'turn_model_updated', model, modelPreset: runtime.modelPreset, fallback: true }, signal); } }) : new RetryingAgentModel(runtime.model, retry);
       const result = await new AgentRunner().run({ initialMessages: transcript, model, modelName: runtime.modelName, tools, maxIterations: this.#options.maxIterations ?? 40, maxToolResultChars: this.#options.maxToolResultChars ?? 65536, maxTokens: runtime.maxTokens, temperature: runtime.temperature, reasoningEffort: runtime.reasoningEffort, contextWindowTokens: runtime.contextWindowTokens, sessionKey: key, events: runnerEvents, onCheckpoint: checkpoint, injectionCallback: inject, acceptedHistoryBoundary: 1 + history.length, activeSummary: object(draft.metadata._last_summary) && typeof draft.metadata._last_summary.text === 'string' ? draft.metadata._last_summary.text : null, consolidateHistory: this.#options.consolidateHistory, buildSummaryTranscript: async summary => [{ role: 'system', content: await context.buildSystemPrompt(contextOptions, { text: summary, last_active: localTimestamp() }) }] }, signal);
       const latency = Math.max(0, Math.trunc(performance.now() - started)), skip = options.resume ? transcript.length : transcript.length - (early ? 0 : 1);
       const boundaries = await persistAgentMessages(draft, result.messages.slice(skip), { dataDirectory, latencyMs: latency, storeImages: !ephemeral });
