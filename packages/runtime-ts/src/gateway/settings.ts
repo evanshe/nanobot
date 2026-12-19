@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { settingsPairing } from './settings-pairing.ts';
 import { settingsCliApps } from './settings-cli.ts';
 import { settingsMcpPresets } from './settings-mcp.ts';
 import { saveConfig } from '../config/index.ts';
@@ -80,6 +81,7 @@ export class GatewaySettings {
       return result;
     });
   }
+  pairing(): Promise<ConfigObject> { return this.#configuration.run(config => settingsPairing(config)); }
   cliApps(query: URLSearchParams): Promise<ConfigObject> { query = new URLSearchParams(query); return this.#configuration.run(config => settingsCliApps(config, query, this.#configuration.environment)); }
   mcpPresets(): Promise<ConfigObject> { return this.#configuration.run(config => settingsMcpPresets(config, this.#configuration.environment)); }
   migrateModels(payload: ConfigObject): Promise<ConfigObject> {

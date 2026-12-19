@@ -1,30 +1,19 @@
 import { constants } from 'node:fs';
-import { lstat, open, access, stat, realpath } from 'node:fs/promises';
+import { lstat, access, stat } from 'node:fs/promises';
 import { join, delimiter, isAbsolute } from 'node:path';
 import type { Configuration, ConfigObject } from '../config/index.ts';
 import { object } from '../config/decoder.ts';
 import { GatewayReadError } from './reads.ts';
 import { stripPythonWhitespace } from '../agent/skills.ts';
+import { readInstanceJson } from './settings-local-json.ts';
 import metadata from './settings-cli-brands.json' with { type: 'json' };
 const unsupported = () => new GatewayReadError(501, 'CLI app read requires an unimplemented integration owner');
-async function exists(path: string): Promise<boolean> { try { await lstat(path); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; } }
 async function safeFile(root: string, parts: readonly string[]): Promise<boolean> {
   let path = root;
   for (const [index, part] of parts.entries()) { path = join(path, part); let info; try { info = await lstat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; } if (info.isSymbolicLink()) throw unsupported(); if (index === parts.length - 1) return info.isFile(); if (!info.isDirectory()) return false; }
   return false;
 }
-async function readSaved(config: Configuration, filename: string): Promise<ConfigObject | undefined> {
-  const directory = join(config.runtimeDataDir, 'cli-apps');
-  if (!await exists(directory)) return undefined;
-  const info = await lstat(directory); if (!info.isDirectory() || info.isSymbolicLink()) throw unsupported();
-  let file; try { file = await open(join(directory, filename), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; if ((error as NodeJS.ErrnoException).code === 'ELOOP') throw unsupported(); throw error; }
-  try {
-    if (process.platform !== 'linux' || await realpath(`/proc/self/fd/${file.fd}`) !== join(await realpath(config.runtimeDataDir), 'cli-apps', filename)) throw unsupported();
-    const info = await file.stat(); if (!info.isFile() || info.size > 1024 * 1024) throw unsupported();
-    const bytes = Buffer.alloc(1024 * 1024 + 1); let size = 0; while (size < bytes.length) { const read = await file.read(bytes, size, bytes.length - size, size); if (!read.bytesRead) break; size += read.bytesRead; } if (size > 1024 * 1024) throw unsupported();
-    let raw: unknown; try { raw = JSON.parse(bytes.subarray(0, size).toString()); } catch { throw unsupported(); } if (!object(raw)) throw unsupported(); return raw;
-  } finally { await file.close(); }
-}
+const readSaved = (config: Configuration, filename: string): Promise<ConfigObject | undefined> => readInstanceJson(config, ['cli-apps', filename]);
 async function installed(config: Configuration): Promise<ConfigObject> { const raw = await readSaved(config, 'installed.json'); return raw ? object(raw.apps) ? raw.apps : raw : {}; }
 async function cachedApps(config: Configuration): Promise<{ apps: Map<string, ConfigObject>; fresh: boolean; updated: string | null }> {
   const apps = new Map<string, ConfigObject>(); let rows = 0, fresh = true; const updated: string[] = [];
