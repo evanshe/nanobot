@@ -61,5 +61,5 @@ export class GatewaySidebarState {
     if (Object.hasOwn(raw, 'archived_keys')) { const target = list(raw.archived_keys); if (!isDeepStrictEqual([...target].sort(), [...archived].sort())) archived = await this.#state.setArchivedKeys(target); }
     return { ...preferences, archived_keys: archived };
   }); }
-  async drain(): Promise<void> { await this.#tail; }
+  async drain(): Promise<void> { await Promise.allSettled([this.#tail]); }
 }

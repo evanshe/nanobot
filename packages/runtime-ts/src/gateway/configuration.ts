@@ -8,5 +8,5 @@ export class GatewayConfiguration {
   run<T>(operation: (config: Configuration) => T | Promise<T>): Promise<T> {
     const task = this.#tail.catch(() => {}).then(async () => operation(await loadConfig(this.#path, this.#options))); this.#tail = task; return task;
   }
-  async drain(): Promise<void> { await this.#tail; }
+  async drain(): Promise<void> { await Promise.allSettled([this.#tail]); }
 }

@@ -3,6 +3,7 @@ import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import type { RuntimeAdmission } from '../bus/admission.ts';
 import { WorkspaceScopeError } from '../security/workspace.ts';
+import type { GatewaySkills } from './skills.ts';
 import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import { RuntimeMaintenanceError } from '../bus/admission.ts';
@@ -16,11 +17,11 @@ function canonical(value: Json): Json {
 }
 /** Internal trusted-WebUI request owner; deliberately not wired to the incomplete listener. */
 export class GatewayMutations {
-  readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #workspaces?: GatewayWorkspaces; readonly #hasAutomations: (key: string) => Promise<boolean>;
+  readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #workspaces?: GatewayWorkspaces; readonly #skills?: GatewaySkills; readonly #hasAutomations: (key: string) => Promise<boolean>;
   readonly #operations = new Map<string, Operation>();
   readonly #now: () => number;
-  constructor(chat: GatewayChat, options: { admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
-  async request(trustedWebui: boolean, envelope: ConfigObject): Promise<ConfigObject> {
+  constructor(chat: GatewayChat, options: { admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
+  async request(trustedWebui: boolean, envelope: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<ConfigObject> {
     const request = envelope.request_id;
     if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
     const failure = (status: number, message: string): ConfigObject => ({ event: 'webui_response', request_id: request, ok: false, error: { status, message } });
@@ -38,6 +39,11 @@ export class GatewayMutations {
       const task = Promise.resolve().then(async (): Promise<ConfigObject> => {
         try {
           return await this.#admission.withActivity(async () => {
+          if (action === 'skill.update' || action === 'skill.delete') {
+            if (!this.#skills) throw new GatewayReadError(503, 'skill owner unavailable');
+            const result = action === 'skill.update' ? await this.#skills.update(payload) : await this.#skills.delete(payload, authority.localBrowser === true);
+            return { event: 'webui_response', request_id: request, ok: true, result };
+          }
           if (action === 'workspace.favorite' || action === 'workspace.resolve_project') {
             if (!this.#workspaces) throw new GatewayReadError(503, 'workspace owner unavailable');
             const result = action === 'workspace.favorite' ? await this.#workspaces.favorite(payload) : await this.#workspaces.resolveProject(payload);

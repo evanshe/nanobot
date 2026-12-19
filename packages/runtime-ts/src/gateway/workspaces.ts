@@ -75,5 +75,5 @@ export class GatewayWorkspaces {
       return { path, parent: path === parse(path).root ? null : dirname(path), entries: entries.slice(0, 500), partial, truncated: entries.length > 500, ...system() };
     } catch (error) { if (signal?.aborted) throw signal.reason; throw new GatewayReadError((error as NodeJS.ErrnoException).code === 'EACCES' ? 403 : 400, (error as NodeJS.ErrnoException).code === 'EACCES' ? 'directory is not accessible' : 'directory was not found or could not be listed'); }
   }
-  async drain(): Promise<void> { await this.#tail; }
+  async drain(): Promise<void> { await Promise.allSettled([this.#tail]); }
 }

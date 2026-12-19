@@ -7,6 +7,7 @@ import type { ConfigObject } from '../config/decoder.ts';
 
 const frontmatter = /^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?/;
 export type SkillDocument = { name: string; path: string; source: 'workspace' | 'plugin' | 'builtin'; content: string; metadata?: ConfigObject };
+export type SkillInspection = { document: SkillDocument; available: boolean; requirements: { bins: string[]; env: string[]; missing_bins: string[]; missing_env: string[] } };
 export type AgentSkillsOptions = {
   workspace: string; builtinDirectory: string; disabled?: readonly string[]; aliases?: Readonly<Record<string, string>>;
   pluginDocuments?: readonly SkillDocument[]; environment?: Readonly<Record<string, string | undefined>>;
@@ -23,10 +24,10 @@ function metadata(content: string): ConfigObject {
 }
 function runtimeMetadata(meta: ConfigObject): ConfigObject {
   let raw = meta.metadata; if (typeof raw === 'string') try { raw = JSON.parse(raw); } catch { return {}; }
-  if (!object(raw)) return {}; const payload = raw.nanobot ?? raw.openclaw; return object(payload) ? payload : {};
+  if (!object(raw)) return {}; const payload = Object.hasOwn(raw, 'nanobot') ? raw.nanobot : raw.openclaw; return object(payload) ? payload : {};
 }
 export class AgentSkillsSnapshot {
-  readonly #options: AgentSkillsOptions; readonly #entries: SkillDocument[]; readonly #available = new Map<string, boolean>();
+  readonly #options: AgentSkillsOptions; readonly #entries: SkillDocument[]; readonly #available = new Map<string, boolean>(); readonly #binaries = new Map<string, Promise<boolean>>();
   private constructor(options: AgentSkillsOptions, entries: SkillDocument[]) { this.#options = options; this.#entries = entries; }
   static async load(options: AgentSkillsOptions): Promise<AgentSkillsSnapshot> {
     const entries: SkillDocument[] = [], seen = new Set<string>(), disabled = new Set(options.disabled ?? []);
@@ -55,7 +56,8 @@ export class AgentSkillsSnapshot {
     const environment = this.#options.environment ?? process.env;
     return strings(requires.env).every(name => Object.hasOwn(environment, name) && Boolean(environment[name]));
   }
-  async #binary(command: string): Promise<boolean> {
+  #binary(command: string): Promise<boolean> { let task = this.#binaries.get(command); if (!task) { task = this.#lookupBinary(command); this.#binaries.set(command, task); } return task; }
+  async #lookupBinary(command: string): Promise<boolean> {
     if (this.#options.binaryAvailable) return this.#options.binaryAvailable(command);
     const environment = this.#options.environment ?? process.env;
     const dirs = command.includes('/') || command.includes('\\') ? [''] : (environment.PATH ?? '').split(delimiter);
@@ -65,6 +67,16 @@ export class AgentSkillsSnapshot {
       try { await access(candidate, process.platform === 'win32' ? constants.F_OK : constants.X_OK); if ((await stat(candidate)).isFile()) return true; } catch { /* The command is not available through this PATH candidate. */ }
     }
     return false;
+  }
+  async catalog(): Promise<SkillInspection[]> {
+    const result: SkillInspection[] = [], strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && Boolean(stripPythonWhitespace(item))) : [];
+    for (const document of this.#entries) {
+      const meta = runtimeMetadata(document.metadata ?? {}), required = object(meta.requires) ? meta.requires : {}, bins = strings(required.bins), env = strings(required.env), missing_bins: string[] = [], environment = this.#options.environment ?? process.env;
+      for (const command of bins) if (!await this.#binary(command)) missing_bins.push(command);
+      const missing_env = env.filter(name => !Object.hasOwn(environment, name) || !environment[name]);
+      result.push({ document: structuredClone(document), available: !missing_bins.length && !missing_env.length, requirements: { bins, env, missing_bins, missing_env } });
+    }
+    return result;
   }
   entries(exclude: ReadonlySet<string> = new Set()): SkillDocument[] { return this.#entries.filter(entry => this.#available.get(entry.name) && !exclude.has(entry.name)); }
   always(exclude: ReadonlySet<string> = new Set()): string[] { return this.entries(exclude).filter(entry => runtimeMetadata(entry.metadata ?? {}).always || entry.metadata?.always).map(entry => entry.name); }
