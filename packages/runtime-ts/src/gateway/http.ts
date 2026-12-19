@@ -4,8 +4,9 @@ import { GatewayCredentials, secretMatches } from './auth.ts';
 import { GatewayReadError } from './reads.ts';
 import type { GatewayReads } from './reads.ts';
 import { bindGatewaySockets } from './socket.ts';
+import type { GatewayChat } from './chat.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads };
+export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -69,10 +70,10 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
     }
     jsonResponse(response, 404, { error: 'API route not found' });
   }
-  const sockets = bindGatewaySockets(server, credentials, identity);
+  const sockets = bindGatewaySockets(server, credentials, identity, options.chat);
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port ?? 0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('gateway listener has no TCP address'); }
   url = `http://127.0.0.1:${address.port}`;
-  return { url, identity, credentials, async close() { credentials.clear(); await sockets.close(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); } };
+  return { url, identity, credentials, async close() { credentials.clear(); await sockets.close(); await options.chat?.close(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); } };
 }

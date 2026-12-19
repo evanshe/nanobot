@@ -1,0 +1,85 @@
+import { randomUUID } from 'node:crypto';
+import type { AgentLoop, AgentRuntime } from '../agent/loop.ts';
+import type { MessageBus } from '../bus/index.ts';
+import { HistoryFact } from '../session/history.ts';
+import type { SessionState } from '../session/state.ts';
+import { GatewayReadError, websocketSessionKey } from './reads.ts';
+import type { ConfigObject } from '../config/decoder.ts';
+export type ChatPeer = { send(frame: ConfigObject): void };
+/** Development client adapter; the supplied loop/bus must be dedicated to this listener. */
+export class GatewayChat {
+  readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
+  readonly #operations = new Set<Promise<void>>();
+  readonly #subscribers = new Map<string, Set<ChatPeer>>();
+  readonly #active = new Map<string, Promise<void>>();
+  readonly #pump: Promise<void>; readonly #controller = new AbortController();
+  #closed = false;
+  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>) {
+    this.#loop = loop; this.#state = state; this.#bus = bus;
+    // Non-streaming batch: drain operation events; final answers are delivered after commit.
+    this.#pump = (async () => { while (!this.#controller.signal.aborted) { try { await bus.consumeOutbound(this.#controller.signal); } catch (error) { if (!this.#controller.signal.aborted) throw error; } } })();
+  }
+  attach(peer: ChatPeer, chat: string): void { const peers = this.#subscribers.get(chat) ?? new Set(); peers.add(peer); this.#subscribers.set(chat, peers); }
+  detach(peer: ChatPeer): void { for (const [chat, peers] of this.#subscribers) { peers.delete(peer); if (!peers.size) this.#subscribers.delete(chat); } }
+  #broadcast(chat: string, frame: ConfigObject): void { for (const peer of this.#subscribers.get(chat) ?? []) peer.send({ ...frame, chat_id: chat }); }
+  dispatch(peer: ChatPeer, client: string, fallback: string, value: ConfigObject): Promise<void> {
+    const operation = this.#dispatch(peer, client, fallback, value); this.#operations.add(operation);
+    void operation.finally(() => this.#operations.delete(operation)).catch(() => {}); return operation;
+  }
+  async #dispatch(peer: ChatPeer, client: string, fallback: string, value: ConfigObject): Promise<void> {
+    if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
+    const type = value.type ?? 'message';
+    if (type === 'new_chat') {
+      const request = value.request_id;
+      if (request !== undefined && (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request))) throw new GatewayReadError(400, 'invalid chat request_id');
+      if (Object.keys(value).some(name => !['type', 'request_id'].includes(name))) throw new GatewayReadError(501, 'chat creation options are not implemented');
+      const chat = randomUUID(), session = await this.#state.get(`websocket:${chat}`); await this.#state.prepareInput(session);
+      this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat, ...(request === undefined ? {} : { request_id: request }) }); return;
+    }
+    const chat = value.chat_id ?? fallback;
+    if (typeof chat !== 'string' || !websocketSessionKey(`websocket:${chat}`)) throw new GatewayReadError(400, 'invalid chat_id');
+    const key = `websocket:${chat}`;
+    if (type === 'attach') {
+      const session = await this.#state.readHeader(key);
+      if (!session || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session?.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
+      this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat }); return;
+    }
+    if (type !== 'message') throw new GatewayReadError(501, 'gateway action is not implemented');
+    if (Object.keys(value).some(name => !['type', 'chat_id', 'content', 'turn_id'].includes(name))) throw new GatewayReadError(501, 'message options are not implemented');
+    if (typeof value.content !== 'string' || !value.content.trim() || value.content.length > 256_000) throw new GatewayReadError(400, 'invalid message content');
+    if (value.content.trim() === '/stop') {
+      const count = await this.#loop.stopSession(key); peer.send({ event: 'message', chat_id: chat, text: count ? 'Stopped.' : 'No active task.' }); return;
+    }
+    if (value.content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'command is not implemented');
+    const turn = value.turn_id ?? randomUUID();
+    if (typeof turn !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(turn)) throw new GatewayReadError(400, 'invalid turn_id');
+    if (this.#active.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
+    // Reserve before storage awaits so concurrent peers cannot admit two executions.
+    this.attach(peer, chat);
+    const task = this.#execute(peer, client, chat, key, turn, value.content);
+    this.#active.set(chat, task); void task.finally(() => { if (this.#active.get(chat) === task) this.#active.delete(chat); }).catch(() => {});
+    await task;
+  }
+  async #execute(peer: ChatPeer, client: string, chat: string, key: string, turn: string, content: string): Promise<void> {
+    const session = await this.#state.get(key);
+    if (session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
+    const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT record FROM history_entries WHERE session_key=? AND json_extract(record,'$.kind')='input' AND json_extract(record,'$.content.input_id')=? LIMIT 1", [key, `user:${turn}`]));
+    if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
+    await this.#state.prepareInput(session);
+    await this.#state.appendHistory(key, [new HistoryFact('input', { text: content, input_id: `user:${turn}` }, { turnId: turn, phase: 'user', sequence: 1, createdAtMs: Date.now() })], session.generation);
+    peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true });
+    this.#broadcast(chat, { event: 'user_message', text: content, turn_id: turn, input_id: `user:${turn}`, starts_turn: true });
+    let answer = '', outcome = 'completed';
+    const unsubscribe = this.#bus.on('turn_completed', event => { if (event.context.sessionKey === key && event.context.metadata.webui_turn_id === turn) outcome = event.outcome ?? 'completed'; });
+    try {
+      if (this.#closed) { const error = new Error('gateway shutdown'); error.name = 'AbortError'; throw error; }
+      const result = await this.#loop.processDirect(content, { sessionKey: key, channel: 'websocket', chatId: chat, senderId: client, metadata: { webui_turn_id: turn }, enableStreaming: false, publishCompletion: true, allowInjection: false });
+      answer = result?.content ?? '';
+    } catch (error) { outcome = error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed'; } finally { unsubscribe(); }
+    const facts = [new HistoryFact('answer', { text: answer }, { turnId: turn, phase: 'answer', sequence: 2, createdAtMs: Date.now() }), new HistoryFact('completion', { outcome }, { turnId: turn, phase: 'complete', sequence: 3, createdAtMs: Date.now() })];
+    await this.#state.appendHistory(key, facts, session.generation);
+    this.#broadcast(chat, { event: 'message', text: answer, turn_id: turn });
+    this.#broadcast(chat, { event: 'turn_end', outcome, turn_id: turn });
+  }
+  async close(): Promise<void> { this.#closed = true; await Promise.allSettled([...this.#active.keys()].map(chat => this.#loop.stopSession(`websocket:${chat}`))); await Promise.allSettled([...this.#operations]); this.#controller.abort(); await this.#pump; this.#subscribers.clear(); }
+}

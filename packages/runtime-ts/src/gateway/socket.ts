@@ -3,9 +3,12 @@ import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { GatewayCredentials } from './auth.ts';
 import type { GatewayIdentity } from './http.ts';
+import type { GatewayChat, ChatPeer } from './chat.ts';
+import { GatewayReadError } from './reads.ts';
+import { object } from '../config/decoder.ts';
 
 /** Loopback development transport. No WebUI mutation authority is granted by ready. */
-export function bindGatewaySockets(server: Server, credentials: GatewayCredentials, identity: GatewayIdentity): { close(): Promise<void> } {
+export function bindGatewaySockets(server: Server, credentials: GatewayCredentials, identity: GatewayIdentity, chat?: GatewayChat): { close(): Promise<void> } {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
     const url = new URL(request.url ?? '/', 'http://gateway.invalid');
@@ -19,13 +22,20 @@ export function bindGatewaySockets(server: Server, credentials: GatewayCredentia
       connection.on('error', () => {});
       const raw = url.searchParams.get('client_id')?.trim();
       const client = raw ? raw.slice(0, 128) : `anon-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
-      connection.send(JSON.stringify({ event: 'ready', chat_id: randomUUID(), client_id: client, ...(url.searchParams.get('terminal_protocol') === '1' ? { terminal: identity } : {}) }));
+      const fallback = randomUUID();
+      const peer: ChatPeer = { send(frame) { if (connection.readyState !== WebSocket.OPEN) return; if (connection.bufferedAmount > 2 * 1024 * 1024) { connection.terminate(); return; } connection.send(JSON.stringify(frame)); } };
+      peer.send({ event: 'ready', chat_id: fallback, client_id: client, ...(url.searchParams.get('terminal_protocol') === '1' ? { terminal: identity } : {}) });
+      if (audience === 'client') chat?.attach(peer, fallback);
+      connection.once('close', () => chat?.detach(peer));
       connection.on('message', (data, binary) => {
         if (binary) { connection.close(1003, 'JSON text frames required'); return; }
         let value: unknown;
         try { value = JSON.parse(data.toString()); } catch { connection.send(JSON.stringify({ event: 'error', detail: 'invalid JSON envelope' })); return; }
-        if (!value || typeof value !== 'object' || Array.isArray(value)) { connection.send(JSON.stringify({ event: 'error', detail: 'invalid JSON envelope' })); return; }
-        connection.send(JSON.stringify({ event: 'error', detail: 'gateway action is not implemented' }));
+        if (!object(value)) { peer.send({ event: 'error', detail: 'invalid JSON envelope' }); return; }
+        if (!chat || audience !== 'client') { peer.send({ event: 'error', detail: 'gateway action is not implemented' }); return; }
+        void chat.dispatch(peer, client, fallback, value).catch(error => {
+          peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'gateway chat failed', ...(typeof value.request_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.request_id) ? { request_id: value.request_id } : {}) });
+        });
       });
     });
   });
