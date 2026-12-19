@@ -1,0 +1,53 @@
+/** Fail-fast verification of the exact staged gateway tree, including unpushed commits. */
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), runtime = join(root, 'packages/runtime-ts'), python = join(root, '.venv/bin/python'), ruff = join(root, '.venv/bin/ruff');
+const fixtures = []; let browser = false, browserPattern, tui = false, full = false, readOnly = false, reportPath;
+for (let index = 2; index < process.argv.length; index++) {
+  const argument = process.argv[index];
+  if (argument === '--fixture') { const value = process.argv[++index]; if (!value || !/^test\/[A-Za-z0-9_.-]+\.(?:test|integration)\.ts$/.test(value)) throw new Error('explicit runtime test file required'); fixtures.push(value); }
+  else if (argument === '--browser') browser = true;
+  else if (argument === '--browser-pattern') { browserPattern = process.argv[++index]; if (!browserPattern) throw new Error('browser pattern required'); }
+  else if (argument === '--tui') tui = true;
+  else if (argument === '--full') full = true;
+  else if (argument === '--read-only') readOnly = true;
+  else if (argument === '--report') { reportPath = process.argv[++index]; if (!reportPath || !reportPath.startsWith('/tmp/')) throw new Error('verification reports must use an explicit /tmp path'); }
+  else throw new Error('unknown verification argument: ' + argument);
+}
+const checks = [];
+function run(name, executable, args, cwd = root, capture = false) {
+  const result = spawnSync(executable, args, { cwd, stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  checks.push({ name, exit_code: result.status, signal: result.signal });
+  if (result.error || result.status !== 0) { if (capture) { if (result.stdout) process.stdout.write(result.stdout); if (result.stderr) process.stderr.write(result.stderr); } throw new Error(`verification failed: ${name}; exit=${result.status}; signal=${result.signal ?? 'none'}`); }
+  return capture ? result.stdout : '';
+}
+const git = (name, args) => run(name, 'git', args, root, true).trimEnd();
+function checkpoint() {
+  const unstaged = git('unstaged file check', ['diff', '--name-only', '-z']), untracked = git('untracked file check', ['ls-files', '--others', '--exclude-standard', '-z']);
+  if (unstaged || untracked) throw new Error('stage every intended file before verification; unstaged/untracked files remain');
+  return git('staged tree checkpoint', ['write-tree']);
+}
+const tree = checkpoint(), staged = git('staged files', ['diff', '--cached', '--name-only', '-z']).split('\0').filter(Boolean);
+if (!readOnly && !staged.length) throw new Error('a commit verification requires staged files; use --read-only for a regression-only run');
+run('migration branch fetch', 'git', ['fetch', 'origin', 'refs/heads/migration/typescript-runtime:refs/remotes/origin/migration/typescript-runtime']);
+const base = git('upstream checkpoint', ['rev-parse', '--verify', 'refs/remotes/origin/migration/typescript-runtime']);
+run('fast-forward ancestry checkpoint', 'git', ['merge-base', '--is-ancestor', base, 'HEAD']);
+const files = git('entire unpublished file scope', ['diff', '--name-only', '-z', base, tree]).split('\0').filter(Boolean), existing = files.filter(file => existsSync(join(root, file)));
+run('entire unpublished diff check', 'git', ['diff', '--check', base, tree]);
+for (const file of existing.filter(file => file.endsWith('.json'))) JSON.parse(readFileSync(join(root, file), 'utf8'));
+for (const file of existing.filter(file => file.endsWith('.mjs'))) run('syntax ' + file, process.execPath, ['--check', join(root, file)]);
+const pythonFiles = existing.filter(file => file.endsWith('.py')); if (pythonFiles.length) run('changed Python Ruff', ruff, ['check', ...pythonFiles]);
+for (const [pattern, script] of [[/settings-catalog\.json$|export_ts_settings_catalog\.py$/, 'export_ts_settings_catalog.py'], [/runtime-settings\.json$|export_ts_runtime_settings\.py$/, 'export_ts_runtime_settings.py'], [/settings-mcp-(?:catalog|fields)\.json$|export_ts_mcp_catalog\.py$/, 'export_ts_mcp_catalog.py'], [/settings-cli-brands\.json$|export_ts_cli_catalog\.py$/, 'export_ts_cli_catalog.py']]) if (files.some(file => pattern.test(file))) run('generated metadata ' + script, python, [join(root, 'scripts', script), '--check']);
+run('strict runtime', 'npm', ['run', 'typecheck'], runtime);
+run('strict client/events', 'npm', ['run', 'typecheck:events'], runtime);
+run('client interface inventory', process.execPath, [join(root, 'scripts/inventory_ts_gateway_clients.mjs'), '--check']);
+if (fixtures.length) run('real scoped fixtures', process.execPath, ['--test', ...fixtures], runtime);
+if (full) run('complete runtime package regression', 'npm', ['test'], runtime);
+if (browser || browserPattern) run('actual Chromium acceptance', process.execPath, ['--test', ...(browserPattern ? ['--test-name-pattern=' + browserPattern] : []), 'test/gateway-browser.integration.ts'], runtime);
+if (tui) run('installed TUI acceptance', 'npm', ['run', 'test:gateway-tui'], runtime);
+if (checkpoint() !== tree) throw new Error('the staged tree changed during verification; re-run before committing');
+const report = { verified: true, staged_tree: tree, base_commit: base, staged_files: staged, unpublished_files: files, checks };
+if (reportPath) writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
+process.stdout.write(JSON.stringify(report) + '\n');
