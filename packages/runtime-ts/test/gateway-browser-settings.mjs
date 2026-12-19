@@ -55,6 +55,6 @@ export async function acceptProviderSettings({ call, until, inbound, outbound, p
   await selectSessionModel('Synthetic UI backup'); await selectSessionModel('Renamed synthetic model');
   const selectedReady = inbound.filter(frame => frame.event === 'ready').length; await call('Page.reload', { ignoreCache: true }); await until(() => inbound.filter(frame => frame.event === 'ready').length > selectedReady); await answer(); await until(async () => (await call('Runtime.evaluate', { expression: `document.querySelector('button.thread-composer-model-badge')?.innerText.includes('Renamed synthetic model')`, returnByValue: true })).result.value);
   if (outbound.filter(frame => frame.type === 'message').length !== 4) throw new Error('model controls unexpectedly executed or replayed a conversation');
-
+  return { selectSessionModel };
 }
 function assertOne(frames, action) { if (frames.length !== 1) throw new Error(`expected one provider ${action} request`); }
