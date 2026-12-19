@@ -7,9 +7,9 @@ import { GatewayReadError } from '../src/gateway/reads.ts';
 import type { ChatPeer } from '../src/gateway/chat.ts';
 import type { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
 export async function startInternalWebUIBridge(runtime: Awaited<ReturnType<typeof startIsolatedDevelopmentGateway>>) {
-  let url = '', closed = false; const disconnects = new Set<Promise<void>>(), sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
+  let url = '', closed = false; const observed = new Set<string>(); const disconnects = new Set<Promise<void>>(), sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   const server = createServer((incoming, outgoing) => {
-    const target = new URL(runtime.gateway.url), path = new URL(incoming.url ?? '/', 'http://fixture.invalid'); target.pathname = path.pathname; target.search = path.search;
+    const target = new URL(runtime.gateway.url), path = new URL(incoming.url ?? '/', 'http://fixture.invalid'); target.pathname = path.pathname; target.search = path.search; observed.add(path.pathname);
     const upstream = proxyRequest(target, { method: incoming.method, headers: { ...incoming.headers, host: target.host } }, response => {
       if (path.pathname === '/webui/bootstrap' && response.statusCode === 200) {
         void (async () => { const parts: Buffer[] = []; let size = 0; for await (const data of response) { size += data.length; if (size > 32768) throw new Error('bootstrap fixture limit'); parts.push(data); } const boot = JSON.parse(Buffer.concat(parts).toString()), body = JSON.stringify({ ...boot, ws_url: url.replace('http:', 'ws:') + '/ws' }); const headers = { ...response.headers, 'content-length': Buffer.byteLength(body) }; delete headers['transfer-encoding']; outgoing.writeHead(200, headers); outgoing.end(body); })().catch(() => { outgoing.destroy(); });
@@ -31,5 +31,5 @@ export async function startInternalWebUIBridge(runtime: Awaited<ReturnType<typeo
     });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); }); const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing bridge address'); url = `http://127.0.0.1:${address.port}`;
-  return { url, disconnectAll() { for (const connection of sockets.clients) connection.close(1012, 'synthetic missed-stream reconnect'); }, async close() { closed = true; const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); for (const connection of sockets.clients) connection.terminate(); await new Promise<void>(resolve => sockets.close(() => resolve())); await Promise.allSettled([...disconnects]); server.closeAllConnections(); await stopped; } };
+  return { url, dataPaths() { return [...observed]; }, disconnectAll() { for (const connection of sockets.clients) connection.close(1012, 'synthetic missed-stream reconnect'); }, async close() { closed = true; const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); for (const connection of sockets.clients) connection.terminate(); await new Promise<void>(resolve => sockets.close(() => resolve())); await Promise.allSettled([...disconnects]); server.closeAllConnections(); await stopped; } };
 }
