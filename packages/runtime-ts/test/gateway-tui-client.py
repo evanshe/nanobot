@@ -21,7 +21,11 @@ for name in ("home", "config", "cache", "data", "tmp"):
     (profile / name).mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
-def run(chat=None):
+reference_name = None
+
+
+def run(chat=None, reference=None, replay_reference=False):
+    global reference_name
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
     environment = {
@@ -98,8 +102,19 @@ def run(chat=None):
             if args.get("sessionModelSelection"):
                 select_model("Installed primary", "Installed backup")
                 select_model("Installed backup", "Installed primary")
-            os.write(master, b"synthetic installed TUI input\r")
-        wait_for("synthetic installed TUI answer")
+            if reference:
+                os.write(master, b"@")
+                wait_for("session reference palette", predicate=lambda: any("synthetic installed TUI input" in row and "session" in row and re.search(r"@[a-z]{4,16}", row) for row in screen.display))
+                row = next(row for row in screen.display if "synthetic installed TUI input" in row and "session" in row and re.search(r"@[a-z]{4,16}", row))
+                reference_name = re.search(r"@([a-z]{4,16})", row).group(1)
+                os.write(master, b"\t")
+                wait_for("chosen session reference", predicate=lambda: f"@{reference_name}" in visible() and not any("synthetic installed TUI input" in row and "session" in row for row in screen.display))
+                os.write(master, b"synthetic installed TUI reference input\r")
+            else:
+                os.write(master, b"synthetic installed TUI input\r")
+        wait_for("synthetic installed TUI reference answer" if reference or replay_reference else "synthetic installed TUI answer")
+        if reference or replay_reference:
+            wait_for(f"@{reference_name}")
         os.write(master, b"\x04")
         deadline = time.monotonic() + 8
         while child.poll() is None and time.monotonic() < deadline:
@@ -125,9 +140,10 @@ def run(chat=None):
         os.close(master)
 
 
-chat_id = run()
+source_chat_id = run()
+chat_id = run(reference=source_chat_id) if args.get("sessionReferenceSelection") else source_chat_id
 if args.get("restart"):
     print(json.dumps({"stage5Phase": "restart", "chat_id": chat_id}), flush=True)
     args["url"] = json.loads(sys.stdin.readline())["url"]
-assert run(chat_id) == chat_id
-print(json.dumps({"chat_id": chat_id, "firstRendered": True, "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0], "backendRestarted": bool(args.get("restart"))}))
+assert run(chat_id, replay_reference=bool(args.get("sessionReferenceSelection"))) == chat_id
+print(json.dumps({"chat_id": chat_id, "firstRendered": True, "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart"))}))
