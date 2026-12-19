@@ -1,4 +1,369 @@
 window.LEARN = {
+  "startup": {
+    "groups": [
+      {
+        "title": "启动与分发",
+        "items": [
+          {
+            "name": "模块入口",
+            "text": "Python 执行包的 __main__.py，调用导入的 main。切到关联代码，看 main 如何从 sys.argv 取得 agent、-m 和「你好」。",
+            "sources": [
+              {
+                "path": "nanobot/__main__.py",
+                "start": 1,
+                "end": 4,
+                "focus": 4,
+                "code": "from nanobot.cli.entry import main\n\nif __name__ == \"__main__\":\n    main()"
+              },
+              {
+                "path": "nanobot/cli/entry.py",
+                "start": 85,
+                "end": 88,
+                "focus": 87,
+                "code": "def main() -> None:\n    \"\"\"Acquire a runtime lease before loading application code.\"\"\"\n    args = _command_args(sys.argv[1:])\n    saved_update = args[:1] == [\"update\"] and any(argument.split(\"=\", 1)[0] == \"--job\" for argument in args[1:])"
+              }
+            ]
+          },
+          {
+            "name": "进入分发",
+            "text": "正常命令先取得运行期间的安装访问权限，再进入 _dispatch。它整理命令行参数。若安装正忙，这里可能先退出，此时还没有模型请求。",
+            "sources": [
+              {
+                "path": "nanobot/cli/entry.py",
+                "start": 98,
+                "end": 104,
+                "focus": 101,
+                "code": "    diagnostics = args[:1] in ([\"--help\"], [\"-h\"], [\"--version\"], [\"-v\"])\n    stop_or_inspect = args[:2] in ([\"gateway\", \"stop\"], [\"gateway\", \"status\"], [\"gateway\", \"logs\"])\n    with installation_access(allow_incomplete=diagnostics or stop_or_inspect):\n        _dispatch()\nexcept InstallationBusyError as exc:\n    print(str(exc), file=sys.stderr)\n    raise SystemExit(1) from exc"
+              },
+              {
+                "path": "nanobot/cli/entry.py",
+                "start": 115,
+                "end": 119,
+                "focus": 117,
+                "code": "shell_completion = bool(os.environ.get(\"_NANOBOT_COMPLETE\"))\nagent_args = None if shell_completion else _agent_invocation_args(raw_args)\ndispatch_args = [\"agent\", *agent_args] if agent_args is not None else raw_args\nset_cli_process_identity(dispatch_args)\nconfigure_windows_console()"
+              }
+            ]
+          },
+          {
+            "name": "选择 CLI",
+            "text": "显式 agent 搭配 -m 会使原生 TUI 候选检查返回 False。本例也没有使用根命令别名，因此落到完整的 Typer 应用 app()。",
+            "sources": [
+              {
+                "path": "nanobot/cli/entry.py",
+                "start": 33,
+                "end": 43,
+                "focus": 38,
+                "code": "def _native_tui_candidate(args: list[str]) -> bool:\n    if not args or args[0] != \"agent\":\n        return False\n    for argument in args[1:]:\n        if argument in {\"--classic\", \"--no-tui\", \"-m\", \"--message\"}:\n            return False\n        if argument.startswith(\"--message=\") or (\n            argument.startswith(\"-m\") and not argument.startswith(\"--\")\n        ):\n            return False\n    return True"
+              },
+              {
+                "path": "nanobot/cli/entry.py",
+                "start": 137,
+                "end": 147,
+                "focus": 147,
+                "code": "root_agent_alias = agent_args is not None and raw_args[:1] != [\"agent\"]\nif agent_args is not None and (\n    root_agent_alias or _native_tui_candidate(dispatch_args)\n):\n    prog_name = \"nanobot\" if root_agent_alias else \"nanobot agent\"\n    _run_agent(agent_args, prog_name=prog_name)\n    return\n\nfrom nanobot.cli.commands import app\n\napp()"
+              }
+            ]
+          },
+          {
+            "name": "参数绑定",
+            "text": "Typer 注册了名为 agent 的命令。-m 把「你好」绑定到 message，-s、-w 和 -c 可以分别指定会话、工作区和配置文件。",
+            "sources": [
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 53,
+                "end": 57,
+                "focus": 54,
+                "code": "def agent(\n    message: str | None = typer.Option(None, \"--message\", \"-m\", help=\"Message to send to the agent\"),\n    session_id: str | None = typer.Option(None, \"--session\", \"-s\", help=\"Session ID\"),\n    workspace: str | None = typer.Option(None, \"--workspace\", \"-w\", help=\"Workspace directory\"),\n    config: str | None = typer.Option(None, \"--config\", \"-c\", help=\"Path to config file\"),"
+              },
+              {
+                "path": "nanobot/cli/commands.py",
+                "start": 364,
+                "end": 368,
+                "focus": 366,
+                "code": "\n\napp.command(name=\"agent\")(agent)\n\n"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "title": "组装运行环境",
+        "items": [
+          {
+            "name": "读取配置",
+            "text": "加载配置并解析工作区。message 已有值，跳过原生终端界面，在数据访问上下文中进入 _run_classic。",
+            "sources": [
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 80,
+                "end": 86,
+                "focus": 81,
+                "code": "\"\"\"Chat in the terminal or send one message non-interactively.\"\"\"\nruntime_config = _load_runtime_config(config, workspace)\ntheme = theme.strip().lower()\nif theme not in {\"auto\", \"dark\", \"light\"}:\n    raise typer.BadParameter(\"must be auto, dark, or light\", param_hint=\"--theme\")\nnative_tui = message is None and not classic\nif native_tui:"
+              },
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 124,
+                "end": 127,
+                "focus": 127,
+                "code": "paths = profile_data_paths(home=get_home_path(), data_dir=get_data_dir(),\n                           config=get_config_path(), workspace=runtime_config.workspace_path)\nwith data_access(paths):\n    _run_classic(runtime_config, message=message, session_id=session_id, markdown=markdown, logs=logs)"
+              }
+            ]
+          },
+          {
+            "name": "建立适配器",
+            "text": "没有指定会话时默认使用 cli:direct。make_provider 创建模型适配器。接着同步工作区模板，创建消息总线、定时服务和工具注册表。此时还没发送「你好」。",
+            "sources": [
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 160,
+                "end": 168,
+                "focus": 163,
+                "code": "session_id = session_id or \"cli:direct\"\n\ntry:\n    provider = make_provider(runtime_config)\nexcept ValueError as exc:\n    _print_agent_start_error(exc)\n    raise typer.Exit(1) from exc\n\nsync_workspace_templates(runtime_config.workspace_path)"
+              },
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 170,
+                "end": 180,
+                "focus": 178,
+                "code": "bus = MessageBus()\n\n# Preserve existing single-workspace installs, but keep custom workspaces clean.\nif is_default_workspace(runtime_config.workspace_path):\n    _migrate_cron_store(runtime_config)\n\ncron_store_path = runtime_config.workspace_path / \"cron\" / \"jobs.json\"\ncron = CronService(cron_store_path)\ntools = ToolRegistry()\nregister_image_generation_tool(runtime_config, tools, workspace=runtime_config.workspace_path)\nmcp_provider = MCPProvider.from_config(runtime_config, tools)"
+              }
+            ]
+          },
+          {
+            "name": "组装主循环",
+            "text": "把配置、总线、适配器和工具注册表传给 AgentLoop。MCP 也使用这份工具注册表，连接成功后注册的能力可供本轮使用。",
+            "sources": [
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 185,
+                "end": 194,
+                "focus": 186,
+                "code": "try:\n    agent_loop = agent_loop_class.from_config(\n        runtime_config,\n        bus,\n        provider=provider,\n        cron_service=cron,\n        hook_factories=[create_file_edit_activity_hook],\n        tool_registry=tools,\n        builtin_assembly=install_goal,\n    )"
+              },
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 176,
+                "end": 180,
+                "focus": 180,
+                "code": "cron_store_path = runtime_config.workspace_path / \"cron\" / \"jobs.json\"\ncron = CronService(cron_store_path)\ntools = ToolRegistry()\nregister_image_generation_tool(runtime_config, tools, workspace=runtime_config.workspace_path)\nmcp_provider = MCPProvider.from_config(runtime_config, tools)"
+              }
+            ]
+          },
+          {
+            "name": "运行一次",
+            "text": "先定义异步函数 run_once，随后由 asyncio.run 启动它。函数先连接已配置的 MCP 服务，再准备终端渲染器。文件中定义的位置早于实际调用的位置。",
+            "sources": [
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 255,
+                "end": 263,
+                "focus": 258,
+                "code": "if message is not None:\n    async def run_once() -> None:\n        try:\n            await mcp_provider.connect()\n            renderer = stream_renderer_class(\n                render_markdown=markdown,\n                bot_name=runtime_config.agents.defaults.bot_name,\n                bot_icon=runtime_config.agents.defaults.bot_icon,\n            )"
+              },
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 282,
+                "end": 286,
+                "focus": 285,
+                "code": "        finally:\n            await _close_runtime()\n\n    asyncio.run(run_once())\nelse:"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "title": "接收第一条消息",
+        "items": [
+          {
+            "name": "直接投递",
+            "text": "CLI 把文本、会话标识和流式回调直接交给 process_direct。这里把字符串包装成 InboundMessage。单次命令无需等待后台消息队列分发。",
+            "sources": [
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 264,
+                "end": 270,
+                "focus": 264,
+                "code": "response = await agent_loop.process_direct(\n    message,\n    session_id,\n    on_progress=_make_progress(renderer),\n    on_stream=renderer.on_delta,\n    on_stream_end=renderer.on_end,\n)"
+              },
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 2604,
+                "end": 2609,
+                "focus": 2604,
+                "code": "msg = InboundMessage(\n    channel=channel, sender_id=sender_id, chat_id=chat_id,\n    content=content, media=media or [],\n)\n# Share the dispatch lock so direct calls serialize with bus turns.\nlock = self._get_session_lock(session_key)"
+              }
+            ]
+          },
+          {
+            "name": "锁定会话",
+            "text": "运行器按会话键取得锁，避免同一会话的请求同时修改历史。在锁内调用 _process_message，待结果返回后再转换成文本消息。",
+            "sources": [
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 2608,
+                "end": 2614,
+                "focus": 2614,
+                "code": "# Share the dispatch lock so direct calls serialize with bus turns.\nlock = self._get_session_lock(session_key)\nwith self.bus.admission.activity():\n    temporary_parent = False\n    delivery: TurnDelivery | None = None\n    try:\n        async with lock:"
+              },
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 2650,
+                "end": 2655,
+                "focus": 2652,
+                "code": "kwargs[\"delivery\"] = delivery\ntry:\n    response = await self._process_message(msg, **kwargs)\n    if response is not None and delivery.after_command_reply:\n        delivery.after_command_reply()\n    return as_text_message(response) if response is not None else None"
+              }
+            ]
+          },
+          {
+            "name": "读取历史",
+            "text": "普通请求通过 state.get 取得会话。默认会话可能已有历史。恢复和压缩阶段之后检查命令，命令若被处理，可以提前返回。普通问候继续进入构建阶段。",
+            "sources": [
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 1827,
+                "end": 1834,
+                "focus": 1834,
+                "code": "    key = session_key or msg.session_key\nif not self.subagents.accepts_result(msg, key):\n    return None\ncommit_session = session is None or session.policy.persist\nif session is None:\n    session = (await self.sessions.state.read(key)\n               if msg.require_existing_session or msg.session_generation is not None\n               else await self.sessions.state.get(key))"
+              },
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 1898,
+                "end": 1902,
+                "focus": 1900,
+                "code": "await self._run_turn_stage(ctx, \"restore\", self._restore_turn)\nawait self._run_turn_stage(ctx, \"compact\", self._compact_session)\nif await self._run_turn_stage(ctx, \"command\", self._dispatch_command):\n    self._log_turn_completion(ctx, outcome=\"command\")\n    return ctx.outbound"
+              }
+            ]
+          },
+          {
+            "name": "准备上下文",
+            "text": "需要持久化的用户轮次会尝试提前保存输入，随后构造 transcript_input。它携带本轮构建模型上下文所需的材料，后面还需要组装模型消息。",
+            "sources": [
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 2241,
+                "end": 2246,
+                "focus": 2242,
+                "code": "if ctx.kind is TurnKind.USER and ctx.commit_session:\n    ctx.input_persisted_early = await self._persist_user_message_early(\n        ctx.msg,\n        session,\n        runtime_context_blocks=ctx.runtime_context_blocks,\n    )"
+              },
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 2253,
+                "end": 2255,
+                "focus": 2255,
+                "code": "if not session.persisted and ctx.commit_session:\n    await self.sessions.state.prepare_input(session)\nctx.transcript_input = self._build_transcript_input(ctx)"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "title": "模型与回复",
+        "items": [
+          {
+            "name": "交给运行器",
+            "text": "_run_turn 经 _run_agent_loop 调用 AgentRunner.run。这里传入结构化的 transcript_input 和构建器。第一课的模拟测试直接传 initial_messages，两条路径在运行器中汇合。",
+            "sources": [
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 1285,
+                "end": 1293,
+                "focus": 1285,
+                "code": "result = await self.runner.run(AgentRunSpec(\n    initial_messages=None,\n    tools=effective_tools,\n    runtime=runtime,\n    max_iterations=self.max_iterations,\n    max_tool_result_chars=self.max_tool_result_chars,\n    transcript_input=transcript_input,\n    transcript_builder=transcript_builder,\n    hook=hook,"
+              },
+              {
+                "path": "nanobot/agent/runner.py",
+                "start": 379,
+                "end": 390,
+                "focus": 385,
+                "code": "if transcript_input is not None:\n    if spec.initial_messages is not None:\n        raise ValueError(\"provide either transcript_input or initial_messages, not both\")\n    transcript_builder = spec.transcript_builder\n    if transcript_builder is None:\n        raise ValueError(\"transcript_builder is required with transcript_input\")\n    return ContextCompactionState.from_transcript(\n        transcript_input,\n        transcript_builder,\n        consolidate_history,\n        spec.consolidate_provider_compaction,\n    )"
+              }
+            ]
+          },
+          {
+            "name": "请求模型",
+            "text": "这里才调用适配器的 chat_stream_with_retry。模型可能返回文本或工具请求。本例假设返回普通文本，若请求工具，可回到第一课跟踪执行循环。",
+            "sources": [
+              {
+                "path": "nanobot/agent/runner.py",
+                "start": 1001,
+                "end": 1006,
+                "focus": 1005,
+                "code": "if spec.hook is not None:\n    await spec.hook.before_model_request()\nawait emit(\"started\")\n_raise_if_cancelling()\nresponse = await spec.runtime.provider.chat_stream_with_retry(**kwargs)\n_raise_if_cancelling()"
+              },
+              {
+                "path": "nanobot/agent/runner.py",
+                "start": 525,
+                "end": 533,
+                "focus": 533,
+                "code": "assert request_state.messages is not None\nmessages_for_model = request_state.messages\nconversation_state.observe_response(response, messages)\nawait self.context_governor.accept_request(\n    request_state, messages_for_model,\n    raw_boundary=request_message_count,\n)\ncontext.response = response\ncontext.tool_calls = list(response.tool_calls)"
+              }
+            ]
+          },
+          {
+            "name": "保存本轮",
+            "text": "模型运行结束后，普通对话依次进入保存与回复阶段。保存逻辑清理待处理标志和检查点，在允许持久化时提交会话。流式文本可能已经显示。",
+            "sources": [
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 1903,
+                "end": 1908,
+                "focus": 1905,
+                "code": "await self._run_turn_stage(ctx, \"build\", self._build_turn)\nawait self._run_turn_stage(ctx, \"run\", self._run_turn)\nawait self._run_turn_stage(ctx, \"save\", self._persist_turn)\nawait self._run_turn_stage(ctx, \"respond\", self._prepare_outbound)\nself._log_turn_completion(ctx)\nreturn ctx.outbound"
+              },
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 2340,
+                "end": 2345,
+                "focus": 2343,
+                "code": "self._clear_pending_user_turn(session)\nself._clear_runtime_checkpoint(session)\nif ctx.commit_session:\n    await self.sessions.state.finish_turn(session)\nif not ctx.ephemeral:\n    await self.runtime_event_publisher.session_turn_persisted("
+              }
+            ]
+          },
+          {
+            "name": "返回终端",
+            "text": "最终文本、停止原因和流式状态组成出站消息，经 process_direct 返回。若渲染器尚未输出流式内容，CLI 再打印完整回复，避免重复显示。",
+            "sources": [
+              {
+                "path": "nanobot/agent/loop.py",
+                "start": 2368,
+                "end": 2374,
+                "focus": 2368,
+                "code": "ctx.outbound = self._assemble_outbound(\n    ctx.delivery.delivery_message,\n    cast(str, ctx.final_content),\n    ctx.stop_reason,\n    ctx.streamed_content,\n    turn_latency_ms=ctx.turn_latency_ms,\n)"
+              },
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 271,
+                "end": 281,
+                "focus": 271,
+                "code": "if not renderer.streamed:\n    await renderer.close()\n    print_kwargs: dict[str, Any] = {}\n    if renderer.header_printed:\n        print_kwargs[\"show_header\"] = False\n    cli_terminal._print_agent_response(\n        response.content if response else \"\",\n        render_markdown=markdown,\n        metadata=response.metadata if response else None,\n        **print_kwargs,\n    )"
+              }
+            ]
+          },
+          {
+            "name": "释放资源",
+            "text": "run_once 的 finally 调用清理函数，关闭 AgentLoop 和 MCP 连接。单次命令到此结束。下次使用相同会话键时，仍可以读取已保存的历史。",
+            "sources": [
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 282,
+                "end": 285,
+                "focus": 283,
+                "code": "    finally:\n        await _close_runtime()\n\nasyncio.run(run_once())"
+              },
+              {
+                "path": "nanobot/cli/agent.py",
+                "start": 205,
+                "end": 209,
+                "focus": 209,
+                "code": "async def _close_runtime() -> None:\n    try:\n        await agent_loop.aclose()\n    finally:\n        await mcp_provider.aclose()"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "practice": "<h2>动手验证</h2>\n<p>在仓库开发环境运行已有入口与单次消息测试。它们分别验证命令分发和模拟运行环境中的行为，实际模型回复取决于你的配置。</p>\n<pre><code class=\"language-bash\">python -m pytest -q tests/cli/test_entry.py tests/cli/test_commands.py -k one_shot\n</code></pre>\n<details>\n<summary>为什么创建了消息总线，第一条消息却没有排队？</summary>\n<p>总线是运行环境中的共享组件。单次命令在 run_once 中直接等待 process_direct，经典交互模式另行启动 agent_loop.run 消费消息。</p>\n</details>\n<details>\n<summary>如何判断问题出在启动还是模型请求？</summary>\n<p>对照第 6 步和第 14 步。创建适配器时失败，先检查配置。已到 chat_stream_with_retry 再检查实际模型、服务连接和响应。</p>\n</details>\n"
+  },
   "weeks": [
     {
       "title": "跟踪一条消息",
@@ -12,7 +377,7 @@ window.LEARN = {
         {
           "id": 2,
           "title": "发送第一条消息",
-          "html": "配置模型，发送一条消息。没有密钥时先阅读模拟测试。"
+          "html": "进入<a href=\"#startup\">第二课</a>，配置模型，发送一条消息。没有密钥时先阅读模拟测试。"
         },
         {
           "id": 3,

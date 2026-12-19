@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="source.css">
   <script defer src="content.js"></script>
+  <script defer src="startup.js"></script>
   <script defer src="app.js"></script>
   <script defer src="offline.js"></script>
 </head>
@@ -46,6 +47,7 @@
         <a href="#plan" data-icon="book">学习计划</a>
         <a href="#map" data-icon="nodes">知识图谱</a>
         <a href="#lesson" data-icon="code">第一课</a>
+        <a href="#startup" data-icon="terminal">第二课</a>
       </nav>
       <a class="repo" id="download" data-icon="download" href="nanobot-learning.html" download="nanobot-learning.html" aria-label="下载离线版"><span>离线版</span></a>
     </div>
@@ -149,7 +151,28 @@
         </div>
       </section>
       <article class="panel" id="analysis"></article>
-      <div class="row end"><a href="#plan" data-icon="left">学习计划</a><button class="btn primary" id="finish"></button></div>
+      <div class="row end"><a href="#plan" data-icon="left">学习计划</a><a href="#startup">进入第二课 →</a><button class="btn primary" id="finish"></button></div>
+    </section>
+    <section id="startup" hidden>
+      <div class="eyebrow"><i></i>第二课 · 单次 CLI 对话</div>
+      <h1>从程序启动到第一条回复</h1>
+      <p class="lead"><code>python -m nanobot agent -m "你好"</code>　跟随普通文本请求走完 17 步。页面回放源码，不会发送真实请求。</p>
+      <section class="panel" id="startup-lab">
+      <div class="st-phases" aria-label="调用阶段"></div>
+      <div class="st-steps" aria-label="阶段内步骤"></div>
+      <div class="st-controls">
+        <button class="st-reset">重置</button><button class="st-prev">上一步</button>
+        <button class="st-play">播放</button><button class="st-next">下一步</button>
+        <span class="st-count"></span>
+      </div>
+      <div class="st-tabs read-tabs"><button>当前源码</button><button>关联源码</button></div>
+      <div class="read-layout">
+        <div class="read-file"><a class="st-file" target="_blank" rel="noopener noreferrer"></a><pre></pre></div>
+        <div class="read-note" aria-live="polite"><b class="st-title"></b><p class="st-note"></p><small class="st-focus"></small></div>
+      </div>
+      </section>
+      <article class="panel" id="practice"></article>
+      <div class="row end"><a href="#lesson">← 回顾第一课</a><button class="btn primary" id="finish2">标记第二天完成</button></div>
     </section>
   </main>
   <footer class="wrap row"><span>nanobot <b>·</b> v0.4.2</span><span id="storage" data-icon="save">进度保存在当前浏览器</span></footer>

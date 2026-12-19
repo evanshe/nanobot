@@ -60,6 +60,8 @@ $('week-switch').innerHTML = ['上一周','下一周'].map((label,i) =>
 
 function refreshProgress() {
   const count = weeks.reduce((sum, week) => sum + completed(week), 0);
+  $('finish2').disabled = state.done.includes(2);
+  $('finish2').textContent = state.done.includes(2) ? '第二天已完成' : '标记第二天完成';
   $('total').value = count;
   $('percent').textContent = Math.round(count / 30 * 100) + '%';
   $('count').textContent = `已完成 ${count} / 30 项任务`;
@@ -255,8 +257,12 @@ $('play').onclick = () => {
   }
   renderTrace();
 };
+const stopStartup = mountStartup($('startup-lab'), window.LEARN.startup, window.LEARN.sourceUrl);
+$('practice').innerHTML = window.LEARN.startup.practice;
+$('finish2').onclick = () => complete(2,true);
 function navigate() {
-  const page = ['#plan','#map','#lesson'].includes(location.hash) ? location.hash : '#plan';
+  stopStartup();
+  const page = ['#plan','#map','#lesson','#startup'].includes(location.hash) ? location.hash : '#plan';
   pause();
   renderTrace();
   document.querySelectorAll('nav a').forEach(link => {
