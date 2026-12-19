@@ -1,0 +1,4603 @@
+{
+  "providers": [
+    {
+      "name": "custom",
+      "keywords": [],
+      "env_key": "",
+      "request_apis": [
+        "chat_completions",
+        "responses",
+        "anthropic_messages"
+      ],
+      "display_name": "Custom",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": true,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "custom",
+      "label": "Custom",
+      "row_template": {
+        "name": "custom",
+        "label": "Custom",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": null,
+        "model_selectable": true,
+        "model_catalog": "custom",
+        "request_apis": [
+          "chat_completions",
+          "responses",
+          "anthropic_messages"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses",
+          "anthropic_messages"
+        ],
+        "api": null,
+        "provider_api_configurable": true,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "azure_openai",
+      "keywords": [
+        "azure",
+        "azure-openai"
+      ],
+      "env_key": "",
+      "request_apis": [
+        "responses"
+      ],
+      "display_name": "Azure OpenAI",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "azure_openai",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": true,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "azureOpenai",
+      "label": "Azure OpenAI",
+      "row_template": {
+        "name": "azure_openai",
+        "label": "Azure OpenAI",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": null,
+        "model_selectable": true,
+        "model_catalog": "unsupported",
+        "request_apis": [
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": false,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "bedrock",
+      "keywords": [
+        "bedrock",
+        "anthropic.claude",
+        "amazon.nova",
+        "meta.",
+        "mistral.",
+        "cohere.",
+        "qwen.",
+        "deepseek.",
+        "openai.gpt-oss",
+        "ai21.",
+        "moonshot.",
+        "writer.",
+        "zai."
+      ],
+      "env_key": "AWS_BEARER_TOKEN_BEDROCK",
+      "request_apis": [
+        "bedrock_converse"
+      ],
+      "display_name": "AWS Bedrock",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "bedrock",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": true,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "bedrock",
+      "label": "AWS Bedrock",
+      "row_template": {
+        "name": "bedrock",
+        "label": "AWS Bedrock",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": null,
+        "model_selectable": true,
+        "model_catalog": "unsupported",
+        "request_apis": [
+          "bedrock_converse"
+        ],
+        "adapter_request_apis": [
+          "bedrock_converse"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": false,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_body",
+          "region",
+          "profile"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "openrouter",
+      "keywords": [
+        "openrouter"
+      ],
+      "env_key": "OPENROUTER_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "OpenRouter",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "sk-or-",
+      "detect_by_base_keyword": "openrouter",
+      "default_api_base": "https://openrouter.ai/api/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": true,
+      "thinking_style": "",
+      "gateway_reasoning_style": "reasoning_effort",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "openrouter",
+      "label": "OpenRouter",
+      "row_template": {
+        "name": "openrouter",
+        "label": "OpenRouter",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://openrouter.ai/api/v1",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "orcarouter",
+      "keywords": [
+        "orcarouter"
+      ],
+      "env_key": "ORCAROUTER_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "OrcaRouter",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "sk-orca-",
+      "detect_by_base_keyword": "orcarouter",
+      "default_api_base": "https://api.orcarouter.ai/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "orcarouter",
+      "label": "OrcaRouter",
+      "row_template": {
+        "name": "orcarouter",
+        "label": "OrcaRouter",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.orcarouter.ai/v1",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "shengsuanyun",
+      "keywords": [
+        "shengsuanyun"
+      ],
+      "env_key": "SHENGSUANYUN_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "ShengSuanYun Router",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://router.shengsuanyun.com/api/v1",
+      "accepts_legacy_custom_config": true,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [
+        "shengsuanyun"
+      ],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "shengsuanyun",
+      "label": "ShengSuanYun Router",
+      "row_template": {
+        "name": "shengsuanyun",
+        "label": "ShengSuanYun Router",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://router.shengsuanyun.com/api/v1",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "edenai",
+      "keywords": [
+        "edenai"
+      ],
+      "env_key": "EDENAI_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Eden AI",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "edenai",
+      "default_api_base": "https://api.edenai.run/v3",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "edenai",
+      "label": "Eden AI",
+      "row_template": {
+        "name": "edenai",
+        "label": "Eden AI",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.edenai.run/v3",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "opencode",
+      "keywords": [
+        "opencode/",
+        "opencode",
+        "opencode-zen",
+        "opencode_zen"
+      ],
+      "env_key": "OPENCODE_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "OpenCode Zen",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "opencode.ai/zen",
+      "default_api_base": "https://opencode.ai/zen/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [
+        "opencode",
+        "opencode_zen",
+        "opencode-zen"
+      ],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "opencode",
+      "label": "OpenCode Zen",
+      "row_template": {
+        "name": "opencode",
+        "label": "OpenCode Zen",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://opencode.ai/zen/v1",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "opencode_zen",
+      "keywords": [
+        "opencode/",
+        "opencode_zen",
+        "opencode-zen"
+      ],
+      "env_key": "OPENCODE_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "OpenCode Zen",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "opencode",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "opencode.ai/zen",
+      "default_api_base": "https://opencode.ai/zen/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [
+        "opencode",
+        "opencode_zen",
+        "opencode-zen"
+      ],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "opencodeZen",
+      "label": "OpenCode Zen",
+      "row_template": {
+        "name": "opencode_zen",
+        "label": "OpenCode Zen",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://opencode.ai/zen/v1",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "opencode_go",
+      "keywords": [
+        "opencode-go",
+        "opencode_go"
+      ],
+      "env_key": "OPENCODE_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "OpenCode Go",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "opencode.ai/zen/go",
+      "default_api_base": "https://opencode.ai/zen/go/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [
+        "opencode-go",
+        "opencode_go"
+      ],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": {
+        "models": [
+          "muse-spark-1.2-contributor",
+          "muse-spark-1.3-contributor"
+        ],
+        "model_prefixes": [],
+        "route_reasoning": false,
+        "requires_direct_openai_base": false,
+        "reasoning_replay": "none",
+        "supports_native_compaction": false,
+        "supports_hosted_web_search": true,
+        "allows_chat_fallback": false,
+        "endpoint_models": []
+      },
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "opencodeGo",
+      "label": "OpenCode Go",
+      "row_template": {
+        "name": "opencode_go",
+        "label": "OpenCode Go",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://opencode.ai/zen/go/v1",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "huggingface",
+      "keywords": [
+        "huggingface",
+        "hugging-face"
+      ],
+      "env_key": "HF_TOKEN",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Hugging Face",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "hf_",
+      "detect_by_base_keyword": "huggingface",
+      "default_api_base": "https://router.huggingface.co/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "huggingface",
+      "label": "Hugging Face",
+      "row_template": {
+        "name": "huggingface",
+        "label": "Hugging Face",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://router.huggingface.co/v1",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "skywork",
+      "keywords": [
+        "skywork",
+        "skyclaw",
+        "apifree"
+      ],
+      "env_key": "SKYWORK_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Skywork",
+      "model_catalog": "official",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [
+        [
+          "APIFREE_API_KEY",
+          "{api_key}"
+        ]
+      ],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "apifree.ai",
+      "default_api_base": "https://api.apifree.ai/agent/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "skywork",
+      "label": "Skywork",
+      "row_template": {
+        "name": "skywork",
+        "label": "Skywork",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.apifree.ai/agent/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "aihubmix",
+      "keywords": [
+        "aihubmix"
+      ],
+      "env_key": "OPENAI_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "AiHubMix",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "aihubmix",
+      "default_api_base": "https://aihubmix.com/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": true,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "aihubmix",
+      "label": "AiHubMix",
+      "row_template": {
+        "name": "aihubmix",
+        "label": "AiHubMix",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://aihubmix.com/v1",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "siliconflow",
+      "keywords": [
+        "siliconflow"
+      ],
+      "env_key": "OPENAI_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "SiliconFlow",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "siliconflow",
+      "default_api_base": "https://api.siliconflow.cn/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "siliconflow",
+      "label": "SiliconFlow",
+      "row_template": {
+        "name": "siliconflow",
+        "label": "SiliconFlow",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.siliconflow.cn/v1",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "novita",
+      "keywords": [
+        "novita"
+      ],
+      "env_key": "NOVITA_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Novita AI",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "novita",
+      "default_api_base": "https://api.novita.ai/openai",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "novita",
+      "label": "Novita AI",
+      "row_template": {
+        "name": "novita",
+        "label": "Novita AI",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.novita.ai/openai",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "volcengine",
+      "keywords": [
+        "volcengine",
+        "volces",
+        "ark"
+      ],
+      "env_key": "OPENAI_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "VolcEngine",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "volces",
+      "default_api_base": "https://ark.cn-beijing.volces.com/api/v3",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": true,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "thinking_type",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "volcengine",
+      "label": "VolcEngine",
+      "row_template": {
+        "name": "volcengine",
+        "label": "VolcEngine",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "volcengine_coding_plan",
+      "keywords": [
+        "volcengine-plan"
+      ],
+      "env_key": "OPENAI_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "VolcEngine Coding Plan",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://ark.cn-beijing.volces.com/api/coding/v3",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": true,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": true,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "thinking_type",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "volcengineCodingPlan",
+      "label": "VolcEngine Coding Plan",
+      "row_template": {
+        "name": "volcengine_coding_plan",
+        "label": "VolcEngine Coding Plan",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://ark.cn-beijing.volces.com/api/coding/v3",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "byteplus",
+      "keywords": [
+        "byteplus"
+      ],
+      "env_key": "OPENAI_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "BytePlus",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "bytepluses",
+      "default_api_base": "https://ark.ap-southeast.bytepluses.com/api/v3",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": true,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "thinking_type",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "byteplus",
+      "label": "BytePlus",
+      "row_template": {
+        "name": "byteplus",
+        "label": "BytePlus",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://ark.ap-southeast.bytepluses.com/api/v3",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "byteplus_coding_plan",
+      "keywords": [
+        "byteplus-plan"
+      ],
+      "env_key": "OPENAI_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "BytePlus Coding Plan",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": true,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "thinking_type",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "byteplusCodingPlan",
+      "label": "BytePlus Coding Plan",
+      "row_template": {
+        "name": "byteplus_coding_plan",
+        "label": "BytePlus Coding Plan",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "anthropic",
+      "keywords": [
+        "anthropic",
+        "claude"
+      ],
+      "env_key": "ANTHROPIC_API_KEY",
+      "request_apis": [
+        "anthropic_messages"
+      ],
+      "display_name": "Anthropic",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "anthropic",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": true,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "anthropic",
+      "label": "Anthropic",
+      "row_template": {
+        "name": "anthropic",
+        "label": "Anthropic",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": null,
+        "model_selectable": true,
+        "model_catalog": "unsupported",
+        "request_apis": [
+          "anthropic_messages"
+        ],
+        "adapter_request_apis": [
+          "anthropic_messages"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": false,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "openai",
+      "keywords": [
+        "openai",
+        "gpt"
+      ],
+      "env_key": "OPENAI_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "OpenAI",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": true,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": {
+        "models": [],
+        "model_prefixes": [
+          "gpt-5",
+          "gpt-6",
+          "o1",
+          "o3",
+          "o4"
+        ],
+        "route_reasoning": true,
+        "requires_direct_openai_base": true,
+        "reasoning_replay": "encrypted",
+        "supports_native_compaction": true,
+        "supports_hosted_web_search": true,
+        "allows_chat_fallback": true,
+        "endpoint_models": []
+      },
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "openai",
+      "label": "OpenAI",
+      "row_template": {
+        "name": "openai",
+        "label": "OpenAI",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": null,
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": true,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "openai_codex",
+      "keywords": [
+        "openai-codex"
+      ],
+      "env_key": "",
+      "request_apis": [
+        "responses"
+      ],
+      "display_name": "OpenAI Codex",
+      "model_catalog": "hybrid",
+      "builtin_models": [
+        {
+          "id": "openai-codex/gpt-5.6-sol",
+          "label": "GPT-5.6-Sol",
+          "description": "Latest frontier agentic coding model.",
+          "owned_by": "",
+          "context_window": 272000,
+          "reasoning_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        },
+        {
+          "id": "openai-codex/gpt-5.6-terra",
+          "label": "GPT-5.6-Terra",
+          "description": "Balanced agentic coding model for everyday work.",
+          "owned_by": "",
+          "context_window": 272000,
+          "reasoning_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        },
+        {
+          "id": "openai-codex/gpt-5.6-luna",
+          "label": "GPT-5.6-Luna",
+          "description": "Fast and affordable agentic coding model.",
+          "owned_by": "",
+          "context_window": 272000,
+          "reasoning_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        },
+        {
+          "id": "openai-codex/gpt-5.5",
+          "label": "GPT-5.5",
+          "description": "Frontier model for complex coding, research, and real-world work.",
+          "owned_by": "",
+          "context_window": 272000,
+          "reasoning_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        },
+        {
+          "id": "openai-codex/gpt-5.4",
+          "label": "GPT-5.4",
+          "description": "Strong model for everyday coding.",
+          "owned_by": "",
+          "context_window": 272000,
+          "reasoning_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        },
+        {
+          "id": "openai-codex/gpt-5.4-mini",
+          "label": "GPT-5.4-Mini",
+          "description": "Small, fast, and cost-efficient model for simpler coding tasks.",
+          "owned_by": "",
+          "context_window": 272000,
+          "reasoning_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        },
+        {
+          "id": "openai-codex/gpt-5.3-codex-spark",
+          "label": "GPT-5.3-Codex-Spark",
+          "description": "Ultra-fast coding model.",
+          "owned_by": "",
+          "context_window": 128000,
+          "reasoning_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        }
+      ],
+      "settings_alias_for": "",
+      "backend": "openai_codex",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "codex",
+      "default_api_base": "https://chatgpt.com/backend-api",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": true,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "openaiCodex",
+      "label": "OpenAI Codex",
+      "row_template": {
+        "name": "openai_codex",
+        "label": "OpenAI Codex",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "oauth",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://chatgpt.com/backend-api",
+        "model_selectable": true,
+        "model_catalog": "hybrid",
+        "request_apis": [
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": false,
+        "codex_fast_mode_supported": true,
+        "advanced_fields": [
+          "extra_body",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false,
+        "codex_ultrafast_models": [
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
+          "gpt-6-astra",
+          "gpt-6.1-sol"
+        ],
+        "oauth_account": null,
+        "oauth_expires_at": null,
+        "oauth_login_supported": false
+      }
+    },
+    {
+      "name": "xai_grok",
+      "keywords": [
+        "xai-grok",
+        "xai_grok"
+      ],
+      "env_key": "",
+      "request_apis": [
+        "responses"
+      ],
+      "display_name": "xAI Grok",
+      "model_catalog": "hybrid",
+      "builtin_models": [
+        {
+          "id": "xai-grok/grok-4.6",
+          "label": "Grok 4.6",
+          "description": "Grok via xAI subscription; X Search is enabled when supported.",
+          "owned_by": "",
+          "context_window": 500000,
+          "reasoning_efforts": [],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        },
+        {
+          "id": "xai-grok/grok-4.5",
+          "label": "Grok 4.5",
+          "description": "Grok via xAI subscription; X Search is enabled when supported.",
+          "owned_by": "",
+          "context_window": 500000,
+          "reasoning_efforts": [],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        }
+      ],
+      "settings_alias_for": "",
+      "backend": "xai_grok",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://cli-chat-proxy.grok.com/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": true,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "xaiGrok",
+      "label": "xAI Grok",
+      "row_template": {
+        "name": "xai_grok",
+        "label": "xAI Grok",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "oauth",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://cli-chat-proxy.grok.com/v1",
+        "model_selectable": true,
+        "model_catalog": "hybrid",
+        "request_apis": [
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": false,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_body",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false,
+        "oauth_account": null,
+        "oauth_expires_at": null,
+        "oauth_login_supported": false
+      }
+    },
+    {
+      "name": "github_copilot",
+      "keywords": [
+        "github_copilot",
+        "copilot"
+      ],
+      "env_key": "",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Github Copilot",
+      "model_catalog": "hybrid",
+      "builtin_models": [
+        {
+          "id": "github-copilot/gpt-5.4-mini",
+          "label": "GPT-5.4 Mini",
+          "description": "GitHub Copilot Responses model.",
+          "owned_by": "",
+          "context_window": null,
+          "reasoning_efforts": [],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        },
+        {
+          "id": "github-copilot/gpt-4.1",
+          "label": "GPT-4.1",
+          "description": "GitHub Copilot chat model.",
+          "owned_by": "",
+          "context_window": null,
+          "reasoning_efforts": [],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": null,
+          "input_modalities": [],
+          "output_modalities": [],
+          "default_reasoning_effort": null
+        }
+      ],
+      "settings_alias_for": "",
+      "backend": "github_copilot",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.githubcopilot.com",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": true,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": true,
+      "model_overrides": [],
+      "is_oauth": true,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": {
+        "models": [],
+        "model_prefixes": [
+          "gpt-5",
+          "gpt-6",
+          "o1",
+          "o3",
+          "o4"
+        ],
+        "route_reasoning": true,
+        "requires_direct_openai_base": false,
+        "reasoning_replay": "encrypted",
+        "supports_native_compaction": false,
+        "supports_hosted_web_search": true,
+        "allows_chat_fallback": false,
+        "endpoint_models": []
+      },
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "githubCopilot",
+      "label": "Github Copilot",
+      "row_template": {
+        "name": "github_copilot",
+        "label": "Github Copilot",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "oauth",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.githubcopilot.com",
+        "model_selectable": true,
+        "model_catalog": "hybrid",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false,
+        "oauth_account": null,
+        "oauth_expires_at": null,
+        "oauth_login_supported": false
+      }
+    },
+    {
+      "name": "deepseek",
+      "keywords": [
+        "deepseek"
+      ],
+      "env_key": "DEEPSEEK_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "DeepSeek",
+      "model_catalog": "auto",
+      "builtin_models": [
+        {
+          "id": "deepseek-flash",
+          "label": "",
+          "description": "",
+          "owned_by": "",
+          "context_window": 1000000,
+          "reasoning_efforts": [
+            "none",
+            "low",
+            "high",
+            "max"
+          ],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [
+            "deepseek-v4-flash",
+            "deepseek-v4-flash-vision-exp"
+          ],
+          "max_output_tokens": 393216,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "output_modalities": [
+            "text"
+          ],
+          "default_reasoning_effort": "high"
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "label": "",
+          "description": "",
+          "owned_by": "",
+          "context_window": 1000000,
+          "reasoning_efforts": [
+            "none",
+            "low",
+            "high",
+            "max"
+          ],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [],
+          "max_output_tokens": 393216,
+          "input_modalities": [
+            "text"
+          ],
+          "output_modalities": [
+            "text"
+          ],
+          "default_reasoning_effort": "high"
+        }
+      ],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.deepseek.com",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "thinking_type",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": {
+        "models": [
+          "deepseek-v4-flash",
+          "deepseek-v4-pro",
+          "deepseek-v4-flash-vision-exp"
+        ],
+        "model_prefixes": [],
+        "route_reasoning": false,
+        "requires_direct_openai_base": false,
+        "reasoning_replay": "plaintext",
+        "supports_native_compaction": false,
+        "supports_hosted_web_search": false,
+        "allows_chat_fallback": true,
+        "endpoint_models": [
+          [
+            "https://api.deepseek.com",
+            [
+              "deepseek-flash"
+            ]
+          ]
+        ]
+      },
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "deepseek",
+      "label": "DeepSeek",
+      "row_template": {
+        "name": "deepseek",
+        "label": "DeepSeek",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.deepseek.com",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "gemini",
+      "keywords": [
+        "gemini",
+        "gemma"
+      ],
+      "env_key": "GEMINI_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Gemini",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://generativelanguage.googleapis.com/v1beta/openai/",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "gemini",
+      "label": "Gemini",
+      "row_template": {
+        "name": "gemini",
+        "label": "Gemini",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "zhipu",
+      "keywords": [
+        "zhipu",
+        "glm",
+        "zai"
+      ],
+      "env_key": "ZAI_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Zhipu AI",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [
+        [
+          "ZHIPUAI_API_KEY",
+          "{api_key}"
+        ]
+      ],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://open.bigmodel.cn/api/paas/v4",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "zhipu",
+      "label": "Zhipu AI",
+      "row_template": {
+        "name": "zhipu",
+        "label": "Zhipu AI",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://open.bigmodel.cn/api/paas/v4",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "dashscope",
+      "keywords": [
+        "qwen",
+        "dashscope"
+      ],
+      "env_key": "DASHSCOPE_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "DashScope",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "enable_thinking",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "dashscope",
+      "label": "DashScope",
+      "row_template": {
+        "name": "dashscope",
+        "label": "DashScope",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "modelscope",
+      "keywords": [
+        "modelscope"
+      ],
+      "env_key": "MODELSCOPE_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "ModelScope",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": true,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "modelscope",
+      "default_api_base": "https://api-inference.modelscope.cn/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [
+        "modelscope"
+      ],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "enable_thinking",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "modelscope",
+      "label": "ModelScope",
+      "row_template": {
+        "name": "modelscope",
+        "label": "ModelScope",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api-inference.modelscope.cn/v1",
+        "model_selectable": true,
+        "model_catalog": "catalog",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "moonshot",
+      "keywords": [
+        "moonshot",
+        "kimi"
+      ],
+      "env_key": "MOONSHOT_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Moonshot",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.moonshot.ai/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [
+        [
+          "kimi-k2.7",
+          {
+            "temperature": 1.0
+          }
+        ],
+        [
+          "kimi-k2.7-code",
+          {
+            "temperature": 1.0
+          }
+        ],
+        [
+          "kimi-k2.7-code-highspeed",
+          {
+            "temperature": 1.0
+          }
+        ]
+      ],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "moonshot",
+      "label": "Moonshot",
+      "row_template": {
+        "name": "moonshot",
+        "label": "Moonshot",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.moonshot.ai/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "kimi_coding",
+      "keywords": [
+        "kimi-coding",
+        "kimi_coding",
+        "kimi-for-coding"
+      ],
+      "env_key": "KIMI_CODING_API_KEY",
+      "request_apis": [
+        "anthropic_messages"
+      ],
+      "display_name": "Kimi Coding",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "anthropic",
+      "env_extras": [],
+      "default_extra_headers": [
+        [
+          "User-Agent",
+          "claude-code/0.1.0"
+        ]
+      ],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.kimi.com/coding/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "kimiCoding",
+      "label": "Kimi Coding",
+      "row_template": {
+        "name": "kimi_coding",
+        "label": "Kimi Coding",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.kimi.com/coding/v1",
+        "model_selectable": true,
+        "model_catalog": "unsupported",
+        "request_apis": [
+          "anthropic_messages"
+        ],
+        "adapter_request_apis": [
+          "anthropic_messages"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": false,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "minimax",
+      "keywords": [
+        "minimax"
+      ],
+      "env_key": "MINIMAX_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "MiniMax",
+      "model_catalog": "auto",
+      "builtin_models": [
+        {
+          "id": "MiniMax-M3.1-Flash",
+          "label": "MiniMax-M3.1-Flash",
+          "description": "",
+          "owned_by": "",
+          "context_window": 1000000,
+          "reasoning_efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "supports_backend_search": false,
+          "api": null,
+          "aliases": [
+            "minimax-m3.1-flash"
+          ],
+          "max_output_tokens": null,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "output_modalities": [],
+          "default_reasoning_effort": "max"
+        }
+      ],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.minimax.io/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "reasoning_split",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [
+        [
+          "none",
+          "low"
+        ],
+        [
+          "minimal",
+          "low"
+        ],
+        [
+          "low",
+          "low"
+        ],
+        [
+          "medium",
+          "medium"
+        ],
+        [
+          "high",
+          "high"
+        ]
+      ],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "minimax",
+      "label": "MiniMax",
+      "row_template": {
+        "name": "minimax",
+        "label": "MiniMax",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.minimax.io/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "minimax_anthropic",
+      "keywords": [
+        "minimax_anthropic"
+      ],
+      "env_key": "MINIMAX_API_KEY",
+      "request_apis": [
+        "anthropic_messages"
+      ],
+      "display_name": "MiniMax (Anthropic)",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "anthropic",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.minimax.io/anthropic",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "minimaxAnthropic",
+      "label": "MiniMax (Anthropic)",
+      "row_template": {
+        "name": "minimax_anthropic",
+        "label": "MiniMax (Anthropic)",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.minimax.io/anthropic",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "anthropic_messages"
+        ],
+        "adapter_request_apis": [
+          "anthropic_messages"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": false,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "mistral",
+      "keywords": [
+        "mistral",
+        "magistral",
+        "ministral",
+        "codestral",
+        "devstral"
+      ],
+      "env_key": "MISTRAL_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Mistral",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.mistral.ai/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [
+        [
+          "minimal",
+          "none"
+        ],
+        [
+          "low",
+          "none"
+        ],
+        [
+          "medium",
+          "high"
+        ],
+        [
+          "high",
+          "high"
+        ],
+        [
+          "none",
+          "none"
+        ]
+      ],
+      "implicit_reasoning_models": [
+        "magistral"
+      ],
+      "responses": null,
+      "extract_thinking_blocks": true,
+      "strip_history_reasoning_content": true,
+      "config_key": "mistral",
+      "label": "Mistral",
+      "row_template": {
+        "name": "mistral",
+        "label": "Mistral",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.mistral.ai/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "stepfun",
+      "keywords": [
+        "stepfun",
+        "step"
+      ],
+      "env_key": "STEPFUN_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Step Fun",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.stepfun.com/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": true,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "stepfun",
+      "label": "Step Fun",
+      "row_template": {
+        "name": "stepfun",
+        "label": "Step Fun",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.stepfun.com/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "xiaomi_mimo",
+      "keywords": [
+        "xiaomi_mimo",
+        "mimo"
+      ],
+      "env_key": "XIAOMIMIMO_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Xiaomi MIMO",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.xiaomimimo.com/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "thinking_type",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "xiaomiMimo",
+      "label": "Xiaomi MIMO",
+      "row_template": {
+        "name": "xiaomi_mimo",
+        "label": "Xiaomi MIMO",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.xiaomimimo.com/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "longcat",
+      "keywords": [
+        "longcat"
+      ],
+      "env_key": "LONGCAT_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "LongCat",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.longcat.chat/openai/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "longcat",
+      "label": "LongCat",
+      "row_template": {
+        "name": "longcat",
+        "label": "LongCat",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.longcat.chat/openai/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "ant_ling",
+      "keywords": [
+        "ant_ling",
+        "ant-ling",
+        "ling-",
+        "ring-"
+      ],
+      "env_key": "ANT_LING_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Ant Ling",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "ant-ling.com",
+      "default_api_base": "https://api.ant-ling.com/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "antLing",
+      "label": "Ant Ling",
+      "row_template": {
+        "name": "ant_ling",
+        "label": "Ant Ling",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.ant-ling.com/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "vllm",
+      "keywords": [
+        "vllm"
+      ],
+      "env_key": "HOSTED_VLLM_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "vLLM",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": true,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "vllm",
+      "label": "vLLM",
+      "row_template": {
+        "name": "vllm",
+        "label": "vLLM",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": null,
+        "model_selectable": true,
+        "model_catalog": "local",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "ollama",
+      "keywords": [
+        "ollama",
+        "nemotron"
+      ],
+      "env_key": "OLLAMA_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Ollama",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": true,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "11434",
+      "default_api_base": "http://localhost:11434/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "ollama",
+      "label": "Ollama",
+      "row_template": {
+        "name": "ollama",
+        "label": "Ollama",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "http://localhost:11434/v1",
+        "model_selectable": true,
+        "model_catalog": "local",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "lm_studio",
+      "keywords": [
+        "lm-studio",
+        "lmstudio",
+        "lm_studio"
+      ],
+      "env_key": "LM_STUDIO_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "LM Studio",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": true,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "1234",
+      "default_api_base": "http://localhost:1234/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "lmStudio",
+      "label": "LM Studio",
+      "row_template": {
+        "name": "lm_studio",
+        "label": "LM Studio",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "http://localhost:1234/v1",
+        "model_selectable": true,
+        "model_catalog": "local",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "atomic_chat",
+      "keywords": [
+        "atomic-chat",
+        "atomic_chat",
+        "atomicchat"
+      ],
+      "env_key": "ATOMIC_CHAT_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Atomic Chat",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": true,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "1337",
+      "default_api_base": "http://localhost:1337/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "atomicChat",
+      "label": "Atomic Chat",
+      "row_template": {
+        "name": "atomic_chat",
+        "label": "Atomic Chat",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "http://localhost:1337/v1",
+        "model_selectable": true,
+        "model_catalog": "local",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "ovms",
+      "keywords": [
+        "openvino",
+        "ovms"
+      ],
+      "env_key": "",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "OpenVINO Model Server",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": true,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "http://localhost:8000/v3",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": true,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "ovms",
+      "label": "OpenVINO Model Server",
+      "row_template": {
+        "name": "ovms",
+        "label": "OpenVINO Model Server",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": false,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "http://localhost:8000/v3",
+        "model_selectable": true,
+        "model_catalog": "local",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "nvidia",
+      "keywords": [
+        "nvidia",
+        "nemotron",
+        "nvapi"
+      ],
+      "env_key": "NVIDIA_NIM_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "NVIDIA NIM",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "nvapi-",
+      "detect_by_base_keyword": "nvidia.com",
+      "default_api_base": "https://integrate.api.nvidia.com/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "nvidia",
+      "label": "NVIDIA NIM",
+      "row_template": {
+        "name": "nvidia",
+        "label": "NVIDIA NIM",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://integrate.api.nvidia.com/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "groq",
+      "keywords": [
+        "groq"
+      ],
+      "env_key": "GROQ_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Groq",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.groq.com/openai/v1",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "groq",
+      "label": "Groq",
+      "row_template": {
+        "name": "groq",
+        "label": "Groq",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.groq.com/openai/v1",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "assemblyai",
+      "keywords": [
+        "assemblyai"
+      ],
+      "env_key": "ASSEMBLYAI_API_KEY",
+      "request_apis": [
+        "transcription"
+      ],
+      "display_name": "AssemblyAI",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://api.assemblyai.com/v2",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": true,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "assemblyai",
+      "label": "AssemblyAI",
+      "row_template": {
+        "name": "assemblyai",
+        "label": "AssemblyAI",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://api.assemblyai.com/v2",
+        "model_selectable": false,
+        "model_catalog": "unsupported",
+        "request_apis": [
+          "transcription"
+        ],
+        "adapter_request_apis": [
+          "transcription"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": false,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    },
+    {
+      "name": "qianfan",
+      "keywords": [
+        "qianfan",
+        "ernie"
+      ],
+      "env_key": "QIANFAN_API_KEY",
+      "request_apis": [
+        "chat_completions",
+        "responses"
+      ],
+      "display_name": "Qianfan",
+      "model_catalog": "auto",
+      "builtin_models": [],
+      "settings_alias_for": "",
+      "backend": "openai_compat",
+      "env_extras": [],
+      "default_extra_headers": [],
+      "is_gateway": false,
+      "is_local": false,
+      "detect_by_key_prefix": "",
+      "detect_by_base_keyword": "",
+      "default_api_base": "https://qianfan.baidubce.com/v2",
+      "accepts_legacy_custom_config": false,
+      "is_named_custom": false,
+      "strip_model_prefix": false,
+      "strip_model_prefixes": [],
+      "supports_max_completion_tokens": false,
+      "model_overrides": [],
+      "is_oauth": false,
+      "is_direct": false,
+      "is_transcription_only": false,
+      "supports_prompt_caching": false,
+      "thinking_style": "",
+      "gateway_reasoning_style": "",
+      "reasoning_as_content": false,
+      "reasoning_effort_remap": [],
+      "implicit_reasoning_models": [],
+      "responses": null,
+      "extract_thinking_blocks": false,
+      "strip_history_reasoning_content": false,
+      "config_key": "qianfan",
+      "label": "Qianfan",
+      "row_template": {
+        "name": "qianfan",
+        "label": "Qianfan",
+        "is_custom": false,
+        "configured": false,
+        "auth_type": "api_key",
+        "api_key_required": true,
+        "api_key_hint": null,
+        "api_base": null,
+        "default_api_base": "https://qianfan.baidubce.com/v2",
+        "model_selectable": true,
+        "model_catalog": "official",
+        "request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "adapter_request_apis": [
+          "chat_completions",
+          "responses"
+        ],
+        "api": null,
+        "provider_api_configurable": false,
+        "model_api_configurable": true,
+        "codex_fast_mode_supported": false,
+        "advanced_fields": [
+          "extra_headers",
+          "extra_body",
+          "extra_query",
+          "use_proxy"
+        ],
+        "extra_headers": null,
+        "extra_body": null,
+        "extra_query": null,
+        "thinking_style": null,
+        "region": null,
+        "profile": null,
+        "use_proxy": false
+      }
+    }
+  ],
+  "dynamic": {
+    "name": "dynamic_fixture",
+    "keywords": [],
+    "env_key": "",
+    "request_apis": [
+      "chat_completions",
+      "responses",
+      "anthropic_messages"
+    ],
+    "display_name": "Dynamic Fixture",
+    "model_catalog": "auto",
+    "builtin_models": [],
+    "settings_alias_for": "",
+    "backend": "openai_compat",
+    "env_extras": [],
+    "default_extra_headers": [],
+    "is_gateway": false,
+    "is_local": false,
+    "detect_by_key_prefix": "",
+    "detect_by_base_keyword": "",
+    "default_api_base": "",
+    "accepts_legacy_custom_config": false,
+    "is_named_custom": true,
+    "strip_model_prefix": false,
+    "strip_model_prefixes": [
+      "dynamic_fixture"
+    ],
+    "supports_max_completion_tokens": false,
+    "model_overrides": [],
+    "is_oauth": false,
+    "is_direct": true,
+    "is_transcription_only": false,
+    "supports_prompt_caching": false,
+    "thinking_style": "",
+    "gateway_reasoning_style": "",
+    "reasoning_as_content": false,
+    "reasoning_effort_remap": [],
+    "implicit_reasoning_models": [],
+    "responses": null,
+    "extract_thinking_blocks": false,
+    "strip_history_reasoning_content": false,
+    "config_key": "dynamicFixture",
+    "label": "Dynamic Fixture",
+    "row_template": {
+      "name": "dynamic_fixture",
+      "label": "Dynamic Fixture",
+      "is_custom": true,
+      "configured": false,
+      "auth_type": "api_key",
+      "api_key_required": false,
+      "api_key_hint": null,
+      "api_base": null,
+      "default_api_base": null,
+      "model_selectable": true,
+      "model_catalog": "custom",
+      "request_apis": [
+        "chat_completions",
+        "responses",
+        "anthropic_messages"
+      ],
+      "adapter_request_apis": [
+        "chat_completions",
+        "responses",
+        "anthropic_messages"
+      ],
+      "api": null,
+      "provider_api_configurable": true,
+      "model_api_configurable": true,
+      "codex_fast_mode_supported": false,
+      "advanced_fields": [
+        "extra_headers",
+        "extra_body",
+        "extra_query",
+        "use_proxy",
+        "thinking_style"
+      ],
+      "extra_headers": null,
+      "extra_body": null,
+      "extra_query": null,
+      "thinking_style": null,
+      "region": null,
+      "profile": null,
+      "use_proxy": false
+    }
+  },
+  "search_providers": [
+    {
+      "name": "duckduckgo",
+      "label": "DuckDuckGo",
+      "credential": "none"
+    },
+    {
+      "name": "brave",
+      "label": "Brave Search",
+      "credential": "api_key"
+    },
+    {
+      "name": "tavily",
+      "label": "Tavily",
+      "credential": "api_key"
+    },
+    {
+      "name": "searxng",
+      "label": "SearXNG",
+      "credential": "base_url"
+    },
+    {
+      "name": "jina",
+      "label": "Jina",
+      "credential": "api_key"
+    },
+    {
+      "name": "kagi",
+      "label": "Kagi",
+      "credential": "api_key"
+    },
+    {
+      "name": "exa",
+      "label": "Exa",
+      "credential": "api_key"
+    },
+    {
+      "name": "olostep",
+      "label": "Olostep",
+      "credential": "api_key"
+    },
+    {
+      "name": "bocha",
+      "label": "Bocha",
+      "credential": "api_key"
+    },
+    {
+      "name": "volcengine",
+      "label": "Volcengine Search",
+      "credential": "api_key"
+    },
+    {
+      "name": "keenable",
+      "label": "Keenable",
+      "credential": "optional_api_key"
+    },
+    {
+      "name": "anysearch",
+      "label": "AnySearch",
+      "credential": "optional_api_key"
+    },
+    {
+      "name": "deepseek",
+      "label": "DeepSeek",
+      "credential": "api_key"
+    }
+  ],
+  "image_providers": [
+    {
+      "name": "aihubmix",
+      "models": [
+        "gpt-image-2-free"
+      ]
+    },
+    {
+      "name": "openai_codex",
+      "models": [
+        "gpt-image-2"
+      ]
+    },
+    {
+      "name": "custom",
+      "models": []
+    },
+    {
+      "name": "gemini",
+      "models": [
+        "gemini-2.5-flash-image",
+        "imagen-4.0-generate-001"
+      ]
+    },
+    {
+      "name": "ollama",
+      "models": [
+        "x/z-image-turbo"
+      ]
+    },
+    {
+      "name": "minimax",
+      "models": [
+        "image-01",
+        "MiniMax-H3-Image",
+        "MiniMax-H3-Image-Highspeed"
+      ]
+    },
+    {
+      "name": "openai",
+      "models": [
+        "gpt-image-2"
+      ]
+    },
+    {
+      "name": "openrouter",
+      "models": [
+        "openai/gpt-5.4-image-2"
+      ]
+    },
+    {
+      "name": "stepfun",
+      "models": [
+        "step-image-edit-2",
+        "step-1x-medium"
+      ]
+    },
+    {
+      "name": "zhipu",
+      "models": [
+        "glm-image",
+        "cogview-4",
+        "cogview-4-250304",
+        "cogview-3-flash"
+      ]
+    },
+    {
+      "name": "modelscope",
+      "models": [
+        "Qwen/Qwen-Image-2512"
+      ]
+    }
+  ],
+  "transcription_providers": [
+    {
+      "name": "groq",
+      "default_model": "whisper-large-v3",
+      "adapter": "nanobot.providers.transcription:GroqTranscriptionProvider",
+      "aliases": []
+    },
+    {
+      "name": "openai",
+      "default_model": "whisper-1",
+      "adapter": "nanobot.providers.transcription:OpenAITranscriptionProvider",
+      "aliases": []
+    },
+    {
+      "name": "openrouter",
+      "default_model": "openai/whisper-1",
+      "adapter": "nanobot.providers.transcription:OpenRouterTranscriptionProvider",
+      "aliases": []
+    },
+    {
+      "name": "xiaomi_mimo",
+      "default_model": "mimo-v2.5-asr",
+      "adapter": "nanobot.providers.transcription:XiaomiMiMoTranscriptionProvider",
+      "aliases": [
+        "mimo",
+        "xiaomi"
+      ]
+    },
+    {
+      "name": "stepfun",
+      "default_model": "stepaudio-2.5-asr",
+      "adapter": "nanobot.providers.transcription:StepFunTranscriptionProvider",
+      "aliases": []
+    },
+    {
+      "name": "assemblyai",
+      "default_model": "universal-3-pro,universal-2",
+      "adapter": "nanobot.providers.transcription:AssemblyAITranscriptionProvider",
+      "aliases": []
+    },
+    {
+      "name": "siliconflow",
+      "default_model": "FunAudioLLM/SenseVoiceSmall",
+      "adapter": "nanobot.providers.transcription:OpenAITranscriptionProvider",
+      "aliases": [
+        "silicon"
+      ]
+    }
+  ],
+  "kimi_k3_models": [
+    "kimi-k3",
+    "kimi-k3.1-pro",
+    "kimi-k3.1-pro-highspeed"
+  ],
+  "codex_ultrafast_models": [
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6-astra",
+    "gpt-6.1-sol"
+  ],
+  "secret_keys": [
+    "auth",
+    "authentication",
+    "authorization",
+    "bearer",
+    "cookie",
+    "credential",
+    "credentials",
+    "hmac",
+    "key",
+    "passphrase",
+    "passwd",
+    "proxyauthorization",
+    "setcookie",
+    "sig",
+    "signature"
+  ],
+  "secret_suffixes": [
+    "accesskey",
+    "apikey",
+    "encryptionkey",
+    "password",
+    "privatekey",
+    "secret",
+    "secretkey",
+    "signingkey",
+    "subscriptionkey",
+    "token"
+  ],
+  "redacted_secret": "••••••••"
+}
