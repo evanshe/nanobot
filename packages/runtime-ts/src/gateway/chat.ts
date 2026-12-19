@@ -69,7 +69,7 @@ export class GatewayChat {
   }
   attach(peer: ChatPeer, chat: string): void { const peers = this.#subscribers.get(chat) ?? new Set(); peers.add(peer); this.#subscribers.set(chat, peers); }
   detach(peer: ChatPeer): void { for (const [chat, peers] of this.#subscribers) { peers.delete(peer); if (!peers.size) this.#subscribers.delete(chat); } }
-  #broadcast(chat: string, frame: ConfigObject): void { for (const peer of this.#subscribers.get(chat) ?? []) peer.send({ ...frame, chat_id: chat }); }
+  #broadcast(chat: string, frame: ConfigObject, origin?: ChatPeer): void { for (const peer of this.#subscribers.get(chat) ?? []) if (peer !== origin) peer.send({ ...frame, chat_id: chat }); }
   dispatch(peer: ChatPeer, client: string, fallback: string, value: ConfigObject): Promise<void> {
     const operation = this.#dispatch(peer, client, fallback, value); this.#operations.add(operation);
     void operation.finally(() => this.#operations.delete(operation)).catch(() => {}); return operation;
@@ -153,7 +153,7 @@ export class GatewayChat {
     else await this.#state.appendHistory(key, input([]), session.generation);
     const mediaUrls = media.length ? await this.#media!.descriptors(key, session.generation, await this.#state.readMetadata(key) ?? {}, media.map(item => item.path)) : [];
     peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) });
-    this.#broadcast(chat, { event: 'user_message', text: content, turn_id: turn, input_id: `user:${turn}`, starts_turn: true, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) });
+    this.#broadcast(chat, { event: 'user_message', text: content, turn_id: turn, input_id: `user:${turn}`, starts_turn: true, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) }, peer);
     const stream: StreamTurn = { turn, generation: session.generation, sequence: 1, answer: '', reasoning: '', answerStart: null, reasoningStart: null, ended: false };
     if (this.#streaming) this.#streams.set(chat, stream);
     let answer = '', outcome = 'completed';

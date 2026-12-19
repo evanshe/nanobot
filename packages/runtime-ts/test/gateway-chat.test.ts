@@ -40,7 +40,9 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
     webui.send({ type: 'message', chat_id: id, content: 'forbidden' }); assert.equal((await webui.next('error')).detail, 'gateway action is not implemented');
     a.send({ type: 'message', chat_id: id, turn_id: 'turn:1', content: 'synthetic input' });
     assert.equal((await a.next('message_accepted')).turn_id, 'turn:1');
-    for (const peer of [a, b]) { assert.equal((await peer.next('user_message')).text, 'synthetic input'); assert.equal((await peer.next('message')).text, 'synthetic answer'); assert.equal((await peer.next('turn_end')).outcome, 'completed'); }
+    assert.equal((await b.next('user_message')).text, 'synthetic input');
+    for (const peer of [a, b]) { assert.equal((await peer.next('message')).text, 'synthetic answer'); assert.equal((await peer.next('turn_end')).outcome, 'completed'); }
+    assert.equal(a.frames.filter(frame => frame.event === 'user_message').length, 0);
     assert.equal(calls, 1);
     a.socket.terminate(); const c = await connect(gateway.url); c.send({ type: 'attach', chat_id: id }); await c.next('attached');
     const headers = { Authorization: `Bearer ${webui.token.api_token}` };

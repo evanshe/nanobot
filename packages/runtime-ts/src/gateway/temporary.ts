@@ -75,7 +75,7 @@ export class GatewayTemporaryChats {
       this.#active.add(chat); let accepted = false, outcome = 'completed';
       const unsubscribe = this.#bus.on('turn_completed', event => { if (event.context.sessionKey === `websocket:${chat}` && event.context.metadata.webui_turn_id === turn) outcome = event.outcome ?? 'completed'; });
       try {
-        const result = await this.message(peer, chat, content, { turnId: turn, publishCompletion: true, onAccepted: () => { accepted = true; this.#receipts.add(receipt); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true }); peer.send({ event: 'user_message', chat_id: chat, text: content, turn_id: turn, input_id: `user:${turn}`, starts_turn: true }); } });
+        const result = await this.message(peer, chat, content, { turnId: turn, publishCompletion: true, onAccepted: () => { accepted = true; this.#receipts.add(receipt); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true }); } });
         if (this.#owners.get(chat) === peer) { peer.send({ event: 'message', chat_id: chat, turn_id: turn, text: result?.content ?? '' }); peer.send({ event: 'turn_end', chat_id: chat, turn_id: turn, outcome }); }
       } catch (error) {
         if (accepted && this.#owners.get(chat) === peer) peer.send({ event: 'turn_end', chat_id: chat, turn_id: turn, outcome: error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed' });
