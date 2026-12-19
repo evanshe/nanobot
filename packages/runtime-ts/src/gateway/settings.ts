@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { saveConfig } from '../config/index.ts';
+import { settingsModelApi } from './settings-model-api.ts';
 import { applySettingsProvider } from './settings-providers.ts';
 import type { Configuration } from '../config/index.ts';
 import { object } from '../config/decoder.ts';
@@ -27,6 +28,7 @@ export class GatewaySettings {
   private constructor(configuration: GatewayConfiguration, baseline: ConfigObject, options: SettingsOptions) { this.#configuration = configuration; this.#runtimeUpdates = options.developmentRuntimeUpdates === true; this.#providerUpdates = options.developmentProviderUpdates === true; this.#activeProviderKeys = options.activeProviderKeys ? Object.freeze([...options.activeProviderKeys]) : undefined; this.#baseline = baseline; this.#workspaces = options.workspaces; this.#version = options.version; this.#commit = options.commit ?? null; }
   static async create(configuration: GatewayConfiguration, options: SettingsOptions): Promise<GatewaySettings> { if (options.developmentProviderUpdates && !options.activeProviderKeys) throw new TypeError('explicit active provider bindings are required'); return new GatewaySettings(configuration, await configuration.run(config => activeSnapshot(config, options.activeProviderKeys)), options); }
   read(): Promise<ConfigObject> { return this.#configuration.run(config => this.project(config)); }
+  modelApi(query: URLSearchParams): Promise<ConfigObject> { return this.#configuration.run(config => settingsModelApi(config, query, this.#configuration.environment)); }
   updateRuntime(payload: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<ConfigObject> {
     if (!this.#runtimeUpdates) return Promise.reject(new GatewayReadError(501, 'runtime settings mutation is not enabled'));
     if (Object.keys(payload).some(key => key !== 'values') || !object(payload.values)) return Promise.reject(new GatewayReadError(400, 'values must be an object'));
