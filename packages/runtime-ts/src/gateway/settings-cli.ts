@@ -13,18 +13,27 @@ async function safeFile(root: string, parts: readonly string[]): Promise<boolean
   for (const [index, part] of parts.entries()) { path = join(path, part); let info; try { info = await lstat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; } if (info.isSymbolicLink()) throw unsupported(); if (index === parts.length - 1) return info.isFile(); if (!info.isDirectory()) return false; }
   return false;
 }
-async function installed(config: Configuration): Promise<ConfigObject> {
+async function readSaved(config: Configuration, filename: string): Promise<ConfigObject | undefined> {
   const directory = join(config.runtimeDataDir, 'cli-apps');
-  if (!await exists(directory)) return {};
+  if (!await exists(directory)) return undefined;
   const info = await lstat(directory); if (!info.isDirectory() || info.isSymbolicLink()) throw unsupported();
-  for (const source of ['harness', 'public', 'extensions']) if (await exists(join(directory, source + '_registry_cache.json'))) throw unsupported();
-  let file; try { file = await open(join(directory, 'installed.json'), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}; if ((error as NodeJS.ErrnoException).code === 'ELOOP') throw unsupported(); throw error; }
+  let file; try { file = await open(join(directory, filename), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; if ((error as NodeJS.ErrnoException).code === 'ELOOP') throw unsupported(); throw error; }
   try {
-    if (process.platform !== 'linux' || await realpath(`/proc/self/fd/${file.fd}`) !== join(await realpath(config.runtimeDataDir), 'cli-apps', 'installed.json')) throw unsupported();
+    if (process.platform !== 'linux' || await realpath(`/proc/self/fd/${file.fd}`) !== join(await realpath(config.runtimeDataDir), 'cli-apps', filename)) throw unsupported();
     const info = await file.stat(); if (!info.isFile() || info.size > 1024 * 1024) throw unsupported();
     const bytes = Buffer.alloc(1024 * 1024 + 1); let size = 0; while (size < bytes.length) { const read = await file.read(bytes, size, bytes.length - size, size); if (!read.bytesRead) break; size += read.bytesRead; } if (size > 1024 * 1024) throw unsupported();
-    let raw: unknown; try { raw = JSON.parse(bytes.subarray(0, size).toString()); } catch { throw unsupported(); } if (!object(raw)) throw unsupported(); return object(raw.apps) ? raw.apps : raw;
+    let raw: unknown; try { raw = JSON.parse(bytes.subarray(0, size).toString()); } catch { throw unsupported(); } if (!object(raw)) throw unsupported(); return raw;
   } finally { await file.close(); }
+}
+async function installed(config: Configuration): Promise<ConfigObject> { const raw = await readSaved(config, 'installed.json'); return raw ? object(raw.apps) ? raw.apps : raw : {}; }
+async function cachedApps(config: Configuration): Promise<Map<string, ConfigObject>> {
+  const apps = new Map<string, ConfigObject>(); let rows = 0;
+  for (const source of ['harness', 'public', 'extensions']) {
+    const cache = await readSaved(config, source + '_registry_cache.json'); if (!cache) continue; if (!object(cache.data)) throw unsupported();
+    const clis = cache.data.clis ?? []; if (!Array.isArray(clis)) throw unsupported(); rows += clis.length; if (rows > 2000) throw new GatewayReadError(413, 'CLI catalog read exceeds entry limit');
+    for (const row of clis) { if (!object(row) || !row.name) continue; if (typeof row.name !== 'string') throw unsupported(); const key = row.name.toLowerCase(); apps.set(key, { ...apps.get(key), ...row }); }
+  }
+  return apps;
 }
 function compareNames(a: string, b: string): number { const left = [...a], right = [...b]; for (let index = 0; index < Math.min(left.length, right.length); index++) { const difference = left[index].codePointAt(0)! - right[index].codePointAt(0)!; if (difference) return difference; } return left.length - right.length; }
 function brand(name: string, entry: ConfigObject): [string | null, string | null] {
@@ -45,10 +54,11 @@ async function available(entry: string, environment: Readonly<Record<string, str
 /** Saved installation records only: never installs or executes an app. */
 export async function settingsCliApps(config: Configuration, query: URLSearchParams, environment: Readonly<Record<string, string | undefined>>): Promise<ConfigObject> {
   if (!['1', 'true', 'yes'].includes((query.get('installed_only') ?? '').toLowerCase())) throw unsupported();
-  const records = await installed(config), names = Object.keys(records).sort(compareNames); if (names.length > 256) throw new GatewayReadError(413, 'CLI app read exceeds configured entry limit');
+  const records = await installed(config), cached = await cachedApps(config), names = Object.keys(records).sort(compareNames); if (names.length > 256) throw new GatewayReadError(413, 'CLI app read exceeds configured entry limit');
   const rows: ConfigObject[] = [];
   for (const name of names) {
-    const entry = records[name]; if (!object(entry)) throw unsupported();
+    const record = records[name]; if (!object(record)) throw unsupported(); const template = cached.get(name.toLowerCase()) ?? {};
+    const entry: ConfigObject = { ...record }; for (const key of ['display_name', 'category', 'description', 'requires', 'logo_url', 'brand_color']) if (template[key]) entry[key] = template[key];
     const declaredStrategy = String(entry.strategy || 'bundled').toLowerCase(); if (declaredStrategy === 'pip') throw unsupported(); const strategy = ['bundled', 'npm', 'brew', 'uv'].includes(declaredStrategy) ? declaredStrategy : 'unsupported', supported = strategy !== 'unsupported';
     for (const value of [name, ...['display_name', 'category', 'description', 'requires', 'source', 'entry_point', 'logo_url', 'brand_color'].map(key => entry[key])]) if (value !== undefined && value !== null && (typeof value !== 'string' || value.length > 4096)) throw unsupported();
     const display = String(entry.display_name || name), category = String(entry.category || 'installed'), description = stripPythonWhitespace(String(entry.description || '').replace(/(?<![\p{L}\p{N}_])off[i\u0130\u0131]c[i\u0130\u0131]al[\s\u0085\u001c-\u001f]+/giu, '')), entryPoint = String(entry.entry_point || ''), source = String(entry.source || 'local'), skill = 'cli-app-' + (name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').replaceAll('_', '-') || 'app'), legacy = 'cli-app-' + (name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'app'), plugin = 'plugins/' + skill, canonical = [ 'plugins', skill, 'skills', skill, 'SKILL.md' ], canonicalPresent = await safeFile(config.workspacePath, canonical), legacyPresent = canonicalPresent ? false : await safeFile(config.workspacePath, ['skills', legacy, 'SKILL.md']), found = await available(entryPoint, environment), [logo, color] = brand(name, entry);
