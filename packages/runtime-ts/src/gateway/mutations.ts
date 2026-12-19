@@ -46,6 +46,10 @@ export class GatewayMutations {
           const rename = action === 'settings.model_configuration.update' && (Object.hasOwn(payload, 'new_name') || Object.hasOwn(payload, 'newName')) && stripPythonWhitespace(settingsModelScalar(payload.new_name ?? payload.newName, 'new_name')) !== stripPythonWhitespace(settingsModelScalar(payload.name ?? null, 'name'));
           if (rename) { if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable'); try { return await this.#admission.withPausedIfIdle(() => false, async () => ({ event: 'webui_response', request_id: request, ok: true, result: await this.#settings!.updateModel(payload) })); } catch (error) { if (error instanceof RuntimeBusyError) throw new GatewayReadError(409, error.message); throw error; } }
           return await this.#admission.withActivity(async () => {
+          if (action === 'background.style') {
+            if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
+            return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateBackgroundStyle(payload) };
+          }
           if (action === 'settings.agent.update') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateAgent(payload) };
