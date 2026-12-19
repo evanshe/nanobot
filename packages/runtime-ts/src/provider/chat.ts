@@ -11,8 +11,8 @@ export type ChatRequest = {
   messages: readonly ConfigObject[]; model?: string; max_tokens?: number; temperature?: number;
   reasoning_effort?: string; tools?: readonly ConfigObject[]; tool_choice?: string | ConfigObject;
 };
-export type ChatResponse = Partial<ChatErrorMetadata> & { content: string | null; reasoning_content: string | null; finish_reason: string; tool_calls: ChatToolCall[]; usage: ChatUsage | null };
-export type ChatCallbacks = { onContentDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onThinkingDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onToolCallDelta?: (delta: ChatToolDelta, signal: AbortSignal) => void | Promise<void> };
+export type ChatResponse = Partial<ChatErrorMetadata> & { request_count?: number; is_fallback?: boolean; content: string | null; reasoning_content: string | null; finish_reason: string; tool_calls: ChatToolCall[]; usage: ChatUsage | null };
+export type ChatCallbacks = { onStreamRecover?: () => void | Promise<void>; onContentDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onThinkingDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onToolCallDelta?: (delta: ChatToolDelta, signal: AbortSignal) => void | Promise<void> };
 export type ChatProviderOptions = {
   apiBase: string; apiKey?: string; defaultModel?: string; extraHeaders?: Record<string, string>;
   extraBody?: ConfigObject; extraQuery?: Record<string, string>; idleTimeoutMs?: number; requestTimeoutMs?: number;

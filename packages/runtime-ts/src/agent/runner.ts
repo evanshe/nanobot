@@ -112,6 +112,7 @@ export class AgentRunner {
       try {
         const request: ChatRequest = { messages: prepared, model: spec.modelName, max_tokens: spec.maxTokens ?? 4096, temperature: spec.temperature ?? 0.7, ...(spec.reasoningEffort === undefined ? {} : { reasoning_effort: spec.reasoningEffort }), ...(tools.length ? { tools } : {}) };
         const response = await spec.model.chatStream(request, streaming ? {
+          onStreamRecover: async () => { await events.emit({ kind: 'stream_end', content: lastStreamedContent, resuming: true, mergeNext: true }, signal); lastStreamedContent = ''; },
           onContentDelta: async content => { lastStreamedContent += content; await events.emit({ kind: 'stream_delta', content }, signal); },
           onThinkingDelta: async content => events.emit({ kind: 'progress', content, reasoning: true, reasoningDelta: true }, signal),
           onToolCallDelta: async delta => events.emit({ kind: 'progress', content: '', toolEvents: [{ ...delta }] }, signal),
@@ -122,7 +123,7 @@ export class AgentRunner {
         else {
           const input = response.finish_reason === 'error' ? 0 : Math.max(0, (spec.estimatePromptTokens ?? estimateAgentPromptBytes)(prepared, tools));
           const output = response.finish_reason === 'error' ? 0 : estimateAgentMessageBytes({ role: 'assistant', content: response.content || '', ...(response.tool_calls.length ? { tool_calls: response.tool_calls.map(agentToolCallMessage) } : {}), ...(response.reasoning_content === null ? {} : { reasoning_content: response.reasoning_content }) });
-          round = { inputTokens: input, outputTokens: output, totalTokens: input + output, cacheReadTokens: null, cacheWriteTokens: null, reportedTokens: 0, estimatedTokens: input + output, generationMs: 0, measuredOutputTokens: 0, ttftMs: 0, timedRequests: 0, contextTokens: response.finish_reason === 'error' ? null : input, requestCount: 1 };
+          round = { inputTokens: input, outputTokens: output, totalTokens: input + output, cacheReadTokens: null, cacheWriteTokens: null, reportedTokens: 0, estimatedTokens: input + output, generationMs: 0, measuredOutputTokens: 0, ttftMs: 0, timedRequests: 0, contextTokens: response.finish_reason === 'error' ? null : input, requestCount: response.request_count ?? 1 };
         }
         if (mergeRound === undefined) result.round_usages.push(round); else result.round_usages[mergeRound] = addUsage(result.round_usages[mergeRound], round);
         result.usage = result.round_usages.reduce((total, value) => total ? addUsage(total, value) : value, null as LLMUsage | null);
