@@ -42,5 +42,19 @@ export async function acceptProviderSettings({ call, until, inbound, outbound, p
   await until(async () => (await call('Runtime.evaluate', { expression: `document.querySelector('[data-testid="model-fallback-notice-logo"]')?.closest('[role="status"]')?.textContent.includes('synthetic-backup')`, returnByValue: true })).result.value);
   await call('Runtime.evaluate', { expression: `document.querySelector('[data-testid="model-fallback-notice-logo"]').closest('[role="status"]').querySelector('button[aria-label]').click()` }); await until(async () => (await call('Runtime.evaluate', { expression: `!document.querySelector('[data-testid="model-fallback-notice-logo"]')`, returnByValue: true })).result.value);
   const conversationReady = inbound.filter(frame => frame.event === 'ready').length; await call('Page.reload', { ignoreCache: true }); await until(() => inbound.filter(frame => frame.event === 'ready').length > conversationReady); await answer(); if (outbound.filter(frame => frame.type === 'message').length !== 1) throw new Error('edited-model conversation was submitted more than once');
+  const selectSessionModel = async name => {
+    const before = outbound.filter(frame => frame.type === 'message').length;
+    await until(async () => (await call('Runtime.evaluate', { expression: `!!document.querySelector('button.thread-composer-model-badge:not([disabled])')`, returnByValue: true })).result.value);
+    await call('Runtime.evaluate', { expression: `document.querySelector('button.thread-composer-model-badge').click()` });
+    const option = `[...document.querySelectorAll('[role="option"]')].find(node => node.textContent?.includes(${JSON.stringify(name)}))`;
+    await until(async () => (await call('Runtime.evaluate', { expression: `!!(${option})`, returnByValue: true })).result.value); await call('Runtime.evaluate', { expression: `(${option}).click()` });
+    await until(() => outbound.filter(frame => frame.type === 'message').length > before); const sent = outbound.filter(frame => frame.type === 'message').at(-1); if (sent.content !== '/model ' + name || sent.webui !== true || !sent.turn_id?.startsWith('webui-system:')) throw new Error('model picker did not use the authenticated system-command protocol');
+    await until(() => inbound.some(frame => frame.event === 'turn_end' && frame.turn_id === sent.turn_id)); const reply = inbound.find(frame => frame.event === 'message' && frame.turn_id === sent.turn_id); if (reply?.command_result?.switched_preset !== name || reply.turn_seq !== 1) throw new Error('hidden model selection did not return its canonical receipt');
+    await until(async () => (await call('Runtime.evaluate', { expression: `document.querySelector('button.thread-composer-model-badge')?.innerText.includes(${JSON.stringify(name)})`, returnByValue: true })).result.value);
+  };
+  await selectSessionModel('Synthetic UI backup'); await selectSessionModel('Renamed synthetic model');
+  const selectedReady = inbound.filter(frame => frame.event === 'ready').length; await call('Page.reload', { ignoreCache: true }); await until(() => inbound.filter(frame => frame.event === 'ready').length > selectedReady); await answer(); await until(async () => (await call('Runtime.evaluate', { expression: `document.querySelector('button.thread-composer-model-badge')?.innerText.includes('Renamed synthetic model')`, returnByValue: true })).result.value);
+  if (outbound.filter(frame => frame.type === 'message').length !== 3) throw new Error('model controls unexpectedly executed or replayed a conversation');
+
 }
 function assertOne(frames, action) { if (frames.length !== 1) throw new Error(`expected one provider ${action} request`); }

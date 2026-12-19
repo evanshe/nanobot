@@ -213,20 +213,20 @@ export class GatewayChat {
     if (modelArgs !== null) {
       if (!this.#modelCommands) throw new GatewayReadError(501, 'model command owner is not implemented');
       if (references.length) throw new GatewayReadError(501, 'model command attachments are not implemented');
-      if (authenticatedWebui && value.webui === true && turn.startsWith('webui-system:')) throw new GatewayReadError(501, 'hidden model control is not implemented');
     } else if (value.content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'command is not implemented');
     if (this.#active.has(chat) || this.#controls.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
     // Reserve before storage awaits so concurrent peers cannot admit two executions.
     this.attach(peer, chat);
     const controller = new AbortController(); this.#turnControllers.set(chat, controller);
-    const task = modelArgs === null ? this.#execute(peer, client, chat, key, turn, value.content, references, controller.signal, requestedScope) : this.#executeModelCommand(peer, chat, key, turn, value.content, modelArgs, typeof value.locale === 'string' ? value.locale : undefined, controller.signal, requestedScope);
+    const task = modelArgs === null ? this.#execute(peer, client, chat, key, turn, value.content, references, controller.signal, requestedScope) : this.#executeModelCommand(peer, chat, key, turn, value.content, modelArgs, typeof value.locale === 'string' ? value.locale : undefined, controller.signal, requestedScope, authenticatedWebui && value.webui === true && turn.startsWith('webui-system:'));
     this.#active.set(chat, task); void task.finally(() => { if (this.#active.get(chat) === task) this.#active.delete(chat); if (this.#turnControllers.get(chat) === controller) this.#turnControllers.delete(chat); }).catch(() => {});
     await task;
   }
-  async #executeModelCommand(peer: ChatPeer, chat: string, key: string, turn: string, content: string, args: string, locale: string | undefined, signal: AbortSignal, requestedScope?: WorkspaceScope | null): Promise<void> {
+  async #executeModelCommand(peer: ChatPeer, chat: string, key: string, turn: string, content: string, args: string, locale: string | undefined, signal: AbortSignal, requestedScope?: WorkspaceScope | null, hidden = false): Promise<void> {
     signal.throwIfAborted(); const existing = await this.#state.read(key, signal);
     if (existing && (!existing.policy.persist || existing.metadata.session_type !== undefined && existing.metadata.session_type !== 'conversation' || existing.metadata._webui_preset_draft)) throw new GatewayReadError(404, 'session not found');
     if (existing && (existing.metadata.pending_user_turn || existing.metadata.runtime_checkpoint)) throw new GatewayReadError(501, 'model command during recovery is not implemented');
+    if (hidden && !existing) throw new GatewayReadError(501, 'new hidden model drafts are not implemented');
     const scope = await this.#workspaceScope(existing ? existing.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat));
     if (requestedScope && scope && requestedScope.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
     const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT record FROM history_entries WHERE session_key=? AND json_extract(record,'$.kind')='input' AND json_extract(record,'$.content.input_id')=? LIMIT 1", [key, `user:${turn}`]), signal);
@@ -234,12 +234,12 @@ export class GatewayChat {
     const prepared = await this.#modelCommands!.prepare(existing?.metadata ?? {}, args, locale); signal.throwIfAborted();
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
     const session = existing ?? await this.#state.get(key, signal); if (scope) session.metadata.workspace_scope = scope.metadata();
-    const display = await commitModelCommand(this.#state, session, prepared, content, turn, signal); this.#draftScopes.delete(chat);
+    const display = await commitModelCommand(this.#state, session, prepared, content, turn, signal, { recordExchange: !hidden }); this.#draftScopes.delete(chat);
     if (signal.aborted || this.#closed) return;
     if (!existing) this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' });
     peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false });
-    this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false }, peer);
-    this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); this.#broadcast(chat, { event: 'session_updated', scope: 'thread' });
+    if (!hidden) this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false }, peer);
+    this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); this.#broadcast(chat, { event: 'session_updated', scope: hidden ? 'metadata' : 'thread' });
   }
   async #execute(peer: ChatPeer, client: string, chat: string, key: string, turn: string, content: string, references: readonly string[], signal: AbortSignal, requestedScope?: WorkspaceScope | null): Promise<void> {
     if (signal.aborted) throw new GatewayReadError(409, 'chat turn cancelled before admission');
