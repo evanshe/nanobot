@@ -1,3 +1,4 @@
+import { GatewayBackground } from './background.ts';
 import { chmod, lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,7 +34,7 @@ import { validateGatewayIsolation, GatewayIsolationError } from './isolation.ts'
 import type { GatewayRoots } from './isolation.ts';
 export type DevelopmentGatewayOptions = { enabled: boolean; source: GatewayRoots; target: GatewayRoots; secret: string; version: string; providerBase: string; model: string; apiKey?: string; port?: number };
 /** Explicit test/development composition only. No CLI default, selectable pilot or core admission. */
-export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewayOptions): Promise<{ gateway: GatewayHttp; roots: GatewayRoots; internal: { webui: GatewayWebUI; attachments: GatewayAttachments }; close(): Promise<void> }> {
+export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewayOptions): Promise<{ gateway: GatewayHttp; roots: GatewayRoots; internal: { webui: GatewayWebUI; attachments: GatewayAttachments; background: GatewayBackground }; close(): Promise<void> }> {
   if (options.enabled !== true) throw new GatewayIsolationError('TypeScript development runtime requires explicit opt-in');
   if (!options.secret?.trim() || !options.version || options.version.length > 80 || /[^\x20-\x7e]/.test(options.version) || !options.model?.trim() || options.model.length > 200 || /[^\x20-\x7e]/.test(options.model)) throw new TypeError('explicit development authentication/version/model is required');
   if (options.port !== undefined && (!Number.isSafeInteger(options.port) || options.port < 0 || options.port > 65535)) throw new RangeError('invalid development listener port');
@@ -55,9 +56,9 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   const modelRuntime = new DevelopmentModelRuntime(modelBinding, provider);
   const defaults = { defaultWorkspace: roots.workspaceRoot, defaultRestrictToWorkspace: true, environment: {} }, context = new ContextBuilder(roots.workspaceRoot, { environment: {}, disabled: config.data.agents.defaults.disabledSkills });
   const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory: join(roots.configRoot, 'runtime-data'), workspaceScopes: new WorkspaceScopeResolver(defaults), tools: { definitions: [], validate: () => ['development tools are disabled'], execute: async () => { throw new Error('development tools are disabled'); } }, runtimeForSession: async (session, message) => configuration.run(current => modelRuntime.resolve(current, { metadata: session.metadata, hasMedia: message.media.length > 0, environment: configuration.environment })), maxIterations: config.data.agents.defaults.maxToolIterations, maxToolResultChars: config.data.agents.defaults.maxToolResultChars, retry: { mode: config.data.agents.defaults.providerRetryMode } });
-  let previews: GatewayFilePreviews | undefined, uploads: GatewayAttachments | undefined, media: GatewayMedia | undefined, chat: GatewayChat | undefined, gateway: GatewayHttp | undefined, webui: GatewayWebUI | undefined, starPrompt: GatewayStarPrompt | undefined, detachStar: (() => void) | undefined;
+  let background: GatewayBackground | undefined, previews: GatewayFilePreviews | undefined, uploads: GatewayAttachments | undefined, media: GatewayMedia | undefined, chat: GatewayChat | undefined, gateway: GatewayHttp | undefined, webui: GatewayWebUI | undefined, starPrompt: GatewayStarPrompt | undefined, detachStar: (() => void) | undefined;
   const settle = async () => {
-    const outcomes: PromiseSettledResult<unknown>[] = gateway ? await Promise.allSettled([gateway.close(), webui?.close()]) : await Promise.allSettled([webui?.close(), chat?.close(), uploads?.close(), media?.close(), previews?.close()]);
+    const outcomes: PromiseSettledResult<unknown>[] = gateway ? await Promise.allSettled([gateway.close(), webui?.close(), background?.close()]) : await Promise.allSettled([webui?.close(), chat?.close(), background?.close(), uploads?.close(), media?.close(), previews?.close()]);
     detachStar?.(); outcomes.push(...await Promise.allSettled([starPrompt?.close(), loop.close(), provider.close()])); outcomes.push(...await Promise.allSettled([store.close()]));
     const errors = outcomes.filter((result): result is PromiseRejectedResult => result.status === 'rejected'); if (errors.length) throw new AggregateError(errors.map(result => result.reason), 'development gateway cleanup failed');
   };
@@ -67,11 +68,12 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     starPrompt = new GatewayStarPrompt(join(roots.configRoot, 'webui', 'star-prompt.json')); const reminder = starPrompt;
     detachStar = bus.on('turn_completed', async event => { const turn = event.context.metadata.webui_turn_id; if (event.outcome === 'completed' && event.context.channel === 'websocket' && typeof turn === 'string') { try { await reminder.completed(turn); } catch { console.warn('Could not persist WebUI invitation usage'); } } });
     const sidebar = new GatewaySidebarState(join(roots.configRoot, 'webui', 'sidebar-state.json'), store.state), workspaces = new GatewayWorkspaces(join(roots.configRoot, 'webui', 'workspace-state.json'), defaults), temporary = new GatewayTemporaryChats(loop, store.state, roots.workspaceRoot, bus);
-    const settings = await GatewaySettings.create(configuration, { version: options.version, workspaces, developmentRuntimeUpdates: true, developmentProviderUpdates: true, activeProviderKeys: ['openai'], developmentModelRuntime: modelRuntime, modelReferences: store.state, onModelReferencesRenamed: keys => chat!.notifyModelReferences(keys), modelCatalogBases: [endpoint.href] }), mutations = new GatewayMutations(chat, { admission: bus.admission, sidebar, workspaces, skills, starPrompt, settings, hasAutomations: async () => false });
+    background = new GatewayBackground(configuration, { uploads });
+    const settings = await GatewaySettings.create(configuration, { background, version: options.version, workspaces, developmentRuntimeUpdates: true, developmentProviderUpdates: true, activeProviderKeys: ['openai'], developmentModelRuntime: modelRuntime, modelReferences: store.state, onModelReferencesRenamed: keys => chat!.notifyModelReferences(keys), modelCatalogBases: [endpoint.href] }), mutations = new GatewayMutations(chat, { admission: bus.admission, sidebar, workspaces, skills, starPrompt, settings, hasAutomations: async () => false });
     previews = new GatewayFilePreviews(store.state, defaults, { mediaDirectory: join(roots.configRoot, 'media') });
     webui = new GatewayWebUI({ chat, temporary, mutations, previews });
     gateway = await startGatewayHttp({ secret: options.secret, version: options.version, port: options.port, chat, attachments: uploads, media, skills, reads: new GatewayReads(store.state, defaults, media), sidebar, workspaces, settings, previews });
     let closing: Promise<void> | undefined;
-    return { gateway, roots, internal: { webui, attachments: uploads }, close() { closing ??= settle(); return closing; } };
+    return { gateway, roots, internal: { webui, attachments: uploads, background }, close() { closing ??= settle(); return closing; } };
   } catch (error) { await settle().catch(() => {}); throw error; }
 }

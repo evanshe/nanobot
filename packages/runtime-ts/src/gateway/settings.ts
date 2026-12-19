@@ -84,6 +84,8 @@ export class GatewaySettings {
       return result;
     });
   }
+  updateBackground(owner: object | undefined, payload: ConfigObject): Promise<ConfigObject> { if (!owner) return Promise.reject(new GatewayReadError(403, 'access_denied')); return this.#background.update(owner, payload); }
+  deleteBackground(payload: ConfigObject): Promise<ConfigObject> { return this.#background.delete(payload); }
   updateBackgroundStyle(payload: ConfigObject): Promise<ConfigObject> { return this.#configuration.run(config => saveSettingsBackgroundStyle(config, payload)); }
   backgroundStyle(): Promise<ConfigObject> { return this.#configuration.run(settingsBackgroundStyle); }
   background(signal?: AbortSignal): Promise<Buffer> { return this.#background.read(signal).then(result => result.data); }

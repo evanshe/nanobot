@@ -26,7 +26,7 @@ export class GatewayMutations {
   readonly #starPrompt?: GatewayStarPrompt; readonly #settings?: GatewaySettings;
   readonly #now: () => number;
   constructor(chat: GatewayChat, options: { admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
-  async request(trustedWebui: boolean, envelope: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<ConfigObject> {
+  async request(trustedWebui: boolean, envelope: ConfigObject, authority: { localBrowser?: boolean; peer?: object } = {}): Promise<ConfigObject> {
     const request = envelope.request_id;
     if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
     const failure = (status: number, message: string): ConfigObject => ({ event: 'webui_response', request_id: request, ok: false, error: { status, message } });
@@ -46,6 +46,10 @@ export class GatewayMutations {
           const rename = action === 'settings.model_configuration.update' && (Object.hasOwn(payload, 'new_name') || Object.hasOwn(payload, 'newName')) && stripPythonWhitespace(settingsModelScalar(payload.new_name ?? payload.newName, 'new_name')) !== stripPythonWhitespace(settingsModelScalar(payload.name ?? null, 'name'));
           if (rename) { if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable'); try { return await this.#admission.withPausedIfIdle(() => false, async () => ({ event: 'webui_response', request_id: request, ok: true, result: await this.#settings!.updateModel(payload) })); } catch (error) { if (error instanceof RuntimeBusyError) throw new GatewayReadError(409, error.message); throw error; } }
           return await this.#admission.withActivity(async () => {
+          if (action === 'background.update' || action === 'background.delete') {
+            if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
+            return { event: 'webui_response', request_id: request, ok: true, result: action === 'background.update' ? await this.#settings.updateBackground(authority.peer, payload) : await this.#settings.deleteBackground(payload) };
+          }
           if (action === 'background.style') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateBackgroundStyle(payload) };
