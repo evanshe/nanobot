@@ -4,22 +4,22 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { AgentLoop, ContextBuilder, MessageBus, WorkspaceScopeResolver, currentWorkspaceScope, openSessionStore } from '@nanobot/runtime';
-import type { AgentRuntime, ChatRequest, ChatResponse } from '@nanobot/runtime';
+import type { AgentRuntime, ChatRequest, ChatResponse, ConfigObject } from '@nanobot/runtime';
 import { GatewayTemporaryChats } from '../src/gateway/temporary.ts';
 test('internal WebUI temporary owner isolates memory, restricts scope, disables background tools and cancels disposal', { timeout: 10000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-temporary-')), workspace = join(directory, 'workspace'), builtin = join(directory, 'builtin');
   await mkdir(workspace); await mkdir(builtin); await mkdir(join(workspace, 'memory'));
   for (const path of ['SOUL.md', 'USER.md', 'memory/MEMORY.md']) await writeFile(join(workspace, path), 'SYNTHETIC_PRIVATE_MEMORY');
   const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), bus = new MessageBus<AgentRuntime>(), requests: ChatRequest[] = [];
-  let block = false, reached!: () => void; const started = new Promise<void>(resolve => { reached = resolve; });
+  let block = false, fail = false, reached!: () => void; let started = new Promise<void>(resolve => { reached = resolve; });
   const definitions = ['echo', 'create_goal', 'update_goal', 'subagent', 'cron'].map(name => ({ type: 'function', function: { name, description: 'Synthetic local test tool', parameters: { type: 'object', properties: {} } } }));
   const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace, { builtinSkillsDirectory: builtin }), dataDirectory: join(directory, 'data'), workspaceScopes: new WorkspaceScopeResolver({ defaultWorkspace: workspace, defaultRestrictToWorkspace: false }), tools: { definitions, validate: () => [], execute: async () => { throw new Error('test never executes tools'); } }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', maxTokens: 32, temperature: 0, contextWindowTokens: 10000, model: { chatStream: async (request, _callbacks, signal) => {
     assert.equal(currentWorkspaceScope()?.accessMode, 'restricted'); assert.equal(currentWorkspaceScope()?.projectPath, workspace);
     requests.push(structuredClone(request));
     if (block) { reached(); return new Promise<ChatResponse>((_resolve, reject) => { signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }); }); }
-    return { content: 'synthetic temporary answer', reasoning_content: null, finish_reason: 'stop', tool_calls: [], usage: null };
+    return { content: fail ? 'synthetic model failure' : 'synthetic temporary answer', reasoning_content: null, finish_reason: fail ? 'error' : 'stop', tool_calls: [], usage: null };
   } } }) });
-  const temporary = new GatewayTemporaryChats(loop, store.state, workspace), owner = {}, other = {};
+  const temporary = new GatewayTemporaryChats(loop, store.state, workspace, bus), owner = {}, other = {};
   try {
     await assert.rejects(temporary.create(other, false), /access_denied/);
     const chat = await temporary.create(owner, true); assert.equal(temporary.isTemporary(chat), true);
@@ -36,5 +36,21 @@ test('internal WebUI temporary owner isolates memory, restricts scope, disables 
     await temporary.disconnect(owner); await assert.rejects(pending, error => error instanceof Error && error.name === 'AbortError');
     assert.equal(await store.state.read(`websocket:${chat}`), null); assert.throws(() => temporary.message(owner, chat, 'late input'), /unavailable/); assert.throws(() => temporary.validateAttach(chat), /unavailable/);
     assert.deepEqual(await store.state.snapshot(snapshot => snapshot.all('SELECT key FROM sessions')), []);
-  } finally { await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
+    block = false; const frames: ConfigObject[] = [], peer = { send(frame: ConfigObject) { frames.push(frame); } }, deniedFrames: ConfigObject[] = [], denied = { send(frame: ConfigObject) { deniedFrames.push(frame); } };
+    await temporary.dispatch(denied, false, { type: 'new_temporary_chat', request_id: 'denied:create' }); assert.equal(deniedFrames[0].request_id, 'denied:create'); assert.equal(deniedFrames[0].detail, 'access_denied');
+    await temporary.dispatch(peer, true, { type: 'new_temporary_chat', request_id: 'temporary:create' }); const temporaryId = String(frames[0].chat_id); assert.equal(frames[0].request_id, 'temporary:create'); assert.equal(frames[0].temporary, true);
+    await temporary.dispatch(denied, true, { type: 'message', chat_id: temporaryId, content: 'forbidden' }); assert.equal(deniedFrames.at(-1)?.detail, 'temporary_chat_unavailable');
+    await temporary.dispatch(peer, true, { type: 'attach', chat_id: temporaryId }); assert.equal(frames.at(-1)?.detail, 'temporary_chat_unavailable');
+    let begin = frames.length; await temporary.dispatch(peer, true, { type: 'message', chat_id: temporaryId, content: 'protocol synthetic input', turn_id: 'temporary:1', webui: true });
+    assert.deepEqual(frames.slice(begin).map(frame => frame.event), ['message_accepted', 'user_message', 'message', 'turn_end']); assert.equal(frames.at(-1)?.outcome, 'completed');
+    const count = requests.length; await temporary.dispatch(peer, true, { type: 'message', chat_id: temporaryId, content: 'protocol synthetic input', turn_id: 'temporary:1' }); assert.equal(frames.at(-1)?.detail, 'turn_id was already accepted'); assert.equal(requests.length, count);
+    fail = true; await temporary.dispatch(peer, true, { type: 'message', chat_id: temporaryId, content: 'failed synthetic input', turn_id: 'temporary:error' }); assert.equal(frames.at(-1)?.outcome, 'failed'); fail = false;
+    block = true; started = new Promise<void>(resolve => { reached = resolve; }); const stopped = temporary.dispatch(peer, true, { type: 'message', chat_id: temporaryId, content: 'blocked protocol input', turn_id: 'temporary:stop' }); await started;
+    await temporary.dispatch(peer, true, { type: 'message', chat_id: temporaryId, content: '/stop', turn_id: 'stop:control' }); await stopped; assert.equal(frames.find(frame => frame.event === 'turn_end' && frame.turn_id === 'temporary:stop')?.outcome, 'cancelled');
+    started = new Promise<void>(resolve => { reached = resolve; }); const discarded = temporary.dispatch(peer, true, { type: 'message', chat_id: temporaryId, content: 'discarded protocol input', turn_id: 'temporary:discard' }); await started; begin = frames.length;
+    await temporary.dispatch(peer, true, { type: 'discard_temporary_chat', chat_id: temporaryId }); await discarded; assert.deepEqual(frames.slice(begin), []); assert.equal(await store.state.read(`websocket:${temporaryId}`), null);
+    const lateFrames: ConfigObject[] = [], late = { send(frame: ConfigObject) { lateFrames.push(frame); } }, creation = temporary.dispatch(late, true, { type: 'new_temporary_chat', request_id: 'late:create' }); await temporary.disconnect(late); await creation; assert.deepEqual(lateFrames, []);
+    assert.deepEqual(await store.state.snapshot(snapshot => snapshot.all('SELECT key FROM sessions')), []);
+
+  } finally { await temporary.close(); await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
 });

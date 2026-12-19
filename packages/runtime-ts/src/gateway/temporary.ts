@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentLoop, AgentRuntime } from '../agent/loop.ts';
-import type { OutboundMessage } from '../bus/index.ts';
+import { InboundMessage } from '../bus/index.ts';
+import type { ConfigObject } from '../config/decoder.ts';
+import type { ChatPeer } from './chat.ts';
+import type { OutboundMessage, MessageBus } from '../bus/index.ts';
 import type { SessionState } from '../session/state.ts';
 import { newSession } from '../session/records.ts';
 import { buildWorkspaceScope } from '../security/workspace.ts';
@@ -8,36 +11,83 @@ import { GatewayReadError } from './reads.ts';
 const disabledTools = ['create_goal', 'update_goal', 'subagent', 'cron'];
 /** Internal WebUI-only owner. The incomplete listener deliberately does not expose it. */
 export class GatewayTemporaryChats {
+  readonly #bus?: MessageBus<AgentRuntime>; readonly #creates = new Map<Promise<string>, object>(); #closed = false;
   readonly #loop: AgentLoop; readonly #state: SessionState; readonly #workspace: string;
   readonly #owners = new Map<string, object>(); readonly #known = new Set<string>();
+  readonly #retired = new WeakSet<object>(); readonly #active = new Set<string>(); readonly #receipts = new Set<string>();
   readonly #pending = new Map<string, Set<Promise<unknown>>>();
-  constructor(loop: AgentLoop, state: SessionState, workspace: string) { this.#loop = loop; this.#state = state; this.#workspace = workspace; }
-  async create(owner: object, trustedWebui: boolean): Promise<string> {
+  constructor(loop: AgentLoop, state: SessionState, workspace: string, bus?: MessageBus<AgentRuntime>) { this.#bus = bus; this.#loop = loop; this.#state = state; this.#workspace = workspace; }
+  create(owner: object, trustedWebui: boolean): Promise<string> { const task = this.#create(owner, trustedWebui); this.#creates.set(task, owner); void task.finally(() => this.#creates.delete(task)).catch(() => {}); return task; }
+  async #create(owner: object, trustedWebui: boolean): Promise<string> {
+    if (this.#closed || this.#retired.has(owner)) throw new GatewayReadError(404, 'temporary_chat_unavailable');
     if (!trustedWebui) throw new GatewayReadError(403, 'access_denied');
     const chat = randomUUID(), session = newSession(`websocket:${chat}`);
     session.metadata.workspace_scope = (await buildWorkspaceScope(this.#workspace, 'restricted', { sourceChannel: 'websocket' })).metadata();
     await this.#state.registerTransient(session, { persist: false, logContent: false, disabledTools });
+    if (this.#closed || this.#retired.has(owner)) { await this.#state.discard(session.key); throw new GatewayReadError(404, 'temporary_chat_unavailable'); }
     this.#owners.set(chat, owner); this.#known.add(chat); return chat;
   }
   isTemporary(chat: string): boolean { return this.#known.has(chat); }
-  authorize(owner: object, chat: string): void { if (this.#owners.get(chat) !== owner) throw new GatewayReadError(404, 'temporary_chat_unavailable'); }
+  authorize(owner: object, chat: string): void { if (this.#closed || this.#retired.has(owner) || this.#owners.get(chat) !== owner) throw new GatewayReadError(404, 'temporary_chat_unavailable'); }
   validateAttach(chat: string): void { if (this.#known.has(chat)) throw new GatewayReadError(404, 'temporary_chat_unavailable'); }
-  message(owner: object, chat: string, content: string): Promise<OutboundMessage<AgentRuntime> | null> {
+  message(owner: object, chat: string, content: string, options: { turnId?: string; onAccepted?: () => void; publishCompletion?: boolean } = {}): Promise<OutboundMessage<AgentRuntime> | null> {
     this.authorize(owner, chat);
     if (!content.trim() || content.length > 256000) throw new GatewayReadError(400, 'invalid message content');
     if (content.trim() === '/stop') return this.#loop.stopSession(`websocket:${chat}`).then(() => null);
     if (content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'temporary_chat_command_rejected');
-    const task = this.#message(owner, chat, content), pending = this.#pending.get(chat) ?? new Set<Promise<unknown>>(); pending.add(task); this.#pending.set(chat, pending);
+    const task = this.#message(owner, chat, content, options), pending = this.#pending.get(chat) ?? new Set<Promise<unknown>>(); pending.add(task); this.#pending.set(chat, pending);
     void task.finally(() => { pending.delete(task); if (!pending.size) this.#pending.delete(chat); }).catch(() => {}); return task;
   }
-  async #message(owner: object, chat: string, content: string): Promise<OutboundMessage<AgentRuntime> | null> {
+  async #message(owner: object, chat: string, content: string, options: { turnId?: string; onAccepted?: () => void; publishCompletion?: boolean }): Promise<OutboundMessage<AgentRuntime> | null> {
     const session = await this.#state.read(`websocket:${chat}`); this.authorize(owner, chat);
     if (!session || session.policy.persist) throw new GatewayReadError(404, 'temporary_chat_unavailable');
-    return this.#loop.processDirect(content, { sessionKey: session.key, channel: 'websocket', chatId: chat, metadata: { workspace_scope: session.metadata.workspace_scope }, allowInjection: false, enableStreaming: false });
+    options.onAccepted?.();
+    return this.#loop.processMessage(new InboundMessage({ sessionKeyOverride: session.key, sessionGeneration: session.generation, requireExistingSession: true, channel: 'websocket', chatId: chat, senderId: 'webui', content, metadata: { workspace_scope: session.metadata.workspace_scope, ...(options.turnId ? { webui_turn_id: options.turnId } : {}) } }), { allowInjection: false, enableStreaming: false, publishCompletion: options.publishCompletion === true });
   }
-  async discard(owner: object, chat: string): Promise<void> {
-    this.authorize(owner, chat); this.#owners.delete(chat);
+  /** Same-release envelope owner for internal WebUI acceptance; not a network auth bypass. */
+  async dispatch(peer: ChatPeer, trustedWebui: boolean, envelope: ConfigObject): Promise<void> {
+    const request = envelope.request_id;
+    const correlation: ConfigObject = typeof request === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(request) ? { request_id: request } : {};
+    try {
+      if (!trustedWebui || this.#closed || this.#retired.has(peer)) throw new GatewayReadError(403, 'access_denied');
+      if (!this.#bus) throw new GatewayReadError(501, 'temporary protocol bus composition is unavailable');
+      if (envelope.type === 'new_temporary_chat') {
+        if (request !== undefined && !correlation.request_id) throw new GatewayReadError(400, 'invalid chat request_id');
+        if (Object.keys(envelope).some(name => !['type', 'request_id'].includes(name))) throw new GatewayReadError(501, 'temporary chat creation options are not implemented');
+        const chat = await this.create(peer, true); peer.send({ event: 'attached', chat_id: chat, temporary: true, ...correlation }); return;
+      }
+      const chat = envelope.chat_id;
+      if (typeof chat !== 'string' || !/^[A-Za-z0-9_:-]{1,64}$/.test(chat)) throw new GatewayReadError(400, 'invalid temporary chat_id');
+      if (envelope.type === 'attach') { this.validateAttach(chat); throw new GatewayReadError(404, 'temporary_chat_unavailable'); }
+      this.authorize(peer, chat);
+      if (envelope.type === 'discard_temporary_chat') {
+        if (Object.keys(envelope).some(name => !['type', 'chat_id'].includes(name))) throw new GatewayReadError(400, 'invalid discard request');
+        await this.discard(peer, chat); return;
+      }
+      if (envelope.type !== 'message') throw new GatewayReadError(501, 'temporary chat action is not implemented');
+      if (Object.keys(envelope).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui'].includes(name))) throw new GatewayReadError(501, 'temporary message options are not implemented');
+      const content = envelope.content, turn = envelope.turn_id ?? randomUUID();
+      if (typeof content !== 'string' || !content.trim() || content.length > 256000 || typeof turn !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(turn) || envelope.webui !== undefined && typeof envelope.webui !== 'boolean') throw new GatewayReadError(400, 'invalid temporary message');
+      if (content.trim() === '/stop') { await this.message(peer, chat, content); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false }); return; }
+      if (this.#active.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
+      const receipt = `${chat}\0${turn}`; if (this.#receipts.has(receipt)) throw new GatewayReadError(409, 'turn_id was already accepted');
+      if (this.#receipts.size >= 4096) throw new GatewayReadError(503, 'temporary receipt capacity exceeded');
+      this.#active.add(chat); let accepted = false, outcome = 'completed';
+      const unsubscribe = this.#bus.on('turn_completed', event => { if (event.context.sessionKey === `websocket:${chat}` && event.context.metadata.webui_turn_id === turn) outcome = event.outcome ?? 'completed'; });
+      try {
+        const result = await this.message(peer, chat, content, { turnId: turn, publishCompletion: true, onAccepted: () => { accepted = true; this.#receipts.add(receipt); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true }); peer.send({ event: 'user_message', chat_id: chat, text: content, turn_id: turn, input_id: `user:${turn}`, starts_turn: true }); } });
+        if (this.#owners.get(chat) === peer) { peer.send({ event: 'message', chat_id: chat, turn_id: turn, text: result?.content ?? '' }); peer.send({ event: 'turn_end', chat_id: chat, turn_id: turn, outcome }); }
+      } catch (error) {
+        if (accepted && this.#owners.get(chat) === peer) peer.send({ event: 'turn_end', chat_id: chat, turn_id: turn, outcome: error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed' });
+        else if (!accepted && this.#owners.get(chat) === peer) throw error;
+      } finally { unsubscribe(); this.#active.delete(chat); }
+    } catch (error) { if (!this.#retired.has(peer)) peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'temporary chat failed', ...correlation, ...(typeof envelope.chat_id === 'string' ? { chat_id: envelope.chat_id } : {}) }); }
+  }
+  discard(owner: object, chat: string): Promise<void> { this.authorize(owner, chat); return this.#discard(owner, chat); }
+  async #discard(owner: object, chat: string): Promise<void> {
+    if (this.#owners.get(chat) !== owner) throw new GatewayReadError(404, 'temporary_chat_unavailable'); this.#owners.delete(chat); for (const receipt of this.#receipts) if (receipt.startsWith(chat + '\0')) this.#receipts.delete(receipt);
     await this.#loop.stopSession(`websocket:${chat}`); await Promise.allSettled([...(this.#pending.get(chat) ?? [])]); await this.#state.discard(`websocket:${chat}`);
   }
-  async disconnect(owner: object): Promise<void> { for (const [chat, actual] of [...this.#owners]) if (actual === owner) await this.discard(owner, chat); }
+  async disconnect(owner: object): Promise<void> { this.#retired.add(owner); await Promise.allSettled([...this.#creates].filter(([, actual]) => actual === owner).map(([task]) => task)); for (const [chat, actual] of [...this.#owners]) if (actual === owner) await this.#discard(owner, chat); }
+  async close(): Promise<void> { this.#closed = true; for (const owner of new Set([...this.#owners.values(), ...this.#creates.values()])) await this.disconnect(owner); }
 }
