@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
+import { GatewayTemporaryChats } from '../src/gateway/temporary.ts';
 import { AgentLoop, ContextBuilder, MessageBus, GatewayChat, GatewayReads, openSessionStore, startGatewayHttp } from '@nanobot/runtime';
 import type { AgentRuntime, ChatResponse, ConfigObject } from '@nanobot/runtime';
 const response = (content: string): ChatResponse => ({ content, finish_reason: 'stop', reasoning_content: null, tool_calls: [], usage: null });
@@ -48,6 +49,12 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
     c.send({ type: 'message', chat_id: id, turn_id: 'turn:1', content: 'synthetic input' }); assert.match(String((await c.next('error')).detail), /already accepted/); assert.equal(calls, 1);
     b.send({ type: 'message', chat_id: id, content: '/stop' }); assert.equal((await b.next('message')).text, 'No active task.');
     const snapshot = await store.state.read('websocket:' + id); assert.equal(snapshot?.messages.length, 2);
+    const temporary = new GatewayTemporaryChats(loop, store.state, workspace), temporaryOwner = {};
+    const temporaryId = await temporary.create(temporaryOwner, true);
+    b.send({ type: 'attach', chat_id: temporaryId }); assert.equal((await b.next('error')).detail, 'session not found');
+    b.send({ type: 'message', chat_id: temporaryId, content: 'forbidden transient' }); assert.equal((await b.next('error')).detail, 'session not found'); assert.equal(calls, 1);
+    await temporary.disconnect(temporaryOwner);
+
     // A new listener must reauthenticate and can read the same committed display data.
     const replacement = await startGatewayHttp({ secret: 'synthetic', version: 'same-release', reads });
     try {

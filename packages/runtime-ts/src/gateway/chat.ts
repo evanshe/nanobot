@@ -80,7 +80,7 @@ export class GatewayChat {
     const key = `websocket:${chat}`;
     if (type === 'attach') {
       const session = await this.#state.readHeader(key);
-      if (!session || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session?.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
+      if (!session || !session.policy.persist || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session?.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
       this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat }); return;
     }
     if (type !== 'message') throw new GatewayReadError(501, 'gateway action is not implemented');
@@ -101,7 +101,7 @@ export class GatewayChat {
   }
   async #execute(peer: ChatPeer, client: string, chat: string, key: string, turn: string, content: string): Promise<void> {
     const session = await this.#state.get(key);
-    if (session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
+    if (!session.policy.persist || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
     const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT record FROM history_entries WHERE session_key=? AND json_extract(record,'$.kind')='input' AND json_extract(record,'$.content.input_id')=? LIMIT 1", [key, `user:${turn}`]));
     if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
     await this.#state.prepareInput(session);
