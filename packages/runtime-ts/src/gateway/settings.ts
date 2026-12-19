@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { saveConfig } from '../config/index.ts';
 import { updateSettingsAgent } from './settings-agent-update.ts';
+import { createSettingsModel } from './settings-model-create.ts';
 import { updateSettingsModel } from './settings-model-update.ts';
 import { migrateSettingsModels } from './settings-model-migration.ts';
 import { developmentModelSnapshot } from './development-model.ts';
@@ -48,6 +49,10 @@ export class GatewaySettings {
   updateAgent(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'agent settings mutation requires an applied development binding'));
     return this.#configuration.run(async current => { const change = updateSettingsAgent(current, payload); developmentModelSnapshot(change.next, binding, { environment: this.#configuration.environment }); developmentModelSnapshot(change.next, binding, { metadata: { _nanobot_model_preset: 'default' }, environment: this.#configuration.environment }); const result = await this.project(change.next); if (change.changed) await saveConfig(change.next); return result; });
+  }
+  createModel(payload: ConfigObject): Promise<ConfigObject> {
+    const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
+    return this.#configuration.run(async current => { const change = createSettingsModel(current, payload); developmentModelSnapshot(change.next, binding, { environment: this.#configuration.environment }); developmentModelSnapshot(change.next, binding, { metadata: { _nanobot_session_preset: { base_preset: change.name, overrides: {} } }, environment: this.#configuration.environment }); const result = await this.project(change.next); await saveConfig(change.next); return { ...result, created_model_preset: change.name }; });
   }
   updateModel(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
