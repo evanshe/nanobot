@@ -73,9 +73,12 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
     if (parsed.pathname === '/webui/bootstrap' || parsed.pathname === '/webui/terminal' || parsed.pathname === '/auth/token') {
       if (!secretMatches(bearer(request), options.secret) && !secretMatches(singleHeader(request, 'x-nanobot-auth'), options.secret)) { jsonResponse(response, 401, { error: 'Unauthorized' }); return; }
       if (parsed.pathname === '/webui/terminal') { jsonResponse(response, 200, identity); return; }
-      const bootstrap = parsed.pathname === '/webui/bootstrap', issued = credentials.issue(ttl, bootstrap ? 'webui' : 'client', bootstrap);
+      const bootstrap = parsed.pathname === '/webui/bootstrap', modelName = bootstrap ? await options.settings?.runtimeModelName() ?? '' : '';
+      if (closing) throw new GatewayReadError(503, 'gateway is closing');
+      if (response.destroyed) return;
+      const issued = credentials.issue(ttl, bootstrap ? 'webui' : 'client', bootstrap);
       if (!issued) { jsonResponse(response, 429, { error: 'too many outstanding tokens' }); return; }
-      jsonResponse(response, 200, bootstrap ? { ...issued, terminal: identity, ws_path: '/ws', ws_url: url.replace('http:', 'ws:') + '/ws', model_name: '', runtime_surface: 'typescript-development', runtime_capabilities: [] } : issued);
+      jsonResponse(response, 200, bootstrap ? { ...issued, terminal: identity, ws_path: '/ws', ws_url: url.replace('http:', 'ws:') + '/ws', model_name: modelName, runtime_surface: 'typescript-development', runtime_capabilities: [] } : issued);
       return;
     }
     if (parsed.pathname.startsWith('/api/')) {
