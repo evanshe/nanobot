@@ -1,0 +1,44 @@
+import { lstat, opendir } from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { canonicalStoragePath } from '../session/location.ts';
+export type GatewayRoots = Readonly<{ configRoot: string; stateRoot: string; workspaceRoot: string }>;
+export type GatewayIsolation = Readonly<{ source: GatewayRoots; target: GatewayRoots }>;
+export class GatewayIsolationError extends Error {}
+const contains = (root: string, path: string): boolean => { const suffix = relative(root, path); return !suffix || suffix !== '..' && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix); };
+const overlaps = (a: string, b: string): boolean => contains(a, b) || contains(b, a);
+async function roots(value: GatewayRoots): Promise<GatewayRoots> {
+  for (const name of ['configRoot', 'stateRoot', 'workspaceRoot'] as const) { const path = value[name]; if (typeof path !== 'string' || !path || path.includes('\0') || !isAbsolute(path)) throw new GatewayIsolationError('gateway roots must be explicit absolute paths'); }
+  return Object.freeze({ configRoot: await canonicalStoragePath(value.configRoot), stateRoot: await canonicalStoragePath(value.stateRoot), workspaceRoot: await canonicalStoragePath(value.workspaceRoot) });
+}
+/** Read-only opt-in preflight. This is not a profile handoff, cross-process lock or OS sandbox. */
+export async function validateGatewayIsolation(source: GatewayRoots, target: GatewayRoots, options: { maximumEntries?: number } = {}): Promise<GatewayIsolation> {
+  if (process.platform !== 'linux') throw new GatewayIsolationError('isolated development composition is verified only on Linux');
+  const maximum = options.maximumEntries ?? 10000; if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 100000) throw new GatewayIsolationError('invalid isolation audit capacity');
+  const original = await roots(source), candidate = await roots(target), sourcePaths = Object.values(original), targetPaths = Object.values(candidate);
+  if (sourcePaths.some(source => targetPaths.some(target => overlaps(source, target)))) throw new GatewayIsolationError('source and target writable roots overlap');
+  if (contains(candidate.workspaceRoot, candidate.stateRoot)) throw new GatewayIsolationError('session state must be outside the agent workspace');
+  const protectedAliases = new Set(sourcePaths), sourceFiles = new Set<string>();
+  async function audit(initial: readonly string[], isTarget: boolean): Promise<void> {
+    const pending = [...initial], visited = new Set<string>(); let count = 0;
+    while (pending.length) {
+      const raw = pending.pop()!, path = await canonicalStoragePath(raw);
+      if (isTarget && (!targetPaths.some(root => contains(root, path)) || [...protectedAliases].some(source => overlaps(source, path)))) throw new GatewayIsolationError('target alias escapes isolation');
+      if (visited.has(path)) continue; visited.add(path); if (++count > maximum) throw new GatewayIsolationError('isolation audit capacity exceeded');
+      let info; try { info = await lstat(path, { bigint: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
+      if (info.isDirectory()) {
+        for await (const entry of await opendir(path)) {
+          if (entry.isSymbolicLink()) { const alias = await canonicalStoragePath(join(path, entry.name)); if (!isTarget) protectedAliases.add(alias); pending.push(alias); }
+          else pending.push(join(path, entry.name));
+          if (pending.length + count > maximum) throw new GatewayIsolationError('isolation audit capacity exceeded');
+        }
+      } else if (info.isFile()) {
+        const identity = `${info.dev}:${info.ino}`;
+        if (isTarget && sourceFiles.has(identity)) throw new GatewayIsolationError('target file aliases source data'); if (!isTarget) sourceFiles.add(identity);
+      } else if (isTarget) throw new GatewayIsolationError('special files are not allowed in development roots');
+    }
+  }
+  await audit(sourcePaths, false);
+  if ([...protectedAliases].some(source => targetPaths.some(target => overlaps(source, target)))) throw new GatewayIsolationError('source alias overlaps target writable roots');
+  await audit(targetPaths, true);
+  return Object.freeze({ source: original, target: candidate });
+}
