@@ -46,6 +46,7 @@ value = {
     "secret_keys": sorted(_PROVIDER_SECRET_KEYS),
     "secret_suffixes": list(_PROVIDER_SECRET_KEY_SUFFIXES),
     "redacted_secret": _REDACTED_PROVIDER_SECRET,
+    "titlecase_overrides": {chr(code): chr(code).title() for code in range(0x110000) if chr(code).title() != chr(code).upper()},
 }
 path = Path(__file__).resolve().parents[1] / "packages/runtime-ts/src/gateway/settings-catalog.json"
 encoded = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
