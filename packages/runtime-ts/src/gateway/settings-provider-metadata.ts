@@ -22,10 +22,11 @@ export function settingsProviderConfigured(spec: SettingsProviderSpec, connectio
   return Boolean(connection.apiKey || connection.apiBase || extended.region || extended.profile);
 }
 export function maskSettingsSecret(secret: string | null | undefined): string | null { if (!secret) return null; const chars = [...secret]; return chars.length <= 8 ? '••••' : chars.slice(0, 4).join('') + '••••' + chars.slice(-4).join(''); }
+export function settingsRequestKeyIsSecret(key: string): boolean { const compact = key.toLowerCase().replace(/[^a-z0-9]/g, ''); return settingsCatalog.secret_keys.includes(compact) || settingsCatalog.secret_suffixes.some(suffix => compact.endsWith(suffix)); }
 export function redactSettingsRequest(value: Json | undefined, secret = false, depth = 0): Json {
   if (depth > 64) throw new GatewayReadError(413, 'request settings nesting is too deep');
   if (secret && value !== null && value !== undefined && value !== '') return settingsCatalog.redacted_secret;
   if (Array.isArray(value)) return value.map(item => redactSettingsRequest(item, false, depth + 1));
-  if (object(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => { const compact = key.toLowerCase().replace(/[^a-z0-9]/g, ''), hidden = settingsCatalog.secret_keys.includes(compact) || settingsCatalog.secret_suffixes.some(suffix => compact.endsWith(suffix)); return [key, redactSettingsRequest(item, hidden, depth + 1)]; }));
+  if (object(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => { return [key, redactSettingsRequest(item, settingsRequestKeyIsSecret(key), depth + 1)]; }));
   return value ?? null;
 }

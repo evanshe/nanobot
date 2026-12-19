@@ -1,5 +1,6 @@
 /** Explicit local Chromium/Vite application acceptance; no external services. */
 import assert from 'node:assert/strict';
+import { acceptProviderSettings } from './gateway-browser-settings.mjs';
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,14 +18,16 @@ try {
   const until = async check => { const deadline = Date.now() + 30000; while (true) { const result = await check(); if (result) return result; if (Date.now() > deadline) throw new Error('browser acceptance timed out: ' + errors.slice(-1000)); await new Promise(resolve => setTimeout(resolve, 20)); } };
   const port = await until(async () => { try { return (await readFile(join(args.browserRoot, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; } catch { return null; } });
   const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl); await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-  let serial = 0; const pending = new Map(), assets = [], outbound = [], inbound = [], requests = [], external = [];
+  let serial = 0; const pending = new Map(), assets = [], outbound = [], inbound = [], requests = [], external = [], externalResponses = [], continued = []; let declaredIconUrls = new Set();
+  const allowedResource = endpoint => [new URL(local).origin, new URL(args.gateway).origin].includes(new URL(endpoint).origin) || /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(endpoint);
   socket.onmessage = message => { const value = JSON.parse(message.data); if (value.id) { const item = pending.get(value.id); if (item) { pending.delete(value.id); value.error ? item.reject(new Error(JSON.stringify(value.error))) : item.resolve(value.result); } }
-    if (value.method === 'Fetch.requestPaused') { const endpoint = value.params.request.url; const allowed = [new URL(local).origin, new URL(args.gateway).origin].includes(new URL(endpoint).origin) || /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(endpoint); if (!allowed) external.push(endpoint); void call(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest', { requestId: value.params.requestId, ...(allowed ? {} : { errorReason: 'BlockedByClient' }) }).catch(() => {}); }
+    if (value.method === 'Fetch.requestPaused') { const endpoint = value.params.request.url; const allowed = allowedResource(endpoint); if (!allowed) external.push({ url: endpoint, type: value.params.resourceType }); else continued.push(endpoint); void call(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest', { requestId: value.params.requestId, ...(allowed ? {} : { errorReason: 'BlockedByClient' }) }).catch(() => {}); }
+    if (value.method === 'Network.responseReceived' && /^https?:/.test(value.params.response.url) && !allowedResource(value.params.response.url)) externalResponses.push(value.params.response.url);
     if (value.method === 'Network.requestWillBeSent') { requests.push(value.params.request.url); if (['Script', 'Stylesheet'].includes(value.params.type)) assets.push(value.params.request.url); }
     for (const [method, target] of [['Network.webSocketFrameSent', outbound], ['Network.webSocketFrameReceived', inbound]]) if (value.method === method) { try { target.push(JSON.parse(value.params.response.payloadData)); } catch {} }
   };
   const call = (method, params = {}) => new Promise((resolve, reject) => { const id = ++serial, timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP request timed out: ' + method)); }, 5000); pending.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } }); socket.send(JSON.stringify({ id, method, params })); });
-  diagnose = async () => ({ page: (await call('Runtime.evaluate', { expression: "document.getElementById('root')?.innerText", returnByValue: true })).result.value, actions: outbound.map(frame => ({ type: frame.type, action: frame.action })), events: inbound.map(frame => ({ event: frame.event, detail: frame.detail })) });
+  diagnose = async () => ({ page: (await call('Runtime.evaluate', { expression: "document.body.innerText", returnByValue: true })).result.value, actions: outbound.map(frame => ({ type: frame.type, action: frame.action })), events: inbound.map(frame => ({ event: frame.event, detail: frame.detail, ok: frame.ok, error: frame.error, created: frame.result?.created_provider, customLabels: frame.result?.providers?.filter(row => row.is_custom).map(row => row.label) })) });
   await call('Network.enable'); await call('Page.enable');
   await call('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
   await call('Page.navigate', { url: local + '#/?bootstrapSecret=synthetic' });
@@ -33,6 +36,11 @@ try {
   // The test-only internal bridge does not alter the public capability contract.
   await call('Runtime.evaluate', { expression: `window.__stage5ClientLoaded = !!document.getElementById('root')?.children.length` });
   const state = await call('Runtime.evaluate', { expression: 'window.__stage5ClientLoaded', returnByValue: true }); assert.equal(state.result.value, true);
+  if (args.providers) {
+    const names = JSON.parse(await readFile(join(root, 'packages/runtime-ts/src/gateway/settings-catalog.json'), 'utf8')).providers.map(spec => spec.name);
+    const icons = await call('Runtime.evaluate', { expression: `import('/src/lib/provider-brand.ts').then(module => ${JSON.stringify(names)}.flatMap(name => module.providerBrand(name)?.logoUrls ?? []))`, awaitPromise: true, returnByValue: true }); assert.ok(Array.isArray(icons.result.value)); declaredIconUrls = new Set(icons.result.value);
+  }
+  if (args.providers) { await acceptProviderSettings({ call, until, inbound, outbound, providerBase: args.providerBase }); } else {
   const previewFiles = async () => {
     await until(async () => (await call('Runtime.evaluate', { expression: `!!document.querySelector('[data-testid="inline-file-path"][aria-label="synthetic-preview.ts"][role="button"]')`, returnByValue: true })).result.value);
     await call('Runtime.evaluate', { expression: `document.querySelector('[data-testid="inline-file-path"][aria-label="synthetic-preview.ts"][role="button"]').click()` });
@@ -68,7 +76,8 @@ try {
     if (args.preview) await previewFiles();
     assert.equal(outbound.filter(frame => frame.type === 'message' && frame.content === 'synthetic browser input').length, 1);
   } else await until(() => inbound.some(frame => frame.event === 'error' && frame.detail === 'gateway action is not implemented'));
-  assert.deepEqual(external, []); assert.ok(assets.length > 0); assert.ok(assets.every(asset => new URL(asset).origin === new URL(local).origin)); assert.ok(requests.some(url => new URL(url).pathname === '/webui/bootstrap'));
-  assert.ok(requests.every(url => !url.startsWith('http') || [new URL(local).origin, new URL(args.gateway).origin].includes(new URL(url).origin)));
-  console.log(JSON.stringify({ localAssets: assets.length, ready: true, ...(args.preview ? { filePreviewed: true } : {}), ...(args.temporary ? { temporaryDisplayed: true, temporaryForgotten: true } : args.internal ? { displayedAnswer: true, automaticReconnectRecovered: true, missedTerminal: true, reloadRecovered: true } : { rejectedAction: 'new_chat' }), externalRequests: 0, dataPaths: [...new Set(requests.filter(url => /^\/(api|webui)\//.test(new URL(url).pathname)).map(url => new URL(url).pathname))], outboundShapes: outbound.filter(frame => frame.type).map(frame => ({ type: frame.type, ...(typeof frame.action === 'string' ? { action: frame.action } : {}), fields: Object.keys(frame) })) }));
+  }
+  assert.deepEqual(external.filter(item => !args.providers || item.type !== 'Image' || !declaredIconUrls.has(item.url)), []); assert.deepEqual(externalResponses, []); assert.ok(continued.every(allowedResource)); assert.ok(assets.length > 0); assert.ok(assets.every(asset => new URL(asset).origin === new URL(local).origin)); assert.ok(requests.some(url => new URL(url).pathname === '/webui/bootstrap'));
+  assert.ok(requests.every(url => !url.startsWith('http') || [new URL(local).origin, new URL(args.gateway).origin].includes(new URL(url).origin) || external.some(item => item.url === url)));
+  console.log(JSON.stringify({ localAssets: assets.length, ready: true, ...(args.preview ? { filePreviewed: true } : {}), ...(args.providers ? { providerCreated: true, providerEdited: true, providerReloaded: true } : args.temporary ? { temporaryDisplayed: true, temporaryForgotten: true } : args.internal ? { displayedAnswer: true, automaticReconnectRecovered: true, missedTerminal: true, reloadRecovered: true } : { rejectedAction: 'new_chat' }), blockedExternalIconRequests: external.length, externalRequestsAllowed: 0, externalResponses: externalResponses.length, dataPaths: [...new Set(requests.filter(url => /^\/(api|webui)\//.test(new URL(url).pathname)).map(url => new URL(url).pathname))], outboundShapes: outbound.filter(frame => frame.type).map(frame => ({ type: frame.type, ...(typeof frame.action === 'string' ? { action: frame.action } : {}), fields: Object.keys(frame) })) }));
 } catch (error) { if (diagnose) { try { console.error(JSON.stringify(await diagnose())); } catch {} } throw error; } finally { socket?.close(); if (chromium && chromium.exitCode === null && chromium.signalCode === null) { const stopped = new Promise(resolve => chromium.once('close', resolve)); chromium.kill('SIGTERM'); await stopped; } await server.close(); }

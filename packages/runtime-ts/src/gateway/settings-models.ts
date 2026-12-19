@@ -79,3 +79,8 @@ export function settingsModelsPayload(config: Configuration, options: { oauthSta
   const editable = Boolean(d.modelPreset && d.modelPreset !== 'default' && presets[d.modelPreset] && d.fallbackModels.every(item => typeof item === 'string'));
   return { model_api_resolution_supported: false, provider_api_configuration_supported: false, agent: { model: effective.model, provider: selected, resolved_provider: resolved, has_api_key: Boolean(route?.connection.apiKey), model_preset: active, max_tokens: effective.maxTokens, context_window_tokens: effective.contextWindowTokens, temperature: effective.temperature, supports_images: effective.supportsImages, reasoning_effort: effective.reasoningEffort, api: apiPayload(effective.api), timezone: d.timezone, tool_hint_max_length: d.toolHintMaxLength }, model_presets, model_request_overrides_supported: false, model_call_order: editable ? [d.modelPreset!, ...d.fallbackModels.filter((item): item is string => typeof item === 'string')] : [], model_call_order_editable: editable, image_fallback_configured: d.fallbackModels.some(item => typeof item === 'string' ? presets[item].supportsImages : item.supportsImages), model_configuration_migratable: migrationPresent(config, editable, oauth), providers };
 }
+
+// Shared metadata-only resolution for settings writes; no provider construction.
+export const settingsConnectionSpec = connectionSpec;
+export const settingsDynamicSpec = dynamicSpec;
+export const settingsDynamicConnections = dynamicConnections;
