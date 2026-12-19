@@ -2,6 +2,7 @@ import { ConfigLoadError, resolveConfigEnvVars, Configuration } from '../config/
 import type { ModelPresetConfig } from '../config/index.ts';
 import { readSessionModelSelection, SessionModelSelectionError } from '../session/model-selection.ts';
 import type { ConfigObject } from '../config/decoder.ts';
+import folding from './casefold.json' with { type: 'json' };
 import { stripPythonWhitespace } from '../agent/skills.ts';
 import { resolveSettingsModelRoute } from './settings-models.ts';
 import { GatewayReadError } from './reads.ts';
@@ -12,6 +13,12 @@ function resolvedEnvironment(input: Configuration, options: ModelOptions): Confi
   try { return resolveConfigEnvVars(input, { ...options.environment }); } catch (error) { if (error instanceof ConfigLoadError) throw new GatewayReadError(400, 'configuration environment reference is not set'); throw error; }
 }
 function legacyPreset(config: Configuration): ModelPresetConfig { const defaults = config.data.agents.defaults; return { model: defaults.model, provider: defaults.provider, maxTokens: defaults.maxTokens, temperature: defaults.temperature, contextWindowTokens: defaults.contextWindowTokens, supportsImages: defaults.supportsImages, reasoningEffort: defaults.reasoningEffort, api: defaults.api, codexFastMode: null, extraHeaders: null, extraBody: null, extraQuery: null }; }
+function sessionPresetName(config: Configuration, name: string): string {
+  if (name === 'default' || Object.hasOwn(config.data.modelPresets, name)) return name;
+  const table: Readonly<Record<string, string>> = folding, fold = (value: string) => [...value].map(char => table[char] ?? char).join('');
+  const folded = fold(name), matches = [...new Set(['default', ...Object.keys(config.data.modelPresets)])].filter(candidate => fold(candidate) === folded);
+  if (matches.length === 1) return matches[0]; throw new GatewayReadError(400, 'unknown model preset');
+}
 function selectedPreset(config: Configuration, name: string): ModelPresetConfig { if (name === 'default') return legacyPreset(config); if (Object.hasOwn(config.data.modelPresets, name)) return config.data.modelPresets[name]; throw new GatewayReadError(400, 'unknown model preset'); }
 /** Resolve only generation choices; this value cannot grant provider/network/tool authority. */
 export function developmentModelSnapshot(input: Configuration, binding: DevelopmentModelBinding, options: ModelOptions = {}): DevelopmentModelSnapshot {
@@ -20,7 +27,7 @@ export function developmentModelSnapshot(input: Configuration, binding: Developm
 function snapshotResolved(config: Configuration, binding: DevelopmentModelBinding, options: ModelOptions, selected?: { name: string; preset: ModelPresetConfig }): DevelopmentModelSnapshot {
   let local; try { local = readSessionModelSelection(options.metadata ?? {}); } catch (error) { if (error instanceof SessionModelSelectionError) throw new GatewayReadError(400, error.message); throw error; }
   if (local.codexFastMode !== null) throw new GatewayReadError(501, 'Codex session options are not implemented by the bound chat fixture');
-  const defaults = config.data.agents.defaults, name = selected?.name ?? local.basePreset ?? defaults.modelPreset ?? 'default';
+  const defaults = config.data.agents.defaults, name = selected?.name ?? (local.basePreset === null ? defaults.modelPreset ?? 'default' : sessionPresetName(config, local.basePreset));
   const preset = selected?.preset ?? selectedPreset(config, name);
   const route = resolveSettingsModelRoute(config, preset), connection = route?.connection;
   if (route?.name !== 'openai' || !connection || connection.apiBase?.replace(/\/+$/, '') !== binding.providerBase.replace(/\/+$/, '') || connection.apiKey !== binding.apiKey) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
@@ -30,7 +37,7 @@ function snapshotResolved(config: Configuration, binding: DevelopmentModelBindin
   if (options.hasMedia && !preset.supportsImages) throw new GatewayReadError(501, 'selected development model does not support images and image fallback is not implemented');
   const effort = local.reasoningEffort ?? preset.reasoningEffort;
   if (effort !== null && (!effort || [...effort].length > 256 || stripPythonWhitespace(effort) !== effort || /[\x00-\x1f\x7f]/.test(effort))) throw new GatewayReadError(400, 'invalid development reasoning effort');
-  const result = { modelName: preset.model, maxTokens: preset.maxTokens, temperature: preset.temperature, contextWindowTokens: preset.contextWindowTokens, ...(effort === null ? {} : { reasoningEffort: effort }), modelPreset: selected ? selected.name || null : name === 'default' ? null : name };
+  const result = { modelName: preset.model, maxTokens: preset.maxTokens, temperature: preset.temperature, contextWindowTokens: preset.contextWindowTokens, ...(effort === null ? {} : { reasoningEffort: effort }), modelPreset: selected ? selected.name || null : local.basePreset === null ? defaults.modelPreset : name };
   return Object.freeze({ ...result, runtimeId: 'typescript-development:' + JSON.stringify(result) });
 }
 
