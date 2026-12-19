@@ -45,7 +45,7 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
     assert.equal(a.frames.filter(frame => frame.event === 'user_message').length, 0);
     assert.equal(calls, 1);
     await store.state.mutateMetadata('websocket:' + id, metadata => { metadata.workspace_scope = { project_path: builtin, access_mode: 'restricted' }; });
-    b.send({ type: 'message', chat_id: id, turn_id: 'scope:foreign', content: 'must not read foreign session scope' }); assert.match(String((await b.next('error')).detail), /configured development workspace/); assert.equal(calls, 1); assert.equal((await store.state.read('websocket:' + id))?.messages.length, 2);
+    b.send({ type: 'message', chat_id: id, turn_id: 'scope:foreign', content: 'must not read foreign session scope' }); assert.match(String((await b.next('error')).reason), /configured development workspace/); assert.equal(calls, 1); assert.equal((await store.state.read('websocket:' + id))?.messages.length, 2);
     await store.state.mutateMetadata('websocket:' + id, metadata => { metadata.workspace_scope = { project_path: workspace, access_mode: 'restricted' }; });
     a.socket.terminate(); const c = await connect(gateway.url); c.send({ type: 'attach', chat_id: id }); await c.next('attached');
     const headers = { Authorization: `Bearer ${webui.token.api_token}` };
