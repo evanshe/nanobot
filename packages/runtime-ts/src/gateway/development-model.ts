@@ -7,14 +7,16 @@ import { stripPythonWhitespace } from '../agent/skills.ts';
 import { resolveSettingsModelRoute } from './settings-models.ts';
 import { settingsProviderConnection, settingsProviderSpec } from './settings-provider-metadata.ts';
 import { GatewayReadError } from './reads.ts';
-export type DevelopmentModelBinding = Readonly<{ providerBase: string; apiKey: string }>;
+export type DevelopmentTransportBinding = Readonly<{ providerBase: string; apiKey: string }>;
+export type DevelopmentModelBinding = DevelopmentTransportBinding & Readonly<{ additionalBindings?: readonly DevelopmentTransportBinding[] }>;
+export const developmentTransportBindings = (binding: DevelopmentModelBinding): readonly DevelopmentTransportBinding[] => [binding, ...binding.additionalBindings ?? []];
 type ModelOptions = { metadata?: ConfigObject; hasMedia?: boolean; environment?: Readonly<Record<string, string | undefined>> };
 export type DevelopmentModelSnapshot = Readonly<{ modelName: string; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset: string | null; runtimeId: string }>;
 function resolvedEnvironment(input: Configuration, options: ModelOptions): Configuration {
   try { return resolveConfigEnvVars(input, { ...options.environment }); } catch (error) { if (error instanceof ConfigLoadError) throw new GatewayReadError(400, 'configuration environment reference is not set'); throw error; }
 }
 function boundConnection(name: string | undefined, connection: ProviderConfig | null | undefined, binding: DevelopmentModelBinding): ProviderConfig {
-  if (!name || name !== 'openai' && settingsProviderSpec(name) || !connection || connection.apiBase?.replace(/\/+$/, '') !== binding.providerBase.replace(/\/+$/, '') || connection.apiKey !== binding.apiKey) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
+  if (!name || name !== 'openai' && settingsProviderSpec(name) || !connection || !developmentTransportBindings(binding).some(transport => connection.apiBase?.replace(/\/+$/, '') === transport.providerBase.replace(/\/+$/, '') && connection.apiKey === transport.apiKey)) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
   const api = connection.api; if (api && (api.supportedApis.length !== 1 || api.supportedApis[0] !== 'chat_completions' || api.preferredApi !== null && api.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'development model API families other than chat completions are not implemented');
   if (connection.useProxy || connection.thinkingStyle || [connection.extraHeaders, connection.extraBody, connection.extraQuery].some(value => value && Object.keys(value).length)) throw new GatewayReadError(501, 'bound development request overrides are not implemented'); return connection;
 }
@@ -48,7 +50,7 @@ function snapshotResolved(config: Configuration, binding: DevelopmentModelBindin
   const effort = local.reasoningEffort ?? preset.reasoningEffort;
   if (effort !== null && (!effort || [...effort].length > 256 || stripPythonWhitespace(effort) !== effort || /[\x00-\x1f\x7f]/.test(effort))) throw new GatewayReadError(400, 'invalid development reasoning effort');
   const result = { modelName: preset.model, maxTokens: preset.maxTokens, temperature: preset.temperature, contextWindowTokens: preset.contextWindowTokens, ...(effort === null ? {} : { reasoningEffort: effort }), modelPreset: selected ? selected.name || null : local.basePreset === null ? defaults.modelPreset : name };
-  return Object.freeze({ ...result, runtimeId: 'typescript-development:' + JSON.stringify({ ...result, provider: route!.name }) });
+  return Object.freeze({ ...result, runtimeId: 'typescript-development:' + JSON.stringify({ ...result, provider: route!.name, transport: developmentTransportBindings(binding).findIndex(transport => route!.connection.apiBase?.replace(/\/+$/, '') === transport.providerBase.replace(/\/+$/, '') && route!.connection.apiKey === transport.apiKey) }) });
 }
 
 export type DevelopmentChainCandidate = DevelopmentModelSnapshot & Readonly<{ provider: string; preset: string; supportsImages: boolean }>;
