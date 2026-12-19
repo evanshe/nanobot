@@ -12,9 +12,13 @@ import { buildWorkspaceScope, defaultWorkspaceScope, validateWorkspaceScopePaylo
 import { TemporaryDisplayStream } from './temporary-stream.ts';
 import { RuntimeMaintenanceError } from '../bus/admission.ts';
 import { GatewayReadError } from './reads.ts';
+import { modelCommandArguments } from './model-command.ts';
+import type { GatewayModelCommands } from './model-command.ts';
+import { commitModelCommand } from './model-command-display.ts';
 const disabledTools = ['create_goal', 'update_goal', 'subagent', 'cron'];
 /** Internal WebUI-only owner. The incomplete listener deliberately does not expose it. */
 export class GatewayTemporaryChats {
+  readonly #modelCommands?: Pick<GatewayModelCommands, 'prepare'>;
   readonly #bus?: MessageBus<AgentRuntime>; readonly #creates = new Map<Promise<string>, object>(); #closed = false;
   readonly #detachPendingWork?: () => void; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #workspace: string;
   readonly #owners = new Map<string, object>(); readonly #known = new Set<string>();
@@ -22,7 +26,7 @@ export class GatewayTemporaryChats {
   readonly #streams = new Map<string, TemporaryDisplayStream>(); readonly #unsubscribeOutbound?: () => void;
   readonly #controllers = new Map<string, Set<AbortController>>();
   readonly #pending = new Map<string, Set<Promise<unknown>>>();
-  constructor(loop: AgentLoop, state: SessionState, workspace: string, bus?: MessageBus<AgentRuntime>) { this.#bus = bus; this.#detachPendingWork = bus?.admission.registerPendingWork(() => this.#creates.size > 0 || this.#pending.size > 0); this.#loop = loop; this.#state = state; this.#workspace = workspace; this.#unsubscribeOutbound = bus?.subscribeOutbound(message => { this.#streams.get(message.chatId)?.deliver(message); }); }
+  constructor(loop: AgentLoop, state: SessionState, workspace: string, bus?: MessageBus<AgentRuntime>, modelCommands?: Pick<GatewayModelCommands, 'prepare'>) { this.#modelCommands = modelCommands; this.#bus = bus; this.#detachPendingWork = bus?.admission.registerPendingWork(() => this.#creates.size > 0 || this.#pending.size > 0); this.#loop = loop; this.#state = state; this.#workspace = workspace; this.#unsubscribeOutbound = bus?.subscribeOutbound(message => { this.#streams.get(message.chatId)?.deliver(message); }); }
   #checkAdmission(): void { try { this.#bus?.admission.check(); } catch (error) { if (error instanceof RuntimeMaintenanceError) throw new GatewayReadError(503, error.message); throw error; } }
   create(owner: object, trustedWebui: boolean): Promise<string> { const task = this.#create(owner, trustedWebui); this.#creates.set(task, owner); void task.finally(() => this.#creates.delete(task)).catch(() => {}); return task; }
   async #create(owner: object, trustedWebui: boolean): Promise<string> {
@@ -92,6 +96,11 @@ export class GatewayTemporaryChats {
       if (this.#active.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
       const receipt = `${chat}\0${turn}`; if (this.#receipts.has(receipt)) throw new GatewayReadError(409, 'turn_id was already accepted');
       if (this.#receipts.size >= 4096) throw new GatewayReadError(503, 'temporary receipt capacity exceeded');
+      const modelArgs = modelCommandArguments(content);
+      if (modelArgs !== null) {
+        if (!this.#modelCommands) throw new GatewayReadError(501, 'temporary model command owner is not implemented');
+        this.#checkAdmission(); this.#active.add(chat); try { await this.#modelCommand(peer, chat, content, modelArgs, turn, receipt, typeof envelope.locale === 'string' ? envelope.locale : undefined); } finally { this.#active.delete(chat); } return;
+      }
       this.#active.add(chat); const stream = new TemporaryDisplayStream(chat, turn, peer, () => !this.#closed && !this.#retired.has(peer) && this.#owners.get(chat) === peer); this.#streams.set(chat, stream); let accepted = false, outcome = 'completed';
       const unsubscribe = this.#bus.on('turn_completed', event => { if (event.context.sessionKey === `websocket:${chat}` && event.context.metadata.webui_turn_id === turn) outcome = event.outcome ?? 'completed'; });
       try {
@@ -101,7 +110,19 @@ export class GatewayTemporaryChats {
         if (accepted && this.#owners.get(chat) === peer) stream.finish('', error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed');
         else if (!accepted && this.#owners.get(chat) === peer) throw error;
       } finally { unsubscribe(); this.#active.delete(chat); this.#streams.delete(chat); }
-    } catch (error) { if (!this.#retired.has(peer)) peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'temporary chat failed', ...correlation, ...(typeof envelope.chat_id === 'string' ? { chat_id: envelope.chat_id } : {}) }); }
+    } catch (error) { if (!this.#retired.has(peer)) peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'temporary chat failed', ...correlation, ...(typeof envelope.turn_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(envelope.turn_id) ? { turn_id: envelope.turn_id } : {}), ...(typeof envelope.chat_id === 'string' ? { chat_id: envelope.chat_id } : {}) }); }
+  }
+  async #modelCommand(peer: ChatPeer, chat: string, content: string, args: string, turn: string, receipt: string, locale?: string): Promise<void> {
+    const controller = new AbortController(), controllers = this.#controllers.get(chat) ?? new Set<AbortController>(); controllers.add(controller); this.#controllers.set(chat, controllers);
+    const task = (async () => {
+      const session = await this.#state.read(`websocket:${chat}`, controller.signal); this.authorize(peer, chat);
+      if (!session || session.policy.persist) throw new GatewayReadError(404, 'temporary_chat_unavailable');
+      const prepared = await this.#modelCommands!.prepare(session.metadata, args, locale); controller.signal.throwIfAborted(); this.authorize(peer, chat);
+      const display = await commitModelCommand(this.#state, session, prepared, content, turn, controller.signal);
+      controller.signal.throwIfAborted(); this.authorize(peer, chat); this.#receipts.add(receipt);
+      peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false }); peer.send({ ...display.reply, chat_id: chat }); peer.send({ ...display.end, chat_id: chat }); peer.send({ event: 'session_updated', chat_id: chat, scope: 'thread' });
+    })(), pending = this.#pending.get(chat) ?? new Set<Promise<unknown>>(); pending.add(task); this.#pending.set(chat, pending);
+    try { await task; } finally { controllers.delete(controller); if (!controllers.size) this.#controllers.delete(chat); pending.delete(task); if (!pending.size) this.#pending.delete(chat); }
   }
   discard(owner: object, chat: string): Promise<void> { this.authorize(owner, chat); return this.#discard(owner, chat); }
   async #discard(owner: object, chat: string): Promise<void> {

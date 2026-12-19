@@ -54,3 +54,20 @@ test('internal WebUI temporary owner isolates memory, restricts scope, disables 
 
   } finally { await temporary.close(); await sharedChat.close(); await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('temporary model preparation is revoked before commit by stop, disposal, disconnect and close', { timeout: 10000 }, async () => {
+  for (const cancellation of ['stop', 'discard', 'disconnect', 'close']) {
+    const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-temporary-model-')), workspace = join(directory, 'workspace'); await mkdir(workspace);
+    const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), bus = new MessageBus<AgentRuntime>(); let calls = 0, entered!: () => void, release!: () => void;
+    const reached = new Promise<void>(resolve => { entered = resolve; }), blocked = new Promise<void>(resolve => { release = resolve; });
+    const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace), dataDirectory: join(directory, 'data'), tools: { definitions: [], validate: () => [], execute: async () => { throw new Error('no tools'); } }, runtimeForSession: async () => { calls++; throw new Error('commands never resolve an agent runtime'); } });
+    const temporary = new GatewayTemporaryChats(loop, store.state, workspace, bus, { async prepare() { entered(); await blocked; return { event: { kind: 'command_result', command: '/model', parts: [], switchedPreset: 'Selected' }, text: 'synthetic selection', selection: { basePreset: 'Selected', reasoningEffort: null, codexFastMode: null } }; } }), frames: ConfigObject[] = [], peer = { send(frame: ConfigObject) { frames.push(frame); } };
+    try {
+      const chat = await temporary.create(peer, true), pending = temporary.dispatch(peer, true, { type: 'message', chat_id: chat, content: '/model Selected', turn_id: 'model:cancel', webui: true }); await reached;
+      const stopped = cancellation === 'stop' ? temporary.dispatch(peer, true, { type: 'message', chat_id: chat, content: '/stop', turn_id: 'model:stop', webui: true }) : cancellation === 'discard' ? temporary.discard(peer, chat) : cancellation === 'disconnect' ? temporary.disconnect(peer) : temporary.close(); release(); await Promise.all([pending, stopped]);
+      assert.equal(frames.some(frame => frame.event === 'message' || frame.event === 'turn_end' || frame.event === 'message_accepted' && frame.turn_id === 'model:cancel'), false); assert.equal(calls, 0);
+      const session = await store.state.read('websocket:' + chat); if (cancellation === 'stop') { assert.equal(session?.metadata._nanobot_session_preset, undefined); assert.deepEqual(session?.messages, []); } else assert.equal(session, null);
+      assert.deepEqual(await store.state.snapshot(snapshot => snapshot.all('SELECT key FROM sessions')), []); assert.deepEqual(await store.state.snapshot(snapshot => snapshot.all('SELECT session_key FROM history_entries')), []);
+    } finally { release(); await temporary.close(); await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
+  }
+});
