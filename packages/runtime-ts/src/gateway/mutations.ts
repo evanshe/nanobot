@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import type { RuntimeAdmission } from '../bus/admission.ts';
+import { WorkspaceScopeError } from '../security/workspace.ts';
+import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import { RuntimeMaintenanceError } from '../bus/admission.ts';
 import type { GatewayChat } from './chat.ts';
@@ -14,10 +16,10 @@ function canonical(value: Json): Json {
 }
 /** Internal trusted-WebUI request owner; deliberately not wired to the incomplete listener. */
 export class GatewayMutations {
-  readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #hasAutomations: (key: string) => Promise<boolean>;
+  readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #workspaces?: GatewayWorkspaces; readonly #hasAutomations: (key: string) => Promise<boolean>;
   readonly #operations = new Map<string, Operation>();
   readonly #now: () => number;
-  constructor(chat: GatewayChat, options: { admission: RuntimeAdmission; sidebar?: GatewaySidebarState; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
+  constructor(chat: GatewayChat, options: { admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
   async request(trustedWebui: boolean, envelope: ConfigObject): Promise<ConfigObject> {
     const request = envelope.request_id;
     if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
@@ -36,6 +38,11 @@ export class GatewayMutations {
       const task = Promise.resolve().then(async (): Promise<ConfigObject> => {
         try {
           return await this.#admission.withActivity(async () => {
+          if (action === 'workspace.favorite' || action === 'workspace.resolve_project') {
+            if (!this.#workspaces) throw new GatewayReadError(503, 'workspace owner unavailable');
+            const result = action === 'workspace.favorite' ? await this.#workspaces.favorite(payload) : await this.#workspaces.resolveProject(payload);
+            return { event: 'webui_response', request_id: request, ok: true, result };
+          }
           if (action === 'sidebar.update') {
             if (!this.#sidebar) throw new GatewayReadError(503, 'sidebar owner unavailable');
             if (Object.keys(payload).some(key => key !== 'state') || !object(payload.state)) throw new GatewayReadError(400, 'state must be an object');
@@ -47,7 +54,7 @@ export class GatewayMutations {
           if (await this.#hasAutomations(payload.key)) throw new GatewayReadError(501, 'automation-aware deletion is not implemented');
           return { event: 'webui_response', request_id: request, ok: true, result: await this.#chat.deleteSession(payload.key) };
           });
-        } catch (error) { return failure(error instanceof GatewayReadError ? error.status : error instanceof RuntimeMaintenanceError ? 503 : 500, error instanceof GatewayReadError ? error.message : 'WebUI mutation failed'); }
+        } catch (error) { return failure(error instanceof GatewayReadError || error instanceof WorkspaceScopeError ? error.status : error instanceof RuntimeMaintenanceError ? 503 : 500, error instanceof GatewayReadError || error instanceof WorkspaceScopeError ? error.message : 'WebUI mutation failed'); }
       });
       operation = { digest, task, completed: null }; this.#operations.set(request, operation);
       const owned = operation; void task.then(() => { owned.completed = this.#now(); });
