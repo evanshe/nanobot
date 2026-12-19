@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { settingsCliApps } from './settings-cli.ts';
 import { settingsMcpPresets } from './settings-mcp.ts';
 import { saveConfig } from '../config/index.ts';
 import { updateSettingsAgent } from './settings-agent-update.ts';
@@ -79,6 +80,7 @@ export class GatewaySettings {
       return result;
     });
   }
+  cliApps(query: URLSearchParams): Promise<ConfigObject> { query = new URLSearchParams(query); return this.#configuration.run(config => settingsCliApps(config, query, this.#configuration.environment)); }
   mcpPresets(): Promise<ConfigObject> { return this.#configuration.run(config => settingsMcpPresets(config, this.#configuration.environment)); }
   migrateModels(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
