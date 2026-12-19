@@ -7,11 +7,12 @@ import { bindGatewaySockets } from './socket.ts';
 import type { GatewaySkills } from './skills.ts';
 import type { GatewayMedia } from './media.ts';
 import type { GatewayAttachments } from './attachments.ts';
+import type { GatewaySettings } from './settings.ts';
 import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import type { GatewayChat } from './chat.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; skills?: GatewaySkills };
+export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; skills?: GatewaySkills; settings?: GatewaySettings };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -83,6 +84,10 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
       const abort = () => { if (!response.writableEnded) controller.abort(); };
       response.once('close', abort);
       try {
+        if (parsed.pathname === '/api/settings') {
+          if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
+          jsonResponse(response, 200, await options.settings.read()); return;
+        }
         if (parsed.pathname === '/api/webui/skills' || parsed.pathname.startsWith('/api/webui/skills/')) {
           if (!options.skills) throw new GatewayReadError(503, 'skill owner unavailable');
           const raw = parsed.pathname.slice('/api/webui/skills/'.length);
@@ -129,5 +134,5 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('gateway listener has no TCP address'); }
   url = `http://127.0.0.1:${address.port}`;
-  return { url, identity, credentials, async close() { closing = true; credentials.clear(); const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await sockets.close(); server.closeAllConnections(); const resources = await Promise.allSettled([options.chat?.close(), options.sidebar?.drain(), options.workspaces?.drain(), options.attachments?.close(), options.media?.close(), options.skills?.drain()]); await stopped; for (const result of resources) if (result.status === 'rejected') throw result.reason; } };
+  return { url, identity, credentials, async close() { closing = true; credentials.clear(); const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await sockets.close(); server.closeAllConnections(); const resources = await Promise.allSettled([options.chat?.close(), options.sidebar?.drain(), options.workspaces?.drain(), options.attachments?.close(), options.media?.close(), options.skills?.drain(), options.settings?.drain()]); await stopped; for (const result of resources) if (result.status === 'rejected') throw result.reason; } };
 }

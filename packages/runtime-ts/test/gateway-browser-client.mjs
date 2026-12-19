@@ -10,7 +10,7 @@ process.env.NANOBOT_API_URL = args.gateway;
 process.chdir(join(root, 'webui'));
 const { createServer } = await import(pathToFileURL(join(root, 'webui/node_modules/vite/dist/node/index.js')).href);
 const server = await createServer({ configFile: join(root, 'webui/vite.config.ts'), mode: 'test', server: { port: 0, strictPort: false } });
-let chromium, socket;
+let chromium, socket, diagnose;
 try {
   await server.listen(); const local = server.resolvedUrls.local[0];
   chromium = spawn('/usr/bin/chromium', ['--headless', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${args.browserRoot}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] }); let errors = ''; chromium.stderr.on('data', bytes => { errors += bytes; });
@@ -24,6 +24,7 @@ try {
     for (const [method, target] of [['Network.webSocketFrameSent', outbound], ['Network.webSocketFrameReceived', inbound]]) if (value.method === method) { try { target.push(JSON.parse(value.params.response.payloadData)); } catch {} }
   };
   const call = (method, params = {}) => new Promise((resolve, reject) => { const id = ++serial, timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP request timed out: ' + method)); }, 5000); pending.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } }); socket.send(JSON.stringify({ id, method, params })); });
+  diagnose = async () => ({ page: (await call('Runtime.evaluate', { expression: "document.getElementById('root')?.innerText", returnByValue: true })).result.value, actions: outbound.map(frame => ({ type: frame.type, action: frame.action })), events: inbound.map(frame => ({ event: frame.event, detail: frame.detail })) });
   await call('Network.enable'); await call('Page.enable');
   await call('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
   await call('Page.navigate', { url: local + '#/?bootstrapSecret=synthetic' });
@@ -53,4 +54,4 @@ try {
   assert.deepEqual(external, []); assert.ok(assets.length > 0); assert.ok(assets.every(asset => new URL(asset).origin === new URL(local).origin)); assert.ok(requests.some(url => new URL(url).pathname === '/webui/bootstrap'));
   assert.ok(requests.every(url => !url.startsWith('http') || [new URL(local).origin, new URL(args.gateway).origin].includes(new URL(url).origin)));
   console.log(JSON.stringify({ localAssets: assets.length, ready: true, ...(args.internal ? { displayedAnswer: true, automaticReconnectRecovered: true, missedTerminal: true, reloadRecovered: true } : { rejectedAction: 'new_chat' }), externalRequests: 0, dataPaths: [...new Set(requests.filter(url => /^\/(api|webui)\//.test(new URL(url).pathname)).map(url => new URL(url).pathname))], outboundShapes: outbound.filter(frame => frame.type).map(frame => ({ type: frame.type, ...(typeof frame.action === 'string' ? { action: frame.action } : {}), fields: Object.keys(frame) })) }));
-} finally { socket?.close(); if (chromium && chromium.exitCode === null && chromium.signalCode === null) { const stopped = new Promise(resolve => chromium.once('close', resolve)); chromium.kill('SIGTERM'); await stopped; } await server.close(); }
+} catch (error) { if (diagnose) { try { console.error(JSON.stringify(await diagnose())); } catch {} } throw error; } finally { socket?.close(); if (chromium && chromium.exitCode === null && chromium.signalCode === null) { const stopped = new Promise(resolve => chromium.once('close', resolve)); chromium.kill('SIGTERM'); await stopped; } await server.close(); }

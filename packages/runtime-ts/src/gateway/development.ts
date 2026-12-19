@@ -15,6 +15,7 @@ import { GatewayAttachments } from './attachments.ts';
 import { GatewayMedia } from './media.ts';
 import { GatewaySidebarState } from './sidebar.ts';
 import { GatewayWorkspaces } from './workspaces.ts';
+import { GatewaySettings } from './settings.ts';
 import { GatewayConfiguration } from './configuration.ts';
 import { GatewaySkills } from './skills.ts';
 import { GatewayChat } from './chat.ts';
@@ -48,7 +49,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   config.data.providers.openai.apiBase = endpoint.href.replace(/\/$/, ''); config.data.providers.openai.apiKey = options.apiKey ?? ''; await saveConfig(config);
   const store = await openSessionStore({ workspace: roots.workspaceRoot, sessionsRoot: roots.stateRoot }), bus = new MessageBus<AgentRuntime>(), provider = new OpenAIChatProvider({ apiBase: endpoint.href.replace(/\/$/, ''), apiKey: options.apiKey, defaultModel: options.model, idleTimeoutMs: 5000, requestTimeoutMs: 10000 });
   const defaults = { defaultWorkspace: roots.workspaceRoot, defaultRestrictToWorkspace: true, environment: {} }, context = new ContextBuilder(roots.workspaceRoot, { environment: {}, disabled: config.data.agents.defaults.disabledSkills });
-  const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory: join(roots.configRoot, 'runtime-data'), workspaceScopes: new WorkspaceScopeResolver(defaults), tools: { definitions: [], validate: () => ['development tools are disabled'], execute: async () => { throw new Error('development tools are disabled'); } }, runtimeForSession: async () => ({ runtimeId: 'typescript-development', modelName: options.model, model: provider, maxTokens: 256, temperature: 0, contextWindowTokens: 100000 }), maxIterations: 3, retry: { mode: 'standard' } });
+  const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory: join(roots.configRoot, 'runtime-data'), workspaceScopes: new WorkspaceScopeResolver(defaults), tools: { definitions: [], validate: () => ['development tools are disabled'], execute: async () => { throw new Error('development tools are disabled'); } }, runtimeForSession: async () => ({ runtimeId: 'typescript-development', modelName: options.model, model: provider, maxTokens: config.data.agents.defaults.maxTokens, temperature: config.data.agents.defaults.temperature, contextWindowTokens: config.data.agents.defaults.contextWindowTokens }), maxIterations: config.data.agents.defaults.maxToolIterations, maxToolResultChars: config.data.agents.defaults.maxToolResultChars, retry: { mode: 'standard' } });
   let uploads: GatewayAttachments | undefined, media: GatewayMedia | undefined, chat: GatewayChat | undefined, gateway: GatewayHttp | undefined, webui: GatewayWebUI | undefined, starPrompt: GatewayStarPrompt | undefined, detachStar: (() => void) | undefined;
   const settle = async () => {
     const outcomes: PromiseSettledResult<unknown>[] = gateway ? await Promise.allSettled([gateway.close(), webui?.close()]) : await Promise.allSettled([webui?.close(), chat?.close(), uploads?.close(), media?.close()]);
@@ -61,8 +62,9 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     starPrompt = new GatewayStarPrompt(join(roots.configRoot, 'webui', 'star-prompt.json')); const reminder = starPrompt;
     detachStar = bus.on('turn_completed', async event => { const turn = event.context.metadata.webui_turn_id; if (event.outcome === 'completed' && event.context.channel === 'websocket' && typeof turn === 'string') { try { await reminder.completed(turn); } catch { console.warn('Could not persist WebUI invitation usage'); } } });
     const sidebar = new GatewaySidebarState(join(roots.configRoot, 'webui', 'sidebar-state.json'), store.state), workspaces = new GatewayWorkspaces(join(roots.configRoot, 'webui', 'workspace-state.json'), defaults), temporary = new GatewayTemporaryChats(loop, store.state, roots.workspaceRoot, bus), mutations = new GatewayMutations(chat, { admission: bus.admission, sidebar, workspaces, skills, starPrompt, hasAutomations: async () => false });
+    const settings = await GatewaySettings.create(configuration, { version: options.version, workspaces });
     webui = new GatewayWebUI({ chat, temporary, mutations });
-    gateway = await startGatewayHttp({ secret: options.secret, version: options.version, port: options.port, chat, attachments: uploads, media, skills, reads: new GatewayReads(store.state, defaults, media), sidebar, workspaces });
+    gateway = await startGatewayHttp({ secret: options.secret, version: options.version, port: options.port, chat, attachments: uploads, media, skills, reads: new GatewayReads(store.state, defaults, media), sidebar, workspaces, settings });
     let closing: Promise<void> | undefined;
     return { gateway, roots, internal: { webui, attachments: uploads }, close() { closing ??= settle(); return closing; } };
   } catch (error) { await settle().catch(() => {}); throw error; }
