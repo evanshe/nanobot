@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+import { WebSocket } from 'ws';
+import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
+import type { ConfigObject } from '@nanobot/runtime';
+test('actual local WebUI/TUI client modules decode shared real TS gateway text and image turns', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-clients-')), source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') }, target = { configRoot: join(directory, 'config'), stateRoot: join(directory, 'state'), workspaceRoot: join(directory, 'workspace') };
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const path of Object.values(source)) await mkdir(path);
+  const bundle = join(directory, 'local-clients.mjs'), builder = spawn(process.execPath, [fileURLToPath(new URL('./gateway-client-bundle.mjs', import.meta.url))]); let errors = ''; builder.stderr.on('data', bytes => { errors += bytes; }); builder.stdin.end(JSON.stringify({ output: bundle })); const [status] = await once(builder, 'close'); assert.equal(status, 0, errors);
+  const { WebUIClient, TUIClient } = await import(pathToFileURL(bundle).href), originalSocket = globalThis.WebSocket; globalThis.WebSocket = WebSocket as unknown as typeof globalThis.WebSocket;
+  let calls = 0; const provider = createServer((request, response) => { void (async () => { for await (const _bytes of request) {} calls++; response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'synthetic actual-client answer' }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`); })().catch(error => response.destroy(error)); });
+  provider.listen(0, '127.0.0.1'); await once(provider, 'listening'); const address = provider.address(); if (!address || typeof address === 'string') throw new Error('missing provider address');
+  let gateway: Awaited<ReturnType<typeof startIsolatedDevelopmentGateway>> | undefined, web: InstanceType<typeof WebUIClient> | undefined, terminal: InstanceType<typeof TUIClient> | undefined;
+  async function until(check: () => boolean) { const deadline = Date.now() + 5000; while (!check()) { if (Date.now() > deadline) throw new Error('actual client condition timed out'); await new Promise(resolve => setTimeout(resolve, 5)); } }
+  try {
+    gateway = await startIsolatedDevelopmentGateway({ enabled: true, source, target, secret: 'synthetic', version: 'same-release', model: 'synthetic-model', providerBase: `http://127.0.0.1:${address.port}/v1` });
+    const url = gateway.gateway.url, identity = gateway.gateway.identity;
+    async function connection() { const token = await (await fetch(url + '/auth/token', { headers: { Authorization: 'Bearer synthetic' } })).json(); return `${url.replace('http:', 'ws:')}/ws?token=${token.token}&terminal_protocol=1&terminal_instance=${identity.gatewayId}`; }
+    web = new WebUIClient({ url: await connection(), reconnect: false, socketFactory: (endpoint: string) => new WebSocket(endpoint) });
+    const webErrors: unknown[] = [], webFrames: ConfigObject[] = [], terminalFrames: ConfigObject[] = [], terminalErrors: string[] = []; web.onError((error: unknown) => webErrors.push(error)); let ready = false; web.onReady(() => { ready = true; }); web.connect(); await until(() => ready);
+    const chat = await web.newChat(); web.onChat(chat, (event: ConfigObject) => webFrames.push(event));
+    terminal = new TUIClient({ url: await connection(), expectedGatewayId: identity.gatewayId, chatId: chat, reconnect: false, onEvent: (event: ConfigObject) => terminalFrames.push(event), onStatus: (state: string, detail?: string) => { if (state === 'error') terminalErrors.push(detail ?? state); } }); terminal.connect(); await until(() => terminalFrames.some(frame => frame.event === 'attached'));
+    assert.equal(web.sendMessage(chat, 'synthetic actual-client input', undefined, { turnId: 'actual:1' }), true);
+    await until(() => webFrames.some(frame => frame.event === 'turn_end') && terminalFrames.some(frame => frame.event === 'turn_end'));
+    assert.deepEqual(webErrors, []); assert.deepEqual(terminalErrors, []); assert.equal(calls, 1);
+    assert.equal(webFrames.filter(frame => frame.event === 'message_accepted').length, 1); assert.equal(webFrames.filter(frame => frame.event === 'user_message').length, 0); assert.equal(terminalFrames.filter(frame => frame.event === 'user_message').length, 1);
+    for (const frames of [webFrames, terminalFrames]) { assert.equal(frames.filter(frame => frame.event === 'delta').map(frame => frame.text).join(''), 'synthetic actual-client answer'); }
+    assert.equal(webFrames.filter(frame => frame.event === 'model_request').length, 2); assert.equal(terminalFrames.filter(frame => frame.event === 'model_request').length, 0);
+    assert.equal(terminal.activeChatId, chat);
+    terminal.send('synthetic actual TUI input', {}, undefined, 'actual:2'); await until(() => webFrames.some(frame => frame.event === 'turn_end' && frame.turn_id === 'actual:2') && terminalFrames.some(frame => frame.event === 'turn_end' && frame.turn_id === 'actual:2')); assert.equal(calls, 2);
+    assert.equal(terminalFrames.filter(frame => frame.event === 'message_accepted' && frame.turn_id === 'actual:2').length, 1); assert.equal(terminalFrames.filter(frame => frame.event === 'user_message' && frame.turn_id === 'actual:2').length, 0); assert.equal(webFrames.filter(frame => frame.event === 'user_message' && frame.turn_id === 'actual:2').length, 1);
+    const image = { data_url: 'data:image/png;base64,iVBORw0KGgpTWU5USEVUSUM=', name: 'synthetic.png' };
+    await web.sendAttachments(chat, '', [image], { turnId: 'actual:image' }); await until(() => terminalFrames.some(frame => frame.event === 'turn_end' && frame.turn_id === 'actual:image')); assert.equal(calls, 3);
+    const media = terminalFrames.find(frame => frame.event === 'user_message' && frame.turn_id === 'actual:image')?.media_urls; assert.ok(Array.isArray(media)); assert.equal(media.length, 1);
+    assert.deepEqual(webErrors, []); assert.deepEqual(terminalErrors, []);
+    const bootstrap = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic' } })).json(); assert.deepEqual(bootstrap.terminal.webui.capabilities, []);
+    const history = await (await fetch(url + '/api/sessions/' + encodeURIComponent('websocket:' + chat) + '/webui-thread', { headers: { Authorization: `Bearer ${bootstrap.api_token}` } })).json(); assert.equal(history.events.find((frame: ConfigObject) => frame.event === 'stream_end').text, 'synthetic actual-client answer'); assert.equal(calls, 3);
+    for (const asset of ['/', '/index.html', '/assets/client.js']) assert.equal((await fetch(url + asset)).status, 404);
+  } finally { web?.close(); terminal?.close(); await gateway?.close(); globalThis.WebSocket = originalSocket; provider.closeAllConnections(); await new Promise<void>(resolve => provider.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
+});
