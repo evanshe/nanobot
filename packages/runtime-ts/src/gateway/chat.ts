@@ -14,6 +14,7 @@ import type { SessionState } from '../session/state.ts';
 import { projectToolValue } from './tool-events.ts';
 import { GatewayResponseSources } from './response-sources.ts';
 import { gatewayUsage } from './usage.ts';
+import { turnModelFrame } from './model-events.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 import { isPathWithin } from '../security/paths.ts';
 import { defaultWorkspaceScope, validateWorkspaceScopePayload, WorkspaceScopeError } from '../security/workspace.ts';
@@ -32,12 +33,17 @@ export class GatewayChat {
   readonly #pump: Promise<void>; readonly #controller = new AbortController();
   readonly #uploads?: GatewayAttachments; readonly #media?: GatewayMedia; readonly #streaming: boolean; readonly #streams = new Map<string, StreamTurn>();
   readonly #workspaceDefaults?: WorkspaceDefaults; readonly #draftScopes = new Map<string, ConfigObject>();
-  readonly #barriers = new Map<string, () => void>();
+  readonly #barriers = new Map<string, () => void>(); readonly #detachModelEvents: () => void;
   #closed = false;
   constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
     this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
     this.#workspaceDefaults = options.workspaceDefaults ? { ...options.workspaceDefaults, environment: { ...options.workspaceDefaults.environment } } : undefined;
     this.#detachPendingWork = bus.admission.registerPendingWork(() => this.#operations.size > 0);
+    // This dedicated bus has one channel adapter; temporary streams share its outbound projection.
+    this.#detachModelEvents = bus.on('turn_runtime_admitted', event => {
+      if (event.context.channel !== 'websocket') return;
+      return bus.publishEvent({ kind: 'turn_model_updated', model: event.runtime.modelName, modelPreset: event.runtime.modelPreset, contextWindowTokens: event.runtime.contextWindowTokens }, event.context.channel, event.context.chatId, event.context.metadata);
+    });
     this.#pump = (async () => { while (!this.#controller.signal.aborted) { try { await this.#deliver(await bus.consumeOutbound(this.#controller.signal)); } catch (error) { if (!this.#controller.signal.aborted) throw error; } } })();
   }
   async #flush(): Promise<void> {
@@ -63,7 +69,9 @@ export class GatewayChat {
     const stream = this.#streams.get(message.chatId), event = message.event;
     if (!stream || stream.error || message.channel !== 'websocket' || message.metadata.webui_turn_id !== stream.turn || !event) return;
     try {
-      if (event.kind === 'response_source') stream.sources.update(event.source, event.content);
+      if (event.kind === 'turn_model_updated') { const frame = turnModelFrame(event); if (frame) this.#broadcast(message.chatId, frame); }
+      else if (!this.#streaming) return;
+      else if (event.kind === 'response_source') stream.sources.update(event.source, event.content);
       else if (event.kind === 'stream_delta') {
         stream.sources.delta(event.content);
         await this.#endReasoning(message.chatId, stream);
@@ -225,7 +233,7 @@ export class GatewayChat {
     peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) });
     this.#broadcast(chat, { event: 'user_message', text: content, turn_id: turn, input_id: `user:${turn}`, starts_turn: true, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) }, peer);
     const stream: StreamTurn = { turn, generation: session.generation, sequence: 1, answer: '', reasoning: '', answerStart: null, reasoningStart: null, ended: false, segment: 0, sources: new GatewayResponseSources() };
-    if (this.#streaming) this.#streams.set(chat, stream);
+    this.#streams.set(chat, stream);
     let answer = '', outcome = 'completed';
     const unsubscribe = this.#bus.on('turn_completed', event => { if (event.context.sessionKey === key && event.context.metadata.webui_turn_id === turn) outcome = event.outcome ?? 'completed'; });
     try {
@@ -264,5 +272,5 @@ export class GatewayChat {
       const deleted = await this.#state.delete(key, { expectedGeneration: header.generation }); this.#draftScopes.delete(chat); return { deleted };
     } finally { this.#controls.delete(chat); release(); }
   }
-  async close(): Promise<void> { this.#closed = true; for (const controller of this.#turnControllers.values()) controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); await Promise.allSettled([...this.#active.keys()].map(chat => this.#loop.stopSession(`websocket:${chat}`))); await Promise.allSettled([...this.#operations]); this.#controller.abort(); await this.#pump; this.#subscribers.clear(); this.#draftScopes.clear(); this.#detachPendingWork(); }
+  async close(): Promise<void> { this.#closed = true; for (const controller of this.#turnControllers.values()) controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); await Promise.allSettled([...this.#active.keys()].map(chat => this.#loop.stopSession(`websocket:${chat}`))); await Promise.allSettled([...this.#operations]); this.#detachModelEvents(); this.#controller.abort(); await this.#pump; this.#subscribers.clear(); this.#draftScopes.clear(); this.#detachPendingWork(); }
 }

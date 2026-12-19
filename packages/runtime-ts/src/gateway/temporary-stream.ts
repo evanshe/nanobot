@@ -4,6 +4,7 @@ import type { ChatPeer } from './chat.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import { GatewayResponseSources } from './response-sources.ts';
 import { gatewayUsage } from './usage.ts';
+import { turnModelFrame } from './model-events.ts';
 import { projectToolValue } from './tool-events.ts';
 /** Owner-only display state. It never writes facts, files or logs. */
 export class TemporaryDisplayStream {
@@ -16,7 +17,8 @@ export class TemporaryDisplayStream {
   deliver(message: OutboundMessage<AgentRuntime>): void {
     const event = message.event;
     if (this.#finished || !this.#active() || message.channel !== 'websocket' || message.chatId !== this.#chat || message.metadata.webui_turn_id !== this.#turn || !event) return;
-    if (event.kind === 'response_source') this.#sources.update(event.source, event.content);
+    if (event.kind === 'turn_model_updated') { const frame = turnModelFrame(event); if (frame) this.#peer.send({ ...frame, chat_id: this.#chat }); }
+    else if (event.kind === 'response_source') this.#sources.update(event.source, event.content);
     else if (event.kind === 'stream_delta') { this.#sources.delta(event.content); this.#endReasoning(); this.#answerStart ??= this.#sequence + 1; this.#answer += event.content; this.#emit({ event: 'delta', text: event.content }, 'answer'); }
     else if (event.kind === 'stream_end') { this.#endReasoning(); this.#emit({ event: 'stream_end', text: event.content, text_from_seq: this.#answerStart ?? this.#sequence + 1, ...(event.resuming ? { resuming: true } : {}), ...(event.mergeNext ? { merge_next: true } : {}) }, 'answer'); this.#sources.end(event.mergeNext === true); if (!event.mergeNext) this.#segment++; this.#answer = ''; this.#answerStart = null; this.#ended = true; }
     else if (event.kind === 'progress' && event.reasoningDelta) { this.#reasoningStart ??= this.#sequence + 1; this.#reasoning += event.content; this.#emit({ event: 'reasoning_delta', text: event.content }, 'reasoning'); }

@@ -41,7 +41,7 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
     a.send({ type: 'message', chat_id: id, turn_id: 'turn:1', content: 'synthetic input' });
     assert.equal((await a.next('message_accepted')).turn_id, 'turn:1');
     assert.equal((await b.next('user_message')).text, 'synthetic input');
-    for (const peer of [a, b]) { assert.equal((await peer.next('message')).text, 'synthetic answer'); assert.equal((await peer.next('turn_end')).outcome, 'completed'); }
+    for (const peer of [a, b]) { assert.deepEqual(await peer.next('turn_model_updated'), { event: 'turn_model_updated', model_name: 'synthetic', context_window_tokens: 10000, chat_id: id }); assert.equal((await peer.next('message')).text, 'synthetic answer'); assert.equal((await peer.next('turn_end')).outcome, 'completed'); }
     assert.equal(a.frames.filter(frame => frame.event === 'user_message').length, 0);
     assert.equal(calls, 1);
     await store.state.mutateMetadata('websocket:' + id, metadata => { metadata.workspace_scope = { project_path: builtin, access_mode: 'restricted' }; });
