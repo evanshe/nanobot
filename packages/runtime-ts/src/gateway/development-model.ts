@@ -1,20 +1,27 @@
-import { ConfigLoadError, resolveConfigEnvVars } from '../config/index.ts';
-import type { Configuration, ModelPresetConfig } from '../config/index.ts';
+import { ConfigLoadError, resolveConfigEnvVars, Configuration } from '../config/index.ts';
+import type { ModelPresetConfig } from '../config/index.ts';
 import { readSessionModelSelection, SessionModelSelectionError } from '../session/model-selection.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import { stripPythonWhitespace } from '../agent/skills.ts';
 import { resolveSettingsModelRoute } from './settings-models.ts';
 import { GatewayReadError } from './reads.ts';
 export type DevelopmentModelBinding = Readonly<{ providerBase: string; apiKey: string }>;
+type ModelOptions = { metadata?: ConfigObject; hasMedia?: boolean; environment?: Readonly<Record<string, string | undefined>> };
 export type DevelopmentModelSnapshot = Readonly<{ modelName: string; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset: string | null; runtimeId: string }>;
+function resolvedEnvironment(input: Configuration, options: ModelOptions): Configuration {
+  try { return resolveConfigEnvVars(input, { ...options.environment }); } catch (error) { if (error instanceof ConfigLoadError) throw new GatewayReadError(400, 'configuration environment reference is not set'); throw error; }
+}
+function legacyPreset(config: Configuration): ModelPresetConfig { const defaults = config.data.agents.defaults; return { model: defaults.model, provider: defaults.provider, maxTokens: defaults.maxTokens, temperature: defaults.temperature, contextWindowTokens: defaults.contextWindowTokens, supportsImages: defaults.supportsImages, reasoningEffort: defaults.reasoningEffort, api: defaults.api, codexFastMode: null, extraHeaders: null, extraBody: null, extraQuery: null }; }
+function selectedPreset(config: Configuration, name: string): ModelPresetConfig { if (name === 'default') return legacyPreset(config); if (Object.hasOwn(config.data.modelPresets, name)) return config.data.modelPresets[name]; throw new GatewayReadError(400, 'unknown model preset'); }
 /** Resolve only generation choices; this value cannot grant provider/network/tool authority. */
-export function developmentModelSnapshot(input: Configuration, binding: DevelopmentModelBinding, options: { metadata?: ConfigObject; hasMedia?: boolean; environment?: Readonly<Record<string, string | undefined>> } = {}): DevelopmentModelSnapshot {
-  let config: Configuration; try { config = resolveConfigEnvVars(input, { ...options.environment }); } catch (error) { if (error instanceof ConfigLoadError) throw new GatewayReadError(400, 'configuration environment reference is not set'); throw error; }
+export function developmentModelSnapshot(input: Configuration, binding: DevelopmentModelBinding, options: ModelOptions = {}): DevelopmentModelSnapshot {
+  const config = resolvedEnvironment(input, options); if (config.data.agents.defaults.fallbackModels.length) throw new GatewayReadError(501, 'development model fallback chains are not implemented'); return snapshotResolved(config, binding, options);
+}
+function snapshotResolved(config: Configuration, binding: DevelopmentModelBinding, options: ModelOptions, selected?: { name: string; preset: ModelPresetConfig }): DevelopmentModelSnapshot {
   let local; try { local = readSessionModelSelection(options.metadata ?? {}); } catch (error) { if (error instanceof SessionModelSelectionError) throw new GatewayReadError(400, error.message); throw error; }
   if (local.codexFastMode !== null) throw new GatewayReadError(501, 'Codex session options are not implemented by the bound chat fixture');
-  const defaults = config.data.agents.defaults, name = local.basePreset ?? defaults.modelPreset ?? 'default';
-  if (defaults.fallbackModels.length) throw new GatewayReadError(501, 'development model fallback chains are not implemented');
-  const preset: ModelPresetConfig = name === 'default' ? { model: defaults.model, provider: defaults.provider, maxTokens: defaults.maxTokens, temperature: defaults.temperature, contextWindowTokens: defaults.contextWindowTokens, supportsImages: defaults.supportsImages, reasoningEffort: defaults.reasoningEffort, api: defaults.api, codexFastMode: null, extraHeaders: null, extraBody: null, extraQuery: null } : Object.hasOwn(config.data.modelPresets, name) ? config.data.modelPresets[name] : (() => { throw new GatewayReadError(400, 'unknown model preset'); })();
+  const defaults = config.data.agents.defaults, name = selected?.name ?? local.basePreset ?? defaults.modelPreset ?? 'default';
+  const preset = selected?.preset ?? selectedPreset(config, name);
   const route = resolveSettingsModelRoute(config, preset), connection = route?.connection;
   if (route?.name !== 'openai' || !connection || connection.apiBase?.replace(/\/+$/, '') !== binding.providerBase.replace(/\/+$/, '') || connection.apiKey !== binding.apiKey) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
   for (const value of [connection.api, preset.api]) if (value && (value.supportedApis.length !== 1 || value.supportedApis[0] !== 'chat_completions' || value.preferredApi !== null && value.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'development model API families other than chat completions are not implemented');
@@ -23,6 +30,26 @@ export function developmentModelSnapshot(input: Configuration, binding: Developm
   if (options.hasMedia && !preset.supportsImages) throw new GatewayReadError(501, 'selected development model does not support images and image fallback is not implemented');
   const effort = local.reasoningEffort ?? preset.reasoningEffort;
   if (effort !== null && (!effort || [...effort].length > 256 || stripPythonWhitespace(effort) !== effort || /[\x00-\x1f\x7f]/.test(effort))) throw new GatewayReadError(400, 'invalid development reasoning effort');
-  const result = { modelName: preset.model, maxTokens: preset.maxTokens, temperature: preset.temperature, contextWindowTokens: preset.contextWindowTokens, ...(effort === null ? {} : { reasoningEffort: effort }), modelPreset: name === 'default' ? null : name };
+  const result = { modelName: preset.model, maxTokens: preset.maxTokens, temperature: preset.temperature, contextWindowTokens: preset.contextWindowTokens, ...(effort === null ? {} : { reasoningEffort: effort }), modelPreset: selected ? selected.name || null : name === 'default' ? null : name };
   return Object.freeze({ ...result, runtimeId: 'typescript-development:' + JSON.stringify(result) });
+}
+
+export type DevelopmentChainCandidate = DevelopmentModelSnapshot & Readonly<{ provider: 'openai'; preset: string; supportsImages: boolean }>;
+export type DevelopmentModelChainSnapshot = DevelopmentModelSnapshot & Readonly<{ candidates: readonly DevelopmentChainCandidate[] }>;
+/** Validate every named/inline candidate against the same already bound provider before persistence or execution. */
+export function developmentModelChainSnapshot(input: Configuration, binding: DevelopmentModelBinding, options: ModelOptions = {}): DevelopmentModelChainSnapshot {
+  const config = resolvedEnvironment(input, options), defaults = config.data.agents.defaults;
+  if (defaults.fallbackModels.length > 31) throw new GatewayReadError(413, 'development fallback chain exceeds thirty-two models');
+  const primary = snapshotResolved(config, binding, { ...options, hasMedia: defaults.fallbackModels.length ? false : options.hasMedia }), primaryPreset = selectedPreset(config, primary.modelPreset ?? 'default');
+  const candidates: DevelopmentChainCandidate[] = [{ ...primary, provider: 'openai', preset: primary.modelPreset ?? '', supportsImages: primaryPreset.supportsImages }];
+  for (const fallback of defaults.fallbackModels) {
+    let name: string, preset: ModelPresetConfig;
+    if (typeof fallback === 'string') { if (!Object.hasOwn(config.data.modelPresets, fallback)) throw new GatewayReadError(400, 'unknown model preset'); name = fallback; preset = config.data.modelPresets[fallback]; }
+    else { name = ''; preset = { model: fallback.model, provider: fallback.provider, supportsImages: fallback.supportsImages, maxTokens: fallback.maxTokens ?? primaryPreset.maxTokens, contextWindowTokens: fallback.contextWindowTokens ?? primaryPreset.contextWindowTokens, temperature: fallback.temperature ?? primaryPreset.temperature, reasoningEffort: fallback.reasoningEffort, api: fallback.api, extraHeaders: fallback.extraHeaders, extraBody: fallback.extraBody, extraQuery: fallback.extraQuery, codexFastMode: null }; }
+    const snapshot = snapshotResolved(config, binding, {}, { name, preset }); candidates.push({ ...snapshot, provider: 'openai', preset: name, supportsImages: preset.supportsImages });
+  }
+  if (candidates.some(candidate => !Number.isSafeInteger(candidate.maxTokens) || candidate.maxTokens <= 0 || !Number.isSafeInteger(candidate.contextWindowTokens) || candidate.contextWindowTokens <= 0)) throw new GatewayReadError(400, 'invalid development generation budget');
+  if (options.hasMedia && !candidates.some(candidate => candidate.supportsImages)) throw new GatewayReadError(501, 'selected development models do not support images');
+  const frozen = Object.freeze(candidates.map(candidate => Object.freeze(candidate))), contextWindowTokens = Math.min(...candidates.map(candidate => candidate.contextWindowTokens));
+  return Object.freeze({ ...primary, contextWindowTokens, runtimeId: candidates.length === 1 ? primary.runtimeId : 'typescript-development-chain:' + JSON.stringify(frozen), candidates: frozen });
 }
