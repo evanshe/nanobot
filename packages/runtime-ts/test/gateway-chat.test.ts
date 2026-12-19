@@ -35,7 +35,7 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
   const gateway = await startGatewayHttp({ secret: 'synthetic', version: 'same-release', chat, reads });
   try {
     const a = await connect(gateway.url), b = await connect(gateway.url), webui = await connect(gateway.url, 'synthetic', true);
-    a.send({ type: 'new_chat', request_id: 'create:1' }); const attached = await a.next('attached'); assert.equal(attached.request_id, 'create:1'); const id = String(attached.chat_id);
+    a.send({ type: 'new_chat', request_id: 'create:1' }); const attached = await a.next('attached'); assert.equal(attached.request_id, 'create:1'); const id = String(attached.chat_id); assert.deepEqual(await store.state.listSessions(), []);
     b.send({ type: 'attach', chat_id: id }); assert.equal((await b.next('attached')).chat_id, id);
     webui.send({ type: 'message', chat_id: id, content: 'forbidden' }); assert.equal((await webui.next('error')).detail, 'gateway action is not implemented');
     a.send({ type: 'message', chat_id: id, turn_id: 'turn:1', content: 'synthetic input' });
@@ -85,6 +85,10 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
     const beforeInvalid = (await store.state.listSessions()).length;
     c.send({ type: 'fork_chat', source_chat_id: id, before_user_index: 99, request_id: 'fork:invalid' }); assert.equal((await c.next('error')).request_id, 'fork:invalid');
     assert.equal((await store.state.listSessions()).length, beforeInvalid); assert.deepEqual(await store.state.read('websocket:' + id), sourceBefore);
+    const stagedFrames: ConfigObject[] = [], stagingPeer = { send(frame: ConfigObject) { stagedFrames.push(frame); } }; for (let index = 0; index < 256; index++) await chat.dispatch(stagingPeer, 'bounded-stage', 'unused', { type: 'new_chat' });
+    assert.equal(stagedFrames.length, 256); assert.equal((await store.state.listSessions()).length, beforeInvalid); await assert.rejects(chat.dispatch(stagingPeer, 'bounded-stage', 'unused', { type: 'new_chat' }), /staged chat capacity/);
+    const firstStaged = String(stagedFrames[0].chat_id); await chat.dispatch(stagingPeer, 'bounded-stage', 'unused', { type: 'attach', chat_id: firstStaged }); assert.equal(stagedFrames.at(-1)?.chat_id, firstStaged); assert.deepEqual(await chat.deleteSession('websocket:' + firstStaged), { deleted: false }); await chat.dispatch(stagingPeer, 'bounded-stage', 'unused', { type: 'new_chat' }); assert.equal((await store.state.listSessions()).length, beforeInvalid); assert.equal(calls, 1);
+
 
   } finally { await gateway.close(); await chat.close(); await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
 });

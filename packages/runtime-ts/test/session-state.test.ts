@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import sqlite3 from 'sqlite3';
 import { HistoryFact, SessionConflictError, SessionOperationQueueFullError, SessionRepository, SessionState, SqliteDriver, addSessionMessage, newSession, providerState } from '@nanobot/runtime';
-import type { HistoryReader, SessionRecord } from '@nanobot/runtime';
+import type { ConfigObject, HistoryReader, SessionRecord } from '@nanobot/runtime';
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const python = process.env.NANOBOT_TEST_PYTHON ?? join(repository, '.venv/bin/python');
 const fixture = JSON.parse(await readFile(new URL('./fixtures/stored-session.json', import.meta.url), 'utf8'));
@@ -213,5 +213,14 @@ test('command metadata/messages/display facts commit together and roll back real
     assert.deepEqual(await opened.state.read(key), before); assert.deepEqual(await opened.state.projectHistory(key, reader => reader.allFacts()), []);
     await opened.state.commitCommand(draft, display); assert.equal((await opened.state.read(key))?.messages.length, 2); assert.deepEqual((await opened.state.read(key))?.metadata._nanobot_session_preset, { base_preset: 'Selected', overrides: {} }); assert.equal((await opened.state.projectHistory(key, reader => reader.allFacts())).length, 3);
     const secret = newSession('websocket:private-command'); await opened.state.registerTransient(secret, { persist: false, logContent: false, disabledTools: [] }); const transient = await opened.state.get(secret.key); addSessionMessage(transient, 'user', '/model default', { _command: true }); await assert.rejects(opened.state.commitCommand(transient, display), /non-persistent/); assert.equal((await opened.state.read(secret.key))?.messages.length, 0); await opened.state.commitCommand(transient, []); assert.equal((await opened.state.read(secret.key))?.messages.length, 1); assert.deepEqual(await opened.driver.read(snapshot => snapshot.all('SELECT key FROM sessions WHERE key=?', [secret.key])), []);
+  } finally { await opened.state.close(); }
+}));
+
+test('initial hidden metadata is cloned and committed with creation while existing rows retain their metadata', async () => isolated(async directory => {
+  const opened = await open(directory);
+  try {
+    const metadata: ConfigObject = { _webui_preset_draft: true, workspace_scope: { project_path: directory, access_mode: 'restricted' } }, pending = opened.state.getWithInitialMetadata('websocket:initial-draft', metadata); metadata._webui_preset_draft = false; const draft = await pending; assert.equal(draft.metadata._webui_preset_draft, true); assert.deepEqual(draft.messages, []);
+    const save = opened.repository.saveTo.bind(opened.repository); opened.repository.saveTo = async (transaction, value, start) => { assert.equal(value.metadata._webui_preset_draft, true); await save(transaction, value, start); throw new Error('synthetic initial metadata transaction failure'); }; await assert.rejects(opened.state.getWithInitialMetadata('websocket:failed-draft', { _webui_preset_draft: true }), /initial metadata transaction failure/); opened.repository.saveTo = save; assert.equal(await opened.state.read('websocket:failed-draft'), null);
+    const existing = await opened.state.getWithInitialMetadata(draft.key, { _webui_preset_draft: false, unexpected: true }); assert.deepEqual(existing.metadata, draft.metadata); assert.equal((await opened.state.get(draft.key)).metadata._webui_preset_draft, true);
   } finally { await opened.state.close(); }
 }));

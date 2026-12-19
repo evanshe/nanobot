@@ -103,12 +103,15 @@ export class SessionState {
   readHeader(key: string, signal?: AbortSignal): Promise<SessionRecord | null> {
     return this.#submit([key], () => this.#repository.driver.read(async snapshot => { const value = await this.#load(snapshot, key, false); if (value) { value.messages = []; value.providerState = null; } return value; }, signal), { signal });
   }
-  get(key: string, signal?: AbortSignal): Promise<SessionRecord> {
+  get(key: string, signal?: AbortSignal): Promise<SessionRecord> { return this.#get(key, {}, signal); }
+  /** Initial metadata is saved in the same transaction as a newly created row. Existing rows are untouched. */
+  getWithInitialMetadata(key: string, metadata: ConfigObject, signal?: AbortSignal): Promise<SessionRecord> { return this.#get(key, structuredClone(metadata), signal); }
+  #get(key: string, initialMetadata: ConfigObject, signal?: AbortSignal): Promise<SessionRecord> {
     return this.#submit([key], async () => {
       let value = await this.#repository.driver.read(snapshot => this.#load(snapshot, key));
       if (!value) value = await this.#repository.driver.write(async transaction => {
         const existing = await this.#load(transaction, key); if (existing) return existing;
-        const created = newSession(key); created.policy = this.#policies.get(key) ?? DEFAULT_SESSION_POLICY;
+        const created = newSession(key); created.metadata = initialMetadata; created.policy = this.#policies.get(key) ?? DEFAULT_SESSION_POLICY;
         await this.#save(transaction, created); return created;
       });
       this.#retired.delete(key); this.#publish(value); return this.#draft(value);

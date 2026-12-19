@@ -35,7 +35,7 @@ export class GatewayChat {
   readonly #active = new Map<string, Promise<void>>(); readonly #turnControllers = new Map<string, AbortController>();
   readonly #pump: Promise<void>; readonly #controller = new AbortController();
   readonly #uploads?: GatewayAttachments; readonly #media?: GatewayMedia; readonly #streaming: boolean; readonly #streams = new Map<string, StreamTurn>();
-  readonly #workspaceDefaults?: WorkspaceDefaults; readonly #draftScopes = new Map<string, ConfigObject>();
+  readonly #workspaceDefaults?: WorkspaceDefaults; readonly #draftScopes = new Map<string, ConfigObject | undefined>();
   readonly #barriers = new Map<string, () => void>(); readonly #detachModelEvents: () => void;
   #closed = false;
   constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
@@ -132,7 +132,8 @@ export class GatewayChat {
       if (request !== undefined && (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request))) throw new GatewayReadError(400, 'invalid chat request_id');
       if (Object.keys(value).some(name => !['type', 'request_id', 'workspace_scope'].includes(name))) throw new GatewayReadError(501, 'chat creation options are not implemented');
       const scope = await this.#workspaceScope(value.workspace_scope); if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
-      const chat = randomUUID(), session = await this.#state.get(`websocket:${chat}`); if (scope) session.metadata.workspace_scope = scope.metadata(); await this.#state.prepareInput(session);
+      if (this.#draftScopes.size >= 256) throw new GatewayReadError(503, 'staged chat capacity exceeded');
+      const chat = randomUUID(); this.#draftScopes.set(chat, scope?.metadata());
       this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat, ...(request === undefined ? {} : { request_id: request }) }); return;
     }
     if (type === 'fork_chat') {
@@ -164,7 +165,7 @@ export class GatewayChat {
     const key = `websocket:${chat}`;
     if (type === 'attach') {
       const session = await this.#state.readHeader(key);
-      if (!session || !session.policy.persist || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session?.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
+      if (!session && !this.#draftScopes.has(chat) || session && (!session.policy.persist || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
       this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat }); return;
     }
     if (type === 'set_workspace_scope') {
@@ -174,7 +175,7 @@ export class GatewayChat {
       const release = this.#bus.admission.activity(); this.#controls.add(chat);
       try {
         const header = await this.#state.readHeader(key);
-        if (header && (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft)) throw new GatewayReadError(404, 'session not found');
+        if (header && (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
         const scope = await this.#workspaceScope(value.workspace_scope ?? header?.metadata.workspace_scope ?? this.#draftScopes.get(chat));
         if (!scope) throw new GatewayWorkspaceError(501, 'chat workspace selection is not implemented');
         if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
@@ -182,7 +183,7 @@ export class GatewayChat {
           const current = await this.#workspaceScope(header.metadata.workspace_scope);
           if (current?.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
           await this.#state.updateMetadata(key, { workspace_scope: scope.metadata() }, { expectedGeneration: header.generation });
-        } else { this.#draftScopes.delete(chat); this.#draftScopes.set(chat, scope.metadata()); while (this.#draftScopes.size > 256) this.#draftScopes.delete(this.#draftScopes.keys().next().value!); }
+        } else { if (!this.#draftScopes.has(chat) && this.#draftScopes.size >= 256) throw new GatewayReadError(503, 'staged chat capacity exceeded'); this.#draftScopes.delete(chat); this.#draftScopes.set(chat, scope.metadata()); }
         this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' }, peer);
         peer.send({ event: 'session_updated', chat_id: chat, scope: 'metadata', workspace_scope: scope.payload() }); return;
       } finally { this.#controls.delete(chat); release(); }
@@ -218,22 +219,21 @@ export class GatewayChat {
     // Reserve before storage awaits so concurrent peers cannot admit two executions.
     this.attach(peer, chat);
     const controller = new AbortController(); this.#turnControllers.set(chat, controller);
-    const task = modelArgs === null ? this.#execute(peer, client, chat, key, turn, value.content, references, controller.signal, requestedScope) : this.#executeModelCommand(peer, chat, key, turn, value.content, modelArgs, typeof value.locale === 'string' ? value.locale : undefined, controller.signal, requestedScope, authenticatedWebui && value.webui === true && turn.startsWith('webui-system:'));
+    const task = modelArgs === null ? this.#execute(peer, client, chat, key, turn, value.content, references, controller.signal, requestedScope, authenticatedWebui) : this.#executeModelCommand(peer, chat, key, turn, value.content, modelArgs, typeof value.locale === 'string' ? value.locale : undefined, controller.signal, requestedScope, authenticatedWebui && value.webui === true && turn.startsWith('webui-system:'), authenticatedWebui);
     this.#active.set(chat, task); void task.finally(() => { if (this.#active.get(chat) === task) this.#active.delete(chat); if (this.#turnControllers.get(chat) === controller) this.#turnControllers.delete(chat); }).catch(() => {});
     await task;
   }
-  async #executeModelCommand(peer: ChatPeer, chat: string, key: string, turn: string, content: string, args: string, locale: string | undefined, signal: AbortSignal, requestedScope?: WorkspaceScope | null, hidden = false): Promise<void> {
+  async #executeModelCommand(peer: ChatPeer, chat: string, key: string, turn: string, content: string, args: string, locale: string | undefined, signal: AbortSignal, requestedScope?: WorkspaceScope | null, hidden = false, authenticatedWebui = false): Promise<void> {
     signal.throwIfAborted(); const existing = await this.#state.read(key, signal);
-    if (existing && (!existing.policy.persist || existing.metadata.session_type !== undefined && existing.metadata.session_type !== 'conversation' || existing.metadata._webui_preset_draft)) throw new GatewayReadError(404, 'session not found');
+    if (existing && (!existing.policy.persist || existing.metadata.session_type !== undefined && existing.metadata.session_type !== 'conversation' || existing.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
     if (existing && (existing.metadata.pending_user_turn || existing.metadata.runtime_checkpoint)) throw new GatewayReadError(501, 'model command during recovery is not implemented');
-    if (hidden && !existing) throw new GatewayReadError(501, 'new hidden model drafts are not implemented');
     const scope = await this.#workspaceScope(existing ? existing.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat));
     if (requestedScope && scope && requestedScope.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
     const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT record FROM history_entries WHERE session_key=? AND json_extract(record,'$.kind')='input' AND json_extract(record,'$.content.input_id')=? LIMIT 1", [key, `user:${turn}`]), signal);
     if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
     const prepared = await this.#modelCommands!.prepare(existing?.metadata ?? {}, args, locale); signal.throwIfAborted();
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
-    const session = existing ?? await this.#state.get(key, signal); if (scope) session.metadata.workspace_scope = scope.metadata();
+    const initial: ConfigObject = { ...(hidden ? { _webui_preset_draft: true, webui: true } : {}), ...(scope ? { workspace_scope: scope.metadata() } : {}) }, session = existing ?? await this.#state.getWithInitialMetadata(key, initial, signal); if (scope) session.metadata.workspace_scope = scope.metadata(); if (!hidden) delete session.metadata._webui_preset_draft;
     const display = await commitModelCommand(this.#state, session, prepared, content, turn, signal, { recordExchange: !hidden }); this.#draftScopes.delete(chat);
     if (signal.aborted || this.#closed) return;
     if (!existing) this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' });
@@ -241,16 +241,17 @@ export class GatewayChat {
     if (!hidden) this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false }, peer);
     this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); this.#broadcast(chat, { event: 'session_updated', scope: hidden ? 'metadata' : 'thread' });
   }
-  async #execute(peer: ChatPeer, client: string, chat: string, key: string, turn: string, content: string, references: readonly string[], signal: AbortSignal, requestedScope?: WorkspaceScope | null): Promise<void> {
+  async #execute(peer: ChatPeer, client: string, chat: string, key: string, turn: string, content: string, references: readonly string[], signal: AbortSignal, requestedScope?: WorkspaceScope | null, authenticatedWebui = false): Promise<void> {
     if (signal.aborted) throw new GatewayReadError(409, 'chat turn cancelled before admission');
     const header = await this.#state.readHeader(key), staged = this.#draftScopes.get(chat);
-    if (header && (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft)) throw new GatewayReadError(404, 'session not found');
+    if (header && (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
     const selected = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? staged);
     if (requestedScope && selected && requestedScope.projectPath !== selected.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
     if (signal.aborted) throw new GatewayReadError(409, 'chat turn cancelled before admission');
     const session = await this.#state.get(key);
-    if (!session.policy.persist || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
+    if (!session.policy.persist || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session.metadata._webui_preset_draft && !authenticatedWebui) throw new GatewayReadError(404, 'session not found');
+    delete session.metadata._webui_preset_draft;
     const scope = await this.#workspaceScope(session.metadata.workspace_scope ?? selected?.metadata() ?? staged); if (scope) session.metadata.workspace_scope = scope.metadata();
     const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT record FROM history_entries WHERE session_key=? AND json_extract(record,'$.kind')='input' AND json_extract(record,'$.content.input_id')=? LIMIT 1", [key, `user:${turn}`]));
     if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
