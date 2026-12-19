@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { settingsBackgroundStyle, requireAbsentBackground } from './settings-background.ts';
 import { settingsPairing } from './settings-pairing.ts';
 import { settingsCliApps } from './settings-cli.ts';
 import { settingsMcpPresets } from './settings-mcp.ts';
@@ -81,6 +82,8 @@ export class GatewaySettings {
       return result;
     });
   }
+  backgroundStyle(): Promise<ConfigObject> { return this.#configuration.run(settingsBackgroundStyle); }
+  background(): Promise<never> { return this.#configuration.run(requireAbsentBackground); }
   pairing(): Promise<ConfigObject> { return this.#configuration.run(config => settingsPairing(config)); }
   cliApps(query: URLSearchParams): Promise<ConfigObject> { query = new URLSearchParams(query); return this.#configuration.run(config => settingsCliApps(config, query, this.#configuration.environment)); }
   mcpPresets(): Promise<ConfigObject> { return this.#configuration.run(config => settingsMcpPresets(config, this.#configuration.environment)); }

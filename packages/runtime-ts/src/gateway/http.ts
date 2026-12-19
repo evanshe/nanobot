@@ -89,6 +89,10 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.providerModels(parsed.searchParams, controller.signal)); return;
         }
+        if (parsed.pathname === '/api/settings/background-style' || parsed.pathname === '/api/settings/background') {
+          if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
+          jsonResponse(response, 200, parsed.pathname.endsWith('background-style') ? await options.settings.backgroundStyle() : await options.settings.background()); return;
+        }
         if (parsed.pathname === '/api/settings/pairing') {
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.pairing()); return;
