@@ -1,0 +1,61 @@
+import { chmod, lstat, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadConfig, saveConfig } from '../config/index.ts';
+import { object } from '../config/decoder.ts';
+import { AgentLoop } from '../agent/loop.ts';
+import { ContextBuilder } from '../agent/context.ts';
+import { MessageBus } from '../bus/index.ts';
+import type { AgentRuntime } from '../agent/loop.ts';
+import { OpenAIChatProvider } from '../provider/chat.ts';
+import { openSessionStore } from '../session/open.ts';
+import { canonicalStoragePath } from '../session/location.ts';
+import { WorkspaceScopeResolver } from '../security/workspace.ts';
+import { GatewayAttachments } from './attachments.ts';
+import { GatewayMedia } from './media.ts';
+import { GatewaySidebarState } from './sidebar.ts';
+import { GatewayWorkspaces } from './workspaces.ts';
+import { GatewayConfiguration } from './configuration.ts';
+import { GatewaySkills } from './skills.ts';
+import { GatewayChat } from './chat.ts';
+import { GatewayReads } from './reads.ts';
+import { startGatewayHttp } from './http.ts';
+import type { GatewayHttp } from './http.ts';
+import { validateGatewayIsolation, GatewayIsolationError } from './isolation.ts';
+import type { GatewayRoots } from './isolation.ts';
+export type DevelopmentGatewayOptions = { enabled: boolean; source: GatewayRoots; target: GatewayRoots; secret: string; version: string; providerBase: string; model: string; apiKey?: string; port?: number };
+/** Explicit test/development composition only. No CLI default, selectable pilot or core admission. */
+export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewayOptions): Promise<{ gateway: GatewayHttp; roots: GatewayRoots; close(): Promise<void> }> {
+  if (options.enabled !== true) throw new GatewayIsolationError('TypeScript development runtime requires explicit opt-in');
+  if (!options.secret?.trim() || !options.version || options.version.length > 80 || /[^\x20-\x7e]/.test(options.version) || !options.model?.trim() || options.model.length > 200 || /[^\x20-\x7e]/.test(options.model)) throw new TypeError('explicit development authentication/version/model is required');
+  if (options.port !== undefined && (!Number.isSafeInteger(options.port) || options.port < 0 || options.port > 65535)) throw new RangeError('invalid development listener port');
+  const endpoint = new URL(options.providerBase);
+  if (endpoint.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(endpoint.hostname) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new GatewayIsolationError('development provider must be an explicit HTTP loopback fixture');
+  const isolation = await validateGatewayIsolation(options.source, options.target), roots = isolation.target, configPath = join(roots.configRoot, 'config.json');
+  let existing = false; try { await lstat(configPath); existing = true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  const configOptions = { home: roots.configRoot, userHome: roots.configRoot, env: {}, timezone: 'UTC' }, config = await loadConfig(configPath, configOptions);
+  if (existing && await canonicalStoragePath(config.workspacePath) !== roots.workspaceRoot) throw new GatewayIsolationError('development config workspace does not match isolated target');
+  for (const path of new Set(Object.values(roots))) { await mkdir(path, { recursive: true, mode: 0o700 }); await chmod(path, 0o700); }
+  await validateGatewayIsolation(isolation.source, roots);
+  config.data.agents.defaults.workspace = roots.workspaceRoot; config.data.agents.defaults.provider = 'openai'; config.data.agents.defaults.model = options.model; config.data.agents.defaults.modelPreset = null; config.data.agents.defaults.fallbackModels = []; config.data.agents.defaults.dream.enabled = false; config.data.agents.defaults.langfuseEnabled = false;
+  config.data.gateway.host = '127.0.0.1'; config.data.gateway.heartbeat.enabled = false;
+  config.data.tools.webuiAllowRemotePackageInstall = false; config.data.tools.restrictToWorkspace = true; config.data.tools.exec.enable = false; config.data.tools.file.enable = false; config.data.tools.my.enable = false; config.data.tools.cliApps.enable = false; config.data.tools.web.enable = false; config.data.tools.imageGeneration.enabled = false; config.data.tools.mcpServers = {}; config.data.transcription.enabled = false;
+  for (const value of Object.values(config.data.channels)) if (object(value) && typeof value.enabled === 'boolean') value.enabled = false;
+  config.data.providers.openai.apiBase = endpoint.href.replace(/\/$/, ''); config.data.providers.openai.apiKey = options.apiKey ?? ''; await saveConfig(config);
+  const store = await openSessionStore({ workspace: roots.workspaceRoot, sessionsRoot: roots.stateRoot }), bus = new MessageBus<AgentRuntime>(), provider = new OpenAIChatProvider({ apiBase: endpoint.href.replace(/\/$/, ''), apiKey: options.apiKey, defaultModel: options.model, idleTimeoutMs: 5000, requestTimeoutMs: 10000 });
+  const defaults = { defaultWorkspace: roots.workspaceRoot, defaultRestrictToWorkspace: true, environment: {} }, context = new ContextBuilder(roots.workspaceRoot, { environment: {}, disabled: config.data.agents.defaults.disabledSkills });
+  const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory: join(roots.configRoot, 'runtime-data'), workspaceScopes: new WorkspaceScopeResolver(defaults), tools: { definitions: [], validate: () => ['development tools are disabled'], execute: async () => { throw new Error('development tools are disabled'); } }, runtimeForSession: async () => ({ runtimeId: 'typescript-development', modelName: options.model, model: provider, maxTokens: 256, temperature: 0, contextWindowTokens: 100000 }), maxIterations: 3, retry: { mode: 'standard' } });
+  let uploads: GatewayAttachments | undefined, media: GatewayMedia | undefined, chat: GatewayChat | undefined, gateway: GatewayHttp | undefined;
+  const settle = async () => {
+    const outcomes: PromiseSettledResult<unknown>[] = gateway ? await Promise.allSettled([gateway.close()]) : await Promise.allSettled([chat?.close(), uploads?.close(), media?.close()]);
+    outcomes.push(...await Promise.allSettled([loop.close(), provider.close()])); outcomes.push(...await Promise.allSettled([store.close()]));
+    const errors = outcomes.filter((result): result is PromiseRejectedResult => result.status === 'rejected'); if (errors.length) throw new AggregateError(errors.map(result => result.reason), 'development gateway cleanup failed');
+  };
+  try {
+    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults); chat = new GatewayChat(loop, store.state, bus, { streaming: true, uploads, media });
+    const configuration = new GatewayConfiguration(configPath, configOptions), skills = await GatewaySkills.create({ configuration, workspace: roots.workspaceRoot, builtinDirectory: fileURLToPath(new URL('../../resources/skills/', import.meta.url)), context, environment: {} });
+    gateway = await startGatewayHttp({ secret: options.secret, version: options.version, port: options.port, chat, attachments: uploads, media, skills, reads: new GatewayReads(store.state, defaults, media), sidebar: new GatewaySidebarState(join(roots.configRoot, 'webui', 'sidebar-state.json'), store.state), workspaces: new GatewayWorkspaces(join(roots.configRoot, 'webui', 'workspace-state.json'), defaults) });
+    let closing: Promise<void> | undefined;
+    return { gateway, roots, close() { closing ??= settle(); return closing; } };
+  } catch (error) { await settle().catch(() => {}); throw error; }
+}
