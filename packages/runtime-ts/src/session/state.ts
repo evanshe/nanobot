@@ -331,6 +331,19 @@ export class SessionState {
   setArchivedKeys(keys: readonly string[], signal?: AbortSignal): Promise<string[]> {
     const frozen = [...keys]; return this.#submit(null, () => this.#repository.driver.write(transaction => this.#repository.setArchivedKeysTo(transaction, frozen)), { signal });
   }
+  archivesImported(signal?: AbortSignal): Promise<boolean> {
+    return this.#submit(null, () => this.#repository.driver.read(async snapshot => (await snapshot.all("SELECT 1 FROM storage_meta WHERE key='session_archives_imported'")).length > 0, signal), { signal });
+  }
+  importArchives(keys: readonly string[], signal?: AbortSignal): Promise<string[]> {
+    const frozen = [...keys];
+    return this.#submit(null, () => this.#repository.driver.write(async transaction => {
+      if (!(await transaction.all("SELECT 1 FROM storage_meta WHERE key='session_archives_imported'")).length) {
+        await this.#repository.setArchivedKeysTo(transaction, frozen);
+        await transaction.run("INSERT INTO storage_meta (key,value) VALUES ('session_archives_imported','1')");
+      }
+      return this.#repository.archivedKeysFrom(transaction);
+    }, signal), { signal });
+  }
   archivedKeys(signal?: AbortSignal): Promise<string[]> {
     return this.#submit(null, () => this.#repository.driver.read(snapshot => this.#repository.archivedKeysFrom(snapshot), signal), { signal });
   }

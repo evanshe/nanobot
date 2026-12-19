@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
+import type { RuntimeAdmission } from '../bus/admission.ts';
+import type { GatewaySidebarState } from './sidebar.ts';
 import { RuntimeMaintenanceError } from '../bus/admission.ts';
 import type { GatewayChat } from './chat.ts';
 import { GatewayReadError } from './reads.ts';
@@ -12,10 +14,10 @@ function canonical(value: Json): Json {
 }
 /** Internal trusted-WebUI request owner; deliberately not wired to the incomplete listener. */
 export class GatewayMutations {
-  readonly #chat: GatewayChat; readonly #hasAutomations: (key: string) => Promise<boolean>;
+  readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #hasAutomations: (key: string) => Promise<boolean>;
   readonly #operations = new Map<string, Operation>();
   readonly #now: () => number;
-  constructor(chat: GatewayChat, options: { hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
+  constructor(chat: GatewayChat, options: { admission: RuntimeAdmission; sidebar?: GatewaySidebarState; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
   async request(trustedWebui: boolean, envelope: ConfigObject): Promise<ConfigObject> {
     const request = envelope.request_id;
     if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
@@ -33,11 +35,18 @@ export class GatewayMutations {
       if (this.#operations.size >= 1024) return failure(503, 'too many retained WebUI operations');
       const task = Promise.resolve().then(async (): Promise<ConfigObject> => {
         try {
+          return await this.#admission.withActivity(async () => {
+          if (action === 'sidebar.update') {
+            if (!this.#sidebar) throw new GatewayReadError(503, 'sidebar owner unavailable');
+            if (Object.keys(payload).some(key => key !== 'state') || !object(payload.state)) throw new GatewayReadError(400, 'state must be an object');
+            return { event: 'webui_response', request_id: request, ok: true, result: await this.#sidebar.write(payload.state) };
+          }
           if (action !== 'session.delete') throw new GatewayReadError(501, 'WebUI mutation is not implemented');
           if (Object.keys(payload).some(key => !['key', 'delete_automations'].includes(key)) || typeof payload.key !== 'string' || !payload.key.trim()) throw new GatewayReadError(400, 'invalid session delete request');
           if (payload.delete_automations !== undefined && typeof payload.delete_automations !== 'boolean') throw new GatewayReadError(400, 'invalid delete_automations');
           if (await this.#hasAutomations(payload.key)) throw new GatewayReadError(501, 'automation-aware deletion is not implemented');
           return { event: 'webui_response', request_id: request, ok: true, result: await this.#chat.deleteSession(payload.key) };
+          });
         } catch (error) { return failure(error instanceof GatewayReadError ? error.status : error instanceof RuntimeMaintenanceError ? 503 : 500, error instanceof GatewayReadError ? error.message : 'WebUI mutation failed'); }
       });
       operation = { digest, task, completed: null }; this.#operations.set(request, operation);

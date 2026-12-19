@@ -11,7 +11,7 @@ test('internal trusted WebUI deletion cancels and settles a live turn once, corr
   const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), bus = new MessageBus<AgentRuntime>();
   let calls = 0, automationChecks = 0, started!: () => void; const reached = new Promise<void>(resolve => { started = resolve; });
   const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace, { builtinSkillsDirectory: builtin }), dataDirectory: join(directory, 'data'), tools: { definitions: [], validate: () => [], execute: async () => { throw new Error('no tools'); } }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', maxTokens: 32, temperature: 0, contextWindowTokens: 10000, model: { chatStream: async (_request, _callbacks, signal) => { calls++; started(); return new Promise<ChatResponse>((_resolve, reject) => { signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }); }); } } }) });
-  const chat = new GatewayChat(loop, store.state, bus), owner = new GatewayMutations(chat, { hasAutomations: async key => { automationChecks++; return key === 'websocket:protected'; } });
+  const chat = new GatewayChat(loop, store.state, bus), owner = new GatewayMutations(chat, { admission: bus.admission, hasAutomations: async key => { automationChecks++; return key === 'websocket:protected'; } });
   try {
     const frames: ConfigObject[] = [], peer = { send(frame: ConfigObject) { frames.push(frame); } };
     const turn = chat.dispatch(peer, 'synthetic', 'synthetic', { type: 'message', content: 'blocked synthetic input', turn_id: 'blocked:1' }); await reached;
