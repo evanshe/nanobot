@@ -10,22 +10,25 @@ import type { SessionState } from '../session/state.ts';
 import { newSession } from '../session/records.ts';
 import { buildWorkspaceScope, defaultWorkspaceScope, validateWorkspaceScopePayload, WorkspaceScopeError } from '../security/workspace.ts';
 import { TemporaryDisplayStream } from './temporary-stream.ts';
+import { RuntimeMaintenanceError } from '../bus/admission.ts';
 import { GatewayReadError } from './reads.ts';
 const disabledTools = ['create_goal', 'update_goal', 'subagent', 'cron'];
 /** Internal WebUI-only owner. The incomplete listener deliberately does not expose it. */
 export class GatewayTemporaryChats {
   readonly #bus?: MessageBus<AgentRuntime>; readonly #creates = new Map<Promise<string>, object>(); #closed = false;
-  readonly #loop: AgentLoop; readonly #state: SessionState; readonly #workspace: string;
+  readonly #detachPendingWork?: () => void; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #workspace: string;
   readonly #owners = new Map<string, object>(); readonly #known = new Set<string>();
   readonly #retired = new WeakSet<object>(); readonly #active = new Set<string>(); readonly #receipts = new Set<string>();
   readonly #streams = new Map<string, TemporaryDisplayStream>(); readonly #unsubscribeOutbound?: () => void;
   readonly #controllers = new Map<string, Set<AbortController>>();
   readonly #pending = new Map<string, Set<Promise<unknown>>>();
-  constructor(loop: AgentLoop, state: SessionState, workspace: string, bus?: MessageBus<AgentRuntime>) { this.#bus = bus; this.#loop = loop; this.#state = state; this.#workspace = workspace; this.#unsubscribeOutbound = bus?.subscribeOutbound(message => { this.#streams.get(message.chatId)?.deliver(message); }); }
+  constructor(loop: AgentLoop, state: SessionState, workspace: string, bus?: MessageBus<AgentRuntime>) { this.#bus = bus; this.#detachPendingWork = bus?.admission.registerPendingWork(() => this.#creates.size > 0 || this.#pending.size > 0); this.#loop = loop; this.#state = state; this.#workspace = workspace; this.#unsubscribeOutbound = bus?.subscribeOutbound(message => { this.#streams.get(message.chatId)?.deliver(message); }); }
+  #checkAdmission(): void { try { this.#bus?.admission.check(); } catch (error) { if (error instanceof RuntimeMaintenanceError) throw new GatewayReadError(503, error.message); throw error; } }
   create(owner: object, trustedWebui: boolean): Promise<string> { const task = this.#create(owner, trustedWebui); this.#creates.set(task, owner); void task.finally(() => this.#creates.delete(task)).catch(() => {}); return task; }
   async #create(owner: object, trustedWebui: boolean): Promise<string> {
     if (this.#closed || this.#retired.has(owner)) throw new GatewayReadError(404, 'temporary_chat_unavailable');
     if (!trustedWebui) throw new GatewayReadError(403, 'access_denied');
+    this.#checkAdmission();
     const chat = randomUUID(), session = newSession(`websocket:${chat}`);
     session.metadata.workspace_scope = (await buildWorkspaceScope(this.#workspace, 'restricted', { sourceChannel: 'websocket' })).metadata();
     await this.#state.registerTransient(session, { persist: false, logContent: false, disabledTools });
@@ -43,6 +46,7 @@ export class GatewayTemporaryChats {
   message(owner: object, chat: string, content: string, options: { turnId?: string; onAccepted?: () => void; publishCompletion?: boolean; streaming?: boolean; locale?: string } = {}): Promise<OutboundMessage<AgentRuntime> | null> {
     this.authorize(owner, chat);
     if (!content.trim() || content.length > 256000) throw new GatewayReadError(400, 'invalid message content');
+    this.#checkAdmission();
     if (content.trim() === '/stop') { for (const controller of this.#controllers.get(chat) ?? []) controller.abort(new AgentLoopCancellation('Temporary session stopped', false)); return this.#loop.stopSession(`websocket:${chat}`).then(() => null); }
     if (content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'temporary_chat_command_rejected');
     const controller = new AbortController(), controllers = this.#controllers.get(chat) ?? new Set<AbortController>(); controllers.add(controller); this.#controllers.set(chat, controllers);
@@ -103,8 +107,9 @@ export class GatewayTemporaryChats {
   async #discard(owner: object, chat: string): Promise<void> {
     if (this.#owners.get(chat) !== owner) throw new GatewayReadError(404, 'temporary_chat_unavailable'); this.#owners.delete(chat); for (const receipt of this.#receipts) if (receipt.startsWith(chat + '\0')) this.#receipts.delete(receipt);
     for (const controller of this.#controllers.get(chat) ?? []) controller.abort(new AgentLoopCancellation('Temporary session discarded', false));
-    await this.#loop.stopSession(`websocket:${chat}`); await Promise.allSettled([...(this.#pending.get(chat) ?? [])]); await this.#state.discard(`websocket:${chat}`);
+    // A paused admission has no registered loop jobs; controllers still revoke pre-loop owners.
+    if (!this.#bus?.admission.paused) await this.#loop.stopSession(`websocket:${chat}`); await Promise.allSettled([...(this.#pending.get(chat) ?? [])]); await this.#state.discard(`websocket:${chat}`);
   }
   async disconnect(owner: object): Promise<void> { this.#retired.add(owner); for (const [chat, actual] of this.#owners) if (actual === owner) for (const controller of this.#controllers.get(chat) ?? []) controller.abort(new AgentLoopCancellation('Temporary owner disconnected', false)); await Promise.allSettled([...this.#creates].filter(([, actual]) => actual === owner).map(([task]) => task)); for (const [chat, actual] of [...this.#owners]) if (actual === owner) await this.#discard(owner, chat); }
-  async close(): Promise<void> { this.#closed = true; for (const controllers of this.#controllers.values()) for (const controller of controllers) controller.abort(new AgentLoopCancellation('Temporary owner closed', false)); for (const owner of new Set([...this.#owners.values(), ...this.#creates.values()])) await this.disconnect(owner); this.#unsubscribeOutbound?.(); }
+  async close(): Promise<void> { this.#closed = true; for (const controllers of this.#controllers.values()) for (const controller of controllers) controller.abort(new AgentLoopCancellation('Temporary owner closed', false)); for (const owner of new Set([...this.#owners.values(), ...this.#creates.values()])) await this.disconnect(owner); this.#unsubscribeOutbound?.(); this.#detachPendingWork?.(); }
 }

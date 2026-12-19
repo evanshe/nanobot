@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { AgentLoop, ContextBuilder, MessageBus, GatewayChat, openSessionStore, GatewayReadError } from '@nanobot/runtime';
+import { AgentLoop, ContextBuilder, MessageBus, GatewayChat, openSessionStore, GatewayReadError, RuntimeBusyError } from '@nanobot/runtime';
 import type { AgentRuntime, ConfigObject } from '@nanobot/runtime';
 for (const phase of ['prepare', 'history'] as const) for (const control of ['stop', 'close', 'delete'] as const) test(`gateway ${control} cancels across ${phase} persistence before loop registration`, { timeout: 10000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-gateway-cancel-')), workspace = join(directory, 'workspace'), builtin = join(directory, 'builtin'); await mkdir(workspace); await mkdir(builtin);
@@ -15,7 +15,7 @@ for (const phase of ['prepare', 'history'] as const) for (const control of ['sto
   else { const original = store.state.appendHistory.bind(store.state); let held = false; store.state.appendHistory = async (...args: Parameters<typeof original>) => { const result = await original(...args); if (!held && args[1].some(fact => fact.kind === 'input')) { held = true; reached(); await gate; } return result; }; }
   const frames: ConfigObject[] = [], peer = { send(frame: ConfigObject) { frames.push(frame); } }, id = `cancel-${control}-${phase}`, key = `websocket:${id}`;
   try {
-    const input = chat.dispatch(peer, 'synthetic', id, { type: 'message', content: 'synthetic pending input', turn_id: 'pending:1' }); const settled = input.then(() => null, error => error); await entered; assert.equal(calls, 0);
+    const input = chat.dispatch(peer, 'synthetic', id, { type: 'message', content: 'synthetic pending input', turn_id: 'pending:1' }); const settled = input.then(() => null, error => error); await entered; assert.equal(calls, 0); assert.throws(() => bus.admission.pauseIfIdle(() => false), RuntimeBusyError);
     const action = control === 'stop' ? chat.dispatch(peer, 'synthetic', id, { type: 'message', content: '/stop', webui: true, turn_id: 'stop:1' }) : control === 'close' ? chat.close() : chat.deleteSession(key);
     await stopCalled; release(); const result = await settled; await action;
     if (phase === 'prepare') { assert.ok(result instanceof GatewayReadError); assert.equal(result.status, 409); assert.equal(frames.some(frame => frame.turn_id === 'pending:1' && frame.event === 'message_accepted'), false); }

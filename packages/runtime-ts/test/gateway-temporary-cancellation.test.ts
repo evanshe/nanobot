@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { AgentLoop, ContextBuilder, MessageBus, openSessionStore } from '@nanobot/runtime';
+import { AgentLoop, ContextBuilder, MessageBus, openSessionStore, RuntimeBusyError } from '@nanobot/runtime';
 import type { AgentRuntime, ConfigObject } from '@nanobot/runtime';
 import { GatewayTemporaryChats } from '../src/gateway/temporary.ts';
 for (const phase of ['read', 'receipt'] as const) for (const control of ['stop', 'discard', 'close'] as const) test(`temporary ${control} prevents model admission across ${phase} boundary`, { timeout: 10000 }, async () => {
@@ -16,7 +16,7 @@ for (const phase of ['read', 'receipt'] as const) for (const control of ['stop',
   try {
     await temporary.dispatch(peer, true, { type: 'new_temporary_chat' }); id = String(frames[0].chat_id);
     if (phase === 'read') { const original = store.state.read.bind(store.state); let held = false; store.state.read = async (...args: Parameters<typeof original>) => { const result = await original(...args); if (!held && args[0] === `websocket:${id}`) { held = true; reached(); await gate; } return result; }; }
-    const pending = temporary.dispatch(peer, true, { type: 'message', chat_id: id, content: 'synthetic private pending input', turn_id: 'pending:1' }); await entered; assert.equal(calls, 0); if (phase === 'read') runControl(); release(); await pending; await action;
+    const pending = temporary.dispatch(peer, true, { type: 'message', chat_id: id, content: 'synthetic private pending input', turn_id: 'pending:1' }); await entered; assert.equal(calls, 0); assert.throws(() => bus.admission.pauseIfIdle(() => false), RuntimeBusyError); if (phase === 'read') runControl(); release(); await pending; await action;
     assert.equal(calls, 0); assert.deepEqual(await store.state.snapshot(snapshot => snapshot.all('SELECT key FROM sessions')), []); assert.deepEqual(await store.state.snapshot(snapshot => snapshot.all('SELECT session_key FROM history_entries')), []);
     assert.equal(frames.filter(frame => frame.event === 'message_accepted' && frame.turn_id === 'pending:1').length, phase === 'receipt' ? 1 : 0);
     if (control === 'stop') { assert.equal(frames.find(frame => frame.turn_id === 'control:1')?.starts_turn, false); assert.equal(frames.filter(frame => frame.event === 'turn_end' && frame.turn_id === 'pending:1' && frame.outcome === 'cancelled').length, phase === 'receipt' ? 1 : 0); assert.equal((await store.state.read(`websocket:${id}`))?.messages.length, 0); }

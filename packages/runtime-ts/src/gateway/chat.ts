@@ -4,6 +4,7 @@ import { object } from '../config/decoder.ts';
 import type { GatewayAttachments, StagedAttachment } from './attachments.ts';
 import type { GatewayMedia } from './media.ts';
 import { randomUUID } from 'node:crypto';
+import { RuntimeMaintenanceError } from '../bus/admission.ts';
 import { AgentLoopCancellation } from '../agent/loop.ts';
 import type { AgentLoop, AgentRuntime } from '../agent/loop.ts';
 import type { MessageBus, OutboundMessage } from '../bus/index.ts';
@@ -23,7 +24,7 @@ export type ChatPeer = { send(frame: ConfigObject): void };
 /** Development client adapter; the supplied loop/bus must be dedicated to this listener. */
 export class GatewayChat {
   readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
-  readonly #operations = new Set<Promise<void>>();
+  readonly #operations = new Set<Promise<void>>(); readonly #detachPendingWork: () => void;
   readonly #subscribers = new Map<string, Set<ChatPeer>>();
   readonly #controls = new Set<string>();
   readonly #active = new Map<string, Promise<void>>(); readonly #turnControllers = new Map<string, AbortController>();
@@ -35,6 +36,7 @@ export class GatewayChat {
   constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
     this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
     this.#workspaceDefaults = options.workspaceDefaults ? { ...options.workspaceDefaults, environment: { ...options.workspaceDefaults.environment } } : undefined;
+    this.#detachPendingWork = bus.admission.registerPendingWork(() => this.#operations.size > 0);
     this.#pump = (async () => { while (!this.#controller.signal.aborted) { try { await this.#deliver(await bus.consumeOutbound(this.#controller.signal)); } catch (error) { if (!this.#controller.signal.aborted) throw error; } } })();
   }
   async #flush(): Promise<void> {
@@ -101,6 +103,7 @@ export class GatewayChat {
   async #dispatch(peer: ChatPeer, client: string, fallback: string, value: ConfigObject): Promise<void> {
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
     const type = value.type ?? 'message';
+    if (type !== 'attach') { try { this.#bus.admission.check(); } catch (error) { if (error instanceof RuntimeMaintenanceError) throw new GatewayReadError(503, error.message); throw error; } }
     if (type === 'new_chat') {
       const request = value.request_id;
       if (request !== undefined && (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request))) throw new GatewayReadError(400, 'invalid chat request_id');
@@ -255,5 +258,5 @@ export class GatewayChat {
       const deleted = await this.#state.delete(key, { expectedGeneration: header.generation }); this.#draftScopes.delete(chat); return { deleted };
     } finally { this.#controls.delete(chat); release(); }
   }
-  async close(): Promise<void> { this.#closed = true; for (const controller of this.#turnControllers.values()) controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); await Promise.allSettled([...this.#active.keys()].map(chat => this.#loop.stopSession(`websocket:${chat}`))); await Promise.allSettled([...this.#operations]); this.#controller.abort(); await this.#pump; this.#subscribers.clear(); this.#draftScopes.clear(); }
+  async close(): Promise<void> { this.#closed = true; for (const controller of this.#turnControllers.values()) controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); await Promise.allSettled([...this.#active.keys()].map(chat => this.#loop.stopSession(`websocket:${chat}`))); await Promise.allSettled([...this.#operations]); this.#controller.abort(); await this.#pump; this.#subscribers.clear(); this.#draftScopes.clear(); this.#detachPendingWork(); }
 }
