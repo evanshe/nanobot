@@ -70,7 +70,8 @@ async def main():
     async def sleep(delay, **kwargs):
         sleeps.append(delay * 1000)
         if kwargs.get("on_retry_wait"):
-            await kwargs["on_retry_wait"](f"Model request failed, retry in {max(1, int(round(delay)))}s (attempt {kwargs['attempt']}).")
+            kind = "persistent retry" if kwargs["persistent"] else "retry"
+            await kwargs["on_retry_wait"](f"Model request failed, {kind} in {max(1, int(round(delay)))}s (attempt {kwargs['attempt']}).")
         if kwargs.get("on_retry_status"):
             await kwargs["on_retry_status"](RetryStatusEvent(state="waiting", attempt=kwargs["attempt"], max_attempts=kwargs["max_attempts"], error_kind=kwargs["error_kind"]))
 
@@ -81,9 +82,10 @@ async def main():
         model._sleep_with_heartbeat = sleep
     presets = [SimpleNamespace(model=row["modelName"], max_tokens=row["maxTokens"], temperature=row["temperature"], reasoning_effort=row.get("reasoningEffort"), supports_images=True, context_window_tokens=row["contextWindowTokens"]) for row in request["candidates"][1:]]
     provider = FallbackProvider(models[0], presets, lambda preset: models[next(index for index, row in enumerate(request["candidates"]) if row["modelName"] == preset.model)], fallback_model_observer=selection)
+    provider._sleep_with_heartbeat = sleep
     first = request["candidates"][0]
     for clock_ms in request.get("turnClocks", [0]):
-        response = await provider.chat_stream_with_retry(messages=[{"role": "user", "content": "synthetic"}], model=first["modelName"], max_tokens=first["maxTokens"], temperature=first["temperature"], reasoning_effort=first.get("reasoningEffort"), on_content_delta=collect_content, on_thinking_delta=collect_thinking, on_stream_recover=recover if request.get("recover") else None, on_retry_status=collect_status, on_retry_wait=collect_wait)
+        response = await provider.chat_stream_with_retry(messages=[{"role": "user", "content": "synthetic"}], model=first["modelName"], max_tokens=first["maxTokens"], temperature=first["temperature"], reasoning_effort=first.get("reasoningEffort"), on_content_delta=collect_content, on_thinking_delta=collect_thinking, on_stream_recover=recover if request.get("recover") else None, on_retry_status=collect_status, on_retry_wait=collect_wait, retry_mode=request.get("mode", "standard"))
     print(json.dumps({"content": content, "thinking": thinking, "sleeps": sleeps, "states": states, "progress": progress, "calls": calls, "selected": selected, "recoveries": recoveries, "response": {key: getattr(response, key) for key in ("content", "finish_reason", "error_kind", "error_should_retry")}}))
 
 

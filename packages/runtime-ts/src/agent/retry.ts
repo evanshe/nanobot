@@ -8,6 +8,7 @@ import type { AgentModel } from './runner.ts';
 export function agentErrorKind(response: ChatResponse): string {
   const kind = response.error_kind ?? '', content = (response.content ?? '').toLowerCase();
   if (kind === 'unsupported_image') return kind;
+  if (response.primary_error_kind !== undefined) return response.primary_error_kind;
   const billingTokens = ['insufficient_quota', 'quota_exceeded', 'quota_exhausted', 'billing_hard_limit_reached', 'insufficient_balance', 'insufficient_credits', 'credit_balance_too_low', 'billing_not_active', 'payment_required'];
   const billingText = ['insufficient_quota', 'insufficient quota', 'quota exceeded', 'quota exhausted', 'billing hard limit', 'billing_hard_limit_reached', 'billing not active', 'insufficient balance', 'insufficient_balance', 'insufficient credits', 'insufficient_credits', 'credit balance too low', 'payment required', 'out of credits', 'out of quota', 'exceeded your current quota'];
   if (response.error_status_code === 402 || [response.error_type, response.error_code].some(value => value && billingTokens.includes(value.trim().toLowerCase())) || billingText.some(marker => content.includes(marker))) return 'billing';
@@ -37,6 +38,7 @@ export class RetryingAgentModel implements AgentModel {
         const response = await this.#model.chatStream(structuredClone(request), suppressed ? {} : {
           ...(callbacks.onContentDelta ? { onContentDelta: async (text: string) => { if (text) streamed = true; await callbacks.onContentDelta!(text, signal); } } : {}),
           onThinkingDelta: callbacks.onThinkingDelta, onToolCallDelta: callbacks.onToolCallDelta,
+          ...(callbacks.onStreamRecover || this.#options.onStreamRecover ? { onStreamRecover: async () => { streamed = false; await (this.#options.onStreamRecover ?? callbacks.onStreamRecover)?.(); } } : {}),
         }, signal);
         signal.throwIfAborted(); return response;
       } catch (error) {

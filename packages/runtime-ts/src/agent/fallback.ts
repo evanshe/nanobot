@@ -13,7 +13,7 @@ const nonFallback = ['content_filter', 'refusal', 'context_length', 'invalid_req
 const fallbackKinds = ['timeout', 'connection', 'server_error', 'rate_limit', 'overloaded'];
 const fallbackTokens = ['rate_limit', 'rate limit', 'too_many_requests', 'too many requests', 'overloaded', 'server_error', 'server error', 'temporarily unavailable', 'timeout', 'timed out', 'connection', 'empty', 'insufficient_quota', 'insufficient quota', 'quota_exceeded', 'quota exceeded', 'quota_exhausted', 'quota exhausted', 'billing_hard_limit', 'insufficient_balance', 'balance', 'out of credits'];
 export function shouldFallback(response: ChatResponse): boolean {
-  if (agentErrorKind({ ...response, error_kind: null }) === 'billing') return true;
+  if (agentErrorKind({ ...response, error_kind: null, primary_error_kind: undefined }) === 'billing') return true;
   const status = response.error_status_code, kind = (response.error_kind ?? '').toLowerCase(), code = (response.error_code ?? '').toLowerCase(), type = (response.error_type ?? '').toLowerCase(), text = (response.content ?? '').toLowerCase(), structured = [kind, type, code];
   if (status === 401 || [400, 403].includes(status ?? 0) && ['invalid_grant', 'invalid_token', 'token_revoked', 'refresh_token_expired', 'refresh_token_reused', 'refresh_token_invalidated'].includes(code)) return true;
   if (authKinds.includes(kind) || structured.some(value => authTokens.some(token => value.includes(token)))) return true;
@@ -39,13 +39,21 @@ export class FallbackAgentModel implements AgentModel {
     for (const candidate of candidates) if (!Number.isSafeInteger(candidate.contextWindowTokens) || candidate.contextWindowTokens <= 0 || !Number.isSafeInteger(candidate.maxTokens) || candidate.maxTokens <= 0) throw new RangeError('Invalid fallback generation budget');
     this.#candidates = Object.freeze(candidates.map(candidate => Object.freeze({ ...candidate }))); this.#clock = options.clock ?? (() => performance.now()); this.contextWindowTokens = Math.min(...candidates.map(candidate => candidate.contextWindowTokens));
   }
-  withRetry(options: AgentRetryOptions = {}): AgentModel { if (options.mode === 'persistent') throw new RangeError('Persistent fallback chains are not implemented'); return { chatStream: (request, callbacks, signal) => this.#run(request, callbacks ?? {}, signal ?? new AbortController().signal, options) }; }
+  withRetry(options: AgentRetryOptions = {}): AgentModel { return { chatStream: (request, callbacks, signal) => options.mode === 'persistent' ? this.#persistent(request, callbacks ?? {}, signal ?? new AbortController().signal, options) : this.#run(request, callbacks ?? {}, signal ?? new AbortController().signal, options) }; }
+  async #persistent(request: ChatRequest, callbacks: ChatCallbacks, signal: AbortSignal, options: AgentRetryOptions): Promise<ChatResponse> {
+    let attempts = 0, usage: ChatUsage | null = null;
+    const model: AgentModel = { chatStream: async (wire, deltas, abort) => { const response = await this.#run(wire, deltas ?? {}, abort ?? signal, { ...options, mode: 'standard', terminalEvents: false }); attempts += response.request_count ?? 0; if (response.usage) usage = mergeUsage(usage, response.usage); return response; } };
+    const recover = callbacks.onStreamRecover ?? options.onStreamRecover;
+    const response = await new RetryingAgentModel(model, { ...options, mode: 'persistent', ...(recover ? { onStreamRecover: async () => { await recover(); } } : {}) }).chatStream(request, callbacks, signal);
+    const aggregate = usage as ChatUsage | null;
+    return { ...response, request_count: attempts, usage: aggregate ? { ...aggregate, request_count: attempts, context_tokens: response.usage?.context_tokens ?? aggregate.context_tokens } : null };
+  }
   chatStream(request: ChatRequest, callbacks: ChatCallbacks = {}, signal = new AbortController().signal): Promise<ChatResponse> { return this.#run(request, callbacks, signal, {}); }
-  async #run(request: ChatRequest, callbacks: ChatCallbacks, signal: AbortSignal, options: AgentRetryOptions): Promise<ChatResponse> {
-    const events = options.events ?? NO_EVENTS; let streamed = false, suppressContent = false, attempts = 0, usage: ChatUsage | null = null, last: ChatResponse | null = null, primaryTerminal: Terminal = {}, lastTerminal: Terminal = {}; let primaryAttempted = false;
+  async #run(request: ChatRequest, callbacks: ChatCallbacks, signal: AbortSignal, options: AgentRetryOptions & { terminalEvents?: boolean }): Promise<ChatResponse> {
+    const events = options.events ?? NO_EVENTS; let streamed = false, suppressContent = false, attempts = 0, usage: ChatUsage | null = null, last: ChatResponse | null = null, primaryTerminal: Terminal = {}, lastTerminal: Terminal = {}; let primaryAttempted = false, primaryErrorKind: string | null = null;
     const recover = callbacks.onStreamRecover ?? options.onStreamRecover;
     const resetStream = async () => { streamed = false; if (recover) await recover(); else suppressContent = true; };
-    const emitTerminal = async (terminal: Terminal) => { if (terminal.message) await events.emit(terminal.message, signal); if (terminal.status) await events.emit(terminal.status, signal); };
+    const emitTerminal = async (terminal: Terminal) => { if (options.terminalEvents === false) return; if (terminal.message) await events.emit(terminal.message, signal); if (terminal.status) await events.emit(terminal.status, signal); };
     const finish = (response: ChatResponse): ChatResponse => ({ ...response, request_count: attempts, usage: usage ? { ...usage, request_count: attempts, context_tokens: response.usage?.context_tokens ?? usage.context_tokens } : null });
     for (const [index, candidate] of this.#candidates.entries()) {
       signal.throwIfAborted();
@@ -71,10 +79,11 @@ export class FallbackAgentModel implements AgentModel {
       }
       if (index === 0) {
         if (streamed && last.error_kind !== 'timeout' || !shouldFallback(last)) { await emitTerminal(primaryTerminal); return finish(last); }
-        this.#failures++; if (this.#failures >= 3) this.#trippedAt = this.#clock();
+        primaryErrorKind = agentErrorKind(last); this.#failures++; if (this.#failures >= 3) this.#trippedAt = this.#clock();
       }
     }
     await emitTerminal(primaryAttempted ? primaryTerminal : lastTerminal);
-    return finish(last ?? chatFailure(new ChatTransportError('Primary model circuit is temporarily open', { kind: 'connection', shouldRetry: true })));
+    const result = last ?? chatFailure(new ChatTransportError('Primary model circuit is temporarily open', { kind: 'connection', shouldRetry: true }));
+    return finish({ ...result, ...(primaryErrorKind === null ? {} : { primary_error_kind: primaryErrorKind }) });
   }
 }
