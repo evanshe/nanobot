@@ -49,11 +49,11 @@ def run(chat=None):
     def visible():
         return "\n".join(screen.display)
 
-    def wait_for(text, timeout=25):
+    def wait_for(text, timeout=25, predicate=None):
         deadline = time.monotonic() + timeout
-        while text not in visible():
+        while not (predicate() if predicate is not None else text in visible()):
             if child.poll() is not None:
-                raise AssertionError(f"TUI exited early ({child.returncode}): {visible()[-2000:]!r}")
+                raise AssertionError(f"TUI exited early ({child.returncode}): {[row.rstrip() for row in screen.display if row.strip()]!r}")
             if time.monotonic() > deadline:
                 raise AssertionError(f"TUI missing {text!r}: {visible()[-2000:]!r}")
             for _key, _events in selector.select(0.1):
@@ -66,6 +66,18 @@ def run(chat=None):
             if len(output) > 8 * 1024 * 1024:
                 raise AssertionError("TUI output exceeded fixture bound")
 
+    def click_row(text, detail=None):
+        def matches():
+            return any(text in row and (detail is None or detail in row) for row in screen.display)
+
+        wait_for(text, predicate=matches)
+        for row, value in enumerate(screen.display):
+            if text in value and (detail is None or detail in value):
+                x, y = value.index(text) + max(1, len(text) // 2) + 1, row + 1
+                os.write(master, f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode())
+                return
+        raise AssertionError(f"missing clickable row {text!r}")
+
     try:
         wait_for("Ready")
         wait_for(args["version"])
@@ -73,6 +85,11 @@ def run(chat=None):
             if args.get("runtimeModelChange"):
                 print(json.dumps({"stage5Phase": "runtime-model"}), flush=True)
                 wait_for(json.loads(sys.stdin.readline())["preset"])
+                click_row("Installed primary ▾")
+                wait_for("current renamed catalog", predicate=lambda: any("Installed primary" in row and "synthetic-model" in row for row in screen.display))
+                assert not any(re.search(r"synthetic-model\s+synthetic-model", row) for row in screen.display), "deleted preset stayed in the model picker"
+                click_row("Installed primary", "synthetic-model")
+                wait_for("closed model picker", predicate=lambda: not any("Installed backup" in row for row in screen.display))
             os.write(master, b"synthetic installed TUI input\r")
         wait_for("synthetic installed TUI answer")
         os.write(master, b"\x04")
@@ -105,4 +122,4 @@ if args.get("restart"):
     print(json.dumps({"stage5Phase": "restart", "chat_id": chat_id}), flush=True)
     args["url"] = json.loads(sys.stdin.readline())["url"]
 assert run(chat_id) == chat_id
-print(json.dumps({"chat_id": chat_id, "firstRendered": True, "runtimeModelRendered": bool(args.get("runtimeModelChange")), "resumedRendered": True, "exitCodes": [0, 0], "backendRestarted": bool(args.get("restart"))}))
+print(json.dumps({"chat_id": chat_id, "firstRendered": True, "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "resumedRendered": True, "exitCodes": [0, 0], "backendRestarted": bool(args.get("restart"))}))

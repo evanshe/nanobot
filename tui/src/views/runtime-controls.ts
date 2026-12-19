@@ -52,6 +52,7 @@ export class RuntimeControls {
   private modelPreset: string
   private modelPresets: Array<{ name: string; model: string }>
   private canUseFullAccess: boolean
+  private controlsGeneration = 0
   private controlsLoaded = false
   private controlsLoadedAt = 0
   private controlsPromise: Promise<void> | null = null
@@ -100,6 +101,10 @@ export class RuntimeControls {
   }
 
   updateModel(model: string, preset: string): void {
+    if (this.model !== model || this.modelPreset !== preset) {
+      this.controlsGeneration += 1
+      this.controlsLoaded = false
+    }
     this.model = model
     this.modelPreset = preset
     this.render()
@@ -196,18 +201,24 @@ export class RuntimeControls {
       this.controlsLoaded = false
     }
     if (this.controlsLoaded) return
-    if (this.controlsPromise) return this.controlsPromise
+    if (this.controlsPromise) {
+      await this.controlsPromise
+      if (!this.controlsLoaded) await this.load()
+      return
+    }
     if (!this.options.apiUrl || !this.options.apiToken) {
       this.controlsLoaded = true
       this.controlsLoadedAt = Date.now()
       return
     }
+    const generation = this.controlsGeneration
     this.controlsPromise = (async () => {
       const controls = await fetchRuntimeControls(
         this.options.apiUrl,
         this.options.apiToken,
         this.options.reauthenticateApi,
       )
+      if (generation !== this.controlsGeneration) return
       const presets = new Map(controls.modelPresets.map((preset) => [
         preset.name.toLocaleLowerCase(),
         preset,
@@ -223,7 +234,8 @@ export class RuntimeControls {
       this.controlsLoaded = true
       this.controlsLoadedAt = Date.now()
     })().finally(() => { this.controlsPromise = null })
-    return this.controlsPromise
+    await this.controlsPromise
+    if (!this.controlsLoaded) await this.load()
   }
 
   private async openModel(): Promise<void> {

@@ -1,10 +1,11 @@
 /** Fail-fast verification of the exact staged gateway tree, including unpushed commits. */
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), runtime = join(root, 'packages/runtime-ts'), python = join(root, '.venv/bin/python'), ruff = join(root, '.venv/bin/ruff');
-const fixtures = []; let browser = false, browserPattern, tui = false, full = false, readOnly = false, reportPath;
+const fixtures = []; let browser = false, browserPattern, tui = false, full = false, readOnly = false, reportPath, bunPath;
 for (let index = 2; index < process.argv.length; index++) {
   const argument = process.argv[index];
   if (argument === '--fixture') { const value = process.argv[++index]; if (!value || !/^test\/[A-Za-z0-9_.-]+\.(?:test|integration)\.ts$/.test(value)) throw new Error('explicit runtime test file required'); fixtures.push(value); }
@@ -13,12 +14,13 @@ for (let index = 2; index < process.argv.length; index++) {
   else if (argument === '--tui') tui = true;
   else if (argument === '--full') full = true;
   else if (argument === '--read-only') readOnly = true;
+  else if (argument === '--bun') { bunPath = process.argv[++index]; if (!bunPath || !bunPath.startsWith('/tmp/')) throw new Error('explicit prepared Bun binary required'); }
   else if (argument === '--report') { reportPath = process.argv[++index]; if (!reportPath || !reportPath.startsWith('/tmp/')) throw new Error('verification reports must use an explicit /tmp path'); }
   else throw new Error('unknown verification argument: ' + argument);
 }
 const checks = [];
-function run(name, executable, args, cwd = root, capture = false) {
-  const result = spawnSync(executable, args, { cwd, stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+function run(name, executable, args, cwd = root, capture = false, environment) {
+  const result = spawnSync(executable, args, { cwd, stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8', env: environment, maxBuffer: 16 * 1024 * 1024 });
   checks.push({ name, exit_code: result.status, signal: result.signal });
   if (result.error || result.status !== 0) { if (capture) { if (result.stdout) process.stdout.write(result.stdout); if (result.stderr) process.stderr.write(result.stderr); } throw new Error(`verification failed: ${name}; exit=${result.status}; signal=${result.signal ?? 'none'}`); }
   return capture ? result.stdout : '';
@@ -43,6 +45,18 @@ for (const [pattern, script] of [[/model-command-copy\.json$|export_ts_model_com
 run('strict runtime', 'npm', ['run', 'typecheck'], runtime);
 run('strict client/events', 'npm', ['run', 'typecheck:events'], runtime);
 run('client interface inventory', process.execPath, [join(root, 'scripts/inventory_ts_gateway_clients.mjs'), '--check']);
+if (files.some(file => file.startsWith('tui/'))) {
+  if (!bunPath) throw new Error('TUI source changes require --bun for source verification and rebuilding');
+  const tuiRoot = join(root, 'tui'), tuiHome = mkdtempSync(join(tmpdir(), 'nanobot-stage5-tui-source-')), tuiEnvironment = { PATH: [dirname(process.execPath), dirname(bunPath), '/usr/bin', '/bin'].join(':'), HOME: tuiHome, USERPROFILE: tuiHome, XDG_CONFIG_HOME: join(tuiHome, 'config'), XDG_CACHE_HOME: join(tuiHome, 'cache'), XDG_DATA_HOME: join(tuiHome, 'data'), TMPDIR: tuiHome, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TZ: 'UTC' };
+  try {
+    if (run('pinned Bun version', bunPath, ['--version'], tuiRoot, true, tuiEnvironment).trim() !== '1.3.13') throw new Error('same-version TUI verification requires Bun 1.3.13');
+    run('strict TUI source', bunPath, ['run', 'check'], tuiRoot, false, tuiEnvironment);
+    run('TUI import boundaries', bunPath, ['run', 'check:imports'], tuiRoot, false, tuiEnvironment);
+    run('TUI import regression', bunPath, ['run', 'test:imports'], tuiRoot, false, tuiEnvironment);
+    run('complete TUI source regression', bunPath, ['test'], tuiRoot, false, tuiEnvironment);
+    run('rebuild same-checkout installed TUI', bunPath, ['run', 'build', 'linux-x64'], tuiRoot, false, tuiEnvironment);
+  } finally { rmSync(tuiHome, { recursive: true, force: true }); }
+}
 if (fixtures.length) run('real scoped fixtures', process.execPath, ['--test', ...fixtures], runtime);
 if (full) run('complete runtime package regression', 'npm', ['test'], runtime);
 if (browser || browserPattern) run('actual Chromium acceptance', process.execPath, ['--test', ...(browserPattern ? ['--test-name-pattern=' + browserPattern] : []), 'test/gateway-browser.integration.ts'], runtime);
