@@ -57,7 +57,7 @@
 | Run nanobot continuously or on a server | [Deploy](#-deploy) · [Deployment Guide](./docs/deployment.md) |
 | Embed nanobot in Python | [Python SDK](./docs/python-sdk.md) |
 | Contribute or extend nanobot | [Architecture](./docs/architecture.md) · [Contributing](./CONTRIBUTING.md) |
-| 从源码入门到开发自己的 nanobot | [中文学习导航](#中文学习导航) · [六周学习计划](./docs/learning/README.md) |
+| 从源码入门到开发自己的 nanobot | [在线学习](https://evanshe.github.io/nanobot/) · [中文学习导航](#中文学习导航) · [六周学习计划](./docs/learning/README.md) |
 
 ## 📦 Install
 
@@ -285,9 +285,13 @@ A single Python gateway powers the WebUI, terminal UI, and all chat apps—handl
 
 ## 中文学习导航
 
+**[打开交互式学习工作台](https://evanshe.github.io/nanobot/)** · [直接进入第一课](https://evanshe.github.io/nanobot/#lesson)
+
+用浏览器即可学习全部 30 课，逐步查看源码和中文解析，无需安装 Python 或启动本地服务。学习进度保存在当前浏览器中。运行 Python 实战用例时，请参考下方的本地运行说明。
+
 按[六周学习计划](./docs/learning/README.md)完成 30 课。第 1～10 课从[工具调用循环](./docs/learning/01-tool-loop.md)开始，结合[知识图谱](./docs/learning/map.md)追踪源码。第 11～20 课动手扩展 nanobot，完成 [Git 助手](./docs/learning/20-assistant.md)。第 21～30 课从[设计接口](./docs/learning/21-architecture.md)开始，独立实现 [MyBot](./docs/learning/labs/mybot/)。
 
-**启动[交互式学习工作台](./docs/learning/web/)**　使用 Python 3.11+ 在项目根目录执行以下命令，无需安装 nanobot 或配置模型密钥。
+**可选：在本地启动[学习工作台](./docs/learning/web/)**　使用 Python 3.11+ 在项目根目录执行以下命令，无需安装 nanobot 或配置模型密钥。
 
 ```bash
 python -m http.server 3000 --bind 127.0.0.1 --directory docs/learning/web
