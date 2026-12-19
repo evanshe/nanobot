@@ -4,11 +4,12 @@ import { GatewayCredentials, secretMatches } from './auth.ts';
 import { GatewayReadError } from './reads.ts';
 import type { GatewayReads } from './reads.ts';
 import { bindGatewaySockets } from './socket.ts';
+import type { GatewayAttachments } from './attachments.ts';
 import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import type { GatewayChat } from './chat.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces };
+export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -32,15 +33,32 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   const credentials = new GatewayCredentials({ maximum: options.maximumTokens });
   // The incomplete adapter intentionally cannot declare core, even for a matching package version.
   const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: [] } };
-  let url = '';
-  const server = createServer((request, response) => {
+  let url = '', closing = false;
+  const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
     void dispatch(request, response).catch(error => {
       if (response.destroyed) return;
       jsonResponse(response, error instanceof GatewayReadError ? error.status : 500, { error: error instanceof GatewayReadError ? error.message : 'gateway read failed' });
     });
-  });
+  };
+  const server = createServer(handleRequest);
+  server.on('checkContinue', handleRequest);
+  server.on('checkExpectation', (_request, response) => { response.setHeader('Connection', 'close'); jsonResponse(response, 417, { error: 'unsupported expectation' }); });
   async function dispatch(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (closing) { response.setHeader('Connection', 'close'); jsonResponse(response, 503, { error: 'gateway is closing' }); return; }
     const parsed = new URL(request.url ?? '/', 'http://gateway.invalid');
+    if (parsed.pathname === '/api/attachments') {
+      response.setHeader('Connection', 'close');
+      if (request.method !== 'POST') { jsonResponse(response, 405, { error: 'Method not allowed' }); return; }
+      if (!options.attachments) throw new GatewayReadError(503, 'attachment owner unavailable');
+      const token = bearer(request) ?? ''; options.attachments.authorizeUpload(token);
+      if (request.headers['content-encoding'] || request.headers['transfer-encoding']) throw new GatewayReadError(400, 'unsupported framing');
+      const expectation = singleHeader(request, 'expect')?.toLowerCase() ?? '';
+      if (request.headers.expect && expectation !== '100-continue') throw new GatewayReadError(417, 'unsupported expectation');
+      const length = singleHeader(request, 'content-length'); if (!length || !/^\d+$/.test(length)) throw new GatewayReadError(400, 'invalid Content-Length');
+      let name: string; try { name = decodeURIComponent(singleHeader(request, 'x-attachment-name') ?? ''); } catch { throw new GatewayReadError(400, 'invalid attachment name'); }
+      const reference = await options.attachments.upload(token, request, singleHeader(request, 'content-type') ?? '', Number(length), name, () => { if (expectation === '100-continue') response.writeContinue(); });
+      jsonResponse(response, 201, { reference }); return;
+    }
     if (request.method !== 'GET') { jsonResponse(response, 405, { error: 'Method not allowed' }); return; }
     if (parsed.pathname === '/health') { jsonResponse(response, 503, { status: 'degraded', ready: false, process: 'alive' }); return; }
     if (parsed.pathname === '/webui/bootstrap' || parsed.pathname === '/webui/terminal' || parsed.pathname === '/auth/token') {
@@ -86,10 +104,10 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
     }
     jsonResponse(response, 404, { error: 'API route not found' });
   }
-  const sockets = bindGatewaySockets(server, credentials, identity, options.chat);
+  const sockets = bindGatewaySockets(server, credentials, identity, options.chat, options.attachments);
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port ?? 0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('gateway listener has no TCP address'); }
   url = `http://127.0.0.1:${address.port}`;
-  return { url, identity, credentials, async close() { credentials.clear(); await sockets.close(); await options.chat?.close(); await options.sidebar?.drain(); await options.workspaces?.drain(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); } };
+  return { url, identity, credentials, async close() { closing = true; credentials.clear(); const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await sockets.close(); server.closeAllConnections(); const resources = await Promise.allSettled([options.chat?.close(), options.sidebar?.drain(), options.workspaces?.drain(), options.attachments?.close()]); await stopped; for (const result of resources) if (result.status === 'rejected') throw result.reason; } };
 }

@@ -3,16 +3,20 @@ import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { GatewayCredentials } from './auth.ts';
 import type { GatewayIdentity } from './http.ts';
+import type { GatewayAttachments } from './attachments.ts';
 import type { GatewayChat, ChatPeer } from './chat.ts';
 import { GatewayReadError } from './reads.ts';
 import { object } from '../config/decoder.ts';
 
 /** Loopback development transport. No WebUI mutation authority is granted by ready. */
-export function bindGatewaySockets(server: Server, credentials: GatewayCredentials, identity: GatewayIdentity, chat?: GatewayChat): { close(): Promise<void> } {
+export function bindGatewaySockets(server: Server, credentials: GatewayCredentials, identity: GatewayIdentity, chat?: GatewayChat, attachments?: GatewayAttachments): { close(): Promise<void> } {
+  let closed = false;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
+    socket.on('error', () => {});
     const url = new URL(request.url ?? '/', 'http://gateway.invalid');
     const reject = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    if (closed) { reject('503 Service Unavailable'); return; }
     if (url.pathname !== '/ws') { reject('404 Not Found'); return; }
     const tokens = url.searchParams.getAll('token');
     // Credentials are single use even if the subsequent RFC6455 handshake fails.
@@ -24,9 +28,11 @@ export function bindGatewaySockets(server: Server, credentials: GatewayCredentia
       const client = raw ? raw.slice(0, 128) : `anon-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
       const fallback = randomUUID();
       const peer: ChatPeer = { send(frame) { if (connection.readyState !== WebSocket.OPEN) return; if (connection.bufferedAmount > 2 * 1024 * 1024) { connection.terminate(); return; } connection.send(JSON.stringify(frame)); } };
-      peer.send({ event: 'ready', chat_id: fallback, client_id: client, ...(url.searchParams.get('terminal_protocol') === '1' ? { terminal: identity } : {}) });
+      let upload: { path: string; token: string } | undefined;
+      try { upload = attachments?.issue(peer); } catch { connection.close(1013, 'upload capability unavailable'); return; }
+      peer.send({ ...(upload ? { upload } : {}), event: 'ready', chat_id: fallback, client_id: client, ...(url.searchParams.get('terminal_protocol') === '1' ? { terminal: identity } : {}) });
       if (audience === 'client') chat?.attach(peer, fallback);
-      connection.once('close', () => chat?.detach(peer));
+      connection.once('close', () => { chat?.detach(peer); void attachments?.revoke(peer).catch(() => {}); });
       connection.on('message', (data, binary) => {
         if (binary) { connection.close(1003, 'JSON text frames required'); return; }
         let value: unknown;
@@ -40,6 +46,7 @@ export function bindGatewaySockets(server: Server, credentials: GatewayCredentia
     });
   });
   return { async close() {
+    closed = true;
     // Termination is bounded even when a peer never acknowledges the close frame.
     for (const connection of sockets.clients) { if (connection.readyState === WebSocket.OPEN) connection.close(1001, 'gateway shutdown'); connection.terminate(); }
     await new Promise<void>(resolve => sockets.close(() => resolve()));
