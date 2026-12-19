@@ -18,6 +18,8 @@ export function bindGatewaySockets(server: Server, credentials: GatewayCredentia
     const reject = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     if (closed) { reject('503 Service Unavailable'); return; }
     if (url.pathname !== '/ws') { reject('404 Not Found'); return; }
+    const protocols = url.searchParams.getAll('terminal_protocol'), instances = url.searchParams.getAll('terminal_instance');
+    if (protocols.length && (protocols.length !== 1 || protocols[0] !== '1' || instances.length !== 1 || instances[0] !== identity.gatewayId)) { reject('409 Conflict'); return; }
     const tokens = url.searchParams.getAll('token');
     // Credentials are single use even if the subsequent RFC6455 handshake fails.
     const audience = tokens.length === 1 ? credentials.take(tokens[0]) : null;

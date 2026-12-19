@@ -24,20 +24,24 @@ async def event(ws, kind):
             return value
 
 
-async def open_client():
+async def open_client(identity):
     token = get("/auth/token", args["secret"])["token"]
-    ws = await websockets.connect(args["url"].replace("http:", "ws:") + "/ws?" + urlencode({"token": token, "terminal_protocol": "1"}))
+    ws = await websockets.connect(args["url"].replace("http:", "ws:") + "/ws?" + urlencode({"token": token, "terminal_protocol": "1", "terminal_instance": identity["gatewayId"]}))
     ready = await event(ws, "ready")
     return ws, ready
 
 
 async def main():
     bootstrap = get("/webui/bootstrap", args["secret"])
-    a, ready = await open_client()
+    a, ready = await open_client(bootstrap["terminal"])
     try:
         assert ready["terminal"] == bootstrap["terminal"]
         assert ready["terminal"]["protocolVersion"] == 1
-        assert ready["terminal"]["webui"]["capabilities"] == []
+        capabilities = ready["terminal"]["webui"]["capabilities"]
+        if args.get("expect_core"):
+            assert "webui.core.v1" in capabilities
+        else:
+            assert capabilities == []
         if args["action"] == "history":
             chat = args["chat_id"]
             await a.send(json.dumps({"type": "attach", "chat_id": chat}))
@@ -48,7 +52,7 @@ async def main():
             attached = await event(a, "attached")
             assert attached["request_id"] == "process:create"
             chat = attached["chat_id"]
-            b, _ = await open_client()
+            b, _ = await open_client(bootstrap["terminal"])
             try:
                 await b.send(json.dumps({"type": "attach", "chat_id": chat}))
                 await event(b, "attached")

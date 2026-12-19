@@ -8,16 +8,17 @@ test('real socket upgrade consumes only one-use credentials and ready carries in
   const gateway = await startGatewayHttp({ secret: 'synthetic', version: 'same-release' });
   const base = gateway.url.replace('http:', 'ws:');
   async function issue(path = '/webui/bootstrap') { return (await fetch(gateway.url + path, { headers: { Authorization: 'Bearer synthetic' } })).json(); }
-  async function denied(url: string) {
+  async function denied(url: string, status = 401) {
     const socket = new WebSocket(url); socket.on('error', () => {});
-    const [, response] = await once(socket, 'unexpected-response'); assert.equal(response.statusCode, 401); response.resume(); socket.terminate();
+    const [, response] = await once(socket, 'unexpected-response'); assert.equal(response.statusCode, status); response.resume(); socket.terminate();
   }
   let stopped = false;
   try {
     const bootstrap = await issue();
     for (const token of ['', 'wrong', 'synthetic', bootstrap.api_token]) await denied(`${base}/ws?token=${token}`);
     await denied(`${base}/ws?token=${bootstrap.token}&token=wrong`);
-    const socket = new WebSocket(`${base}/ws?token=${bootstrap.token}&client_id=synthetic-client&terminal_protocol=1`);
+    for (const query of ['terminal_protocol=1', 'terminal_protocol=2', 'terminal_protocol=1&terminal_instance=stale', `terminal_protocol=1&terminal_protocol=1&terminal_instance=${gateway.identity.gatewayId}`, `terminal_protocol=1&terminal_instance=${gateway.identity.gatewayId}&terminal_instance=stale`]) await denied(`${base}/ws?token=${bootstrap.token}&${query}`, 409);
+    const socket = new WebSocket(`${base}/ws?token=${bootstrap.token}&client_id=synthetic-client&terminal_protocol=1&terminal_instance=${gateway.identity.gatewayId}`);
     const frame = once(socket, 'message'); await once(socket, 'open');
     const [data] = await frame, ready = JSON.parse(data.toString());
     assert.equal(ready.event, 'ready'); assert.equal(ready.client_id, 'synthetic-client'); assert.match(ready.chat_id, /^[a-f0-9-]{36}$/);
