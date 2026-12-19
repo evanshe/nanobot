@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { once } from 'node:events';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,8 +64,8 @@ test('active client stop cancels once, rejects concurrent execution and listener
   await mkdir(workspace); await mkdir(builtin);
   const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), bus = new MessageBus<AgentRuntime>();
   let calls = 0, started!: () => void; let reached = new Promise<void>(resolve => { started = resolve; });
-  const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace, { builtinSkillsDirectory: builtin }), dataDirectory: join(directory, 'data'), tools: { definitions: [], validate: () => [], execute: async () => { throw new Error('no tools'); } }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', model: { chatStream: async (_request, _callbacks, signal) => { calls++; started(); return new Promise<ChatResponse>((_resolve, reject) => { signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }); }); } }, maxTokens: 32, temperature: 0, contextWindowTokens: 10000 }) });
-  const chat = new GatewayChat(loop, store.state, bus), gateway = await startGatewayHttp({ secret: 'synthetic', version: 'same-release', chat });
+  const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace, { builtinSkillsDirectory: builtin }), dataDirectory: join(directory, 'data'), tools: { definitions: [], validate: () => [], execute: async () => { throw new Error('no tools'); } }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', model: { chatStream: async (_request, callbacks, signal) => { calls++; await callbacks?.onContentDelta?.('synthetic partial', signal!); started(); return new Promise<ChatResponse>((_resolve, reject) => { signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }); }); } }, maxTokens: 32, temperature: 0, contextWindowTokens: 10000 }) });
+  const chat = new GatewayChat(loop, store.state, bus, { streaming: true }), gateway = await startGatewayHttp({ secret: 'synthetic', version: 'same-release', chat });
   let stopped = false;
   try {
     const a = await connect(gateway.url), b = await connect(gateway.url); const id = String(a.ready.chat_id);
@@ -74,10 +75,57 @@ test('active client stop cancels once, rejects concurrent execution and listener
     b.send({ type: 'attach', chat_id: id }); await b.next('attached');
     b.send({ type: 'message', chat_id: id, content: 'duplicate execution' }); assert.equal((await b.next('error')).detail, 'chat already has an active turn'); assert.equal(calls, 1);
     b.send({ type: 'message', chat_id: id, content: '/stop' }); await b.next('message');
+    assert.equal((await a.next('stream_end')).text, 'synthetic partial');
     assert.equal((await a.next('turn_end')).outcome, 'cancelled'); assert.equal((await b.next('turn_end')).outcome, 'cancelled'); assert.equal(calls, 1);
     reached = new Promise<void>(resolve => { started = resolve; });
     a.send({ type: 'message', content: 'shutdown blocked', turn_id: 'blocked:2' }); await a.next('message_accepted'); await reached;
     await gateway.close(); stopped = true; assert.equal(calls, 2);
     const state = await store.state.read('websocket:' + id); assert.equal(state?.metadata.pending_user_turn, undefined);
   } finally { if (!stopped) await gateway.close(); await chat.close(); await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('persisted streaming reasoning and answer survive disconnect and a full store reopen without another turn', { timeout: 15000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-stream-reopen-')), workspace = join(directory, 'workspace'), builtin = join(directory, 'builtin');
+  await mkdir(workspace); await mkdir(builtin);
+  let calls = 0, release!: () => void; const held = new Promise<void>(resolve => { release = resolve; });
+  async function create() {
+    const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), bus = new MessageBus<AgentRuntime>();
+    const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace, { builtinSkillsDirectory: builtin }), dataDirectory: join(directory, 'data'), tools: { definitions: [], validate: () => [], execute: async () => { throw new Error('no tools'); } }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', model: { chatStream: async (_request, callbacks, signal) => {
+      calls++; await callbacks?.onThinkingDelta?.('synthetic thought', signal!); await callbacks?.onContentDelta?.('synthetic ', signal!); await held; await callbacks?.onContentDelta?.('answer', signal!); return response('synthetic answer');
+    } }, maxTokens: 32, temperature: 0, contextWindowTokens: 10000 }) });
+    const chat = new GatewayChat(loop, store.state, bus, { streaming: true });
+    const gateway = await startGatewayHttp({ secret: 'synthetic', version: 'same-release', chat, reads: new GatewayReads(store.state, { defaultWorkspace: workspace, defaultRestrictToWorkspace: true }) });
+    return { store, loop, chat, gateway, async close() { await gateway.close(); await loop.close(); await store.close(); } };
+  }
+  let runtime = await create();
+  try {
+    const a = await connect(runtime.gateway.url), b = await connect(runtime.gateway.url), owner = await connect(runtime.gateway.url, 'synthetic', true);
+    a.send({ type: 'new_chat', request_id: 'stream' }); const id = String((await a.next('attached')).chat_id);
+    b.send({ type: 'attach', chat_id: id }); await b.next('attached');
+    a.send({ type: 'message', chat_id: id, turn_id: 'stream:1', content: 'synthetic streaming input' }); await a.next('message_accepted');
+    assert.equal((await b.next('reasoning_delta')).text, 'synthetic thought'); assert.equal((await b.next('reasoning_end')).text, 'synthetic thought');
+    assert.equal((await b.next('delta')).text, 'synthetic '); a.socket.terminate(); release();
+    assert.equal((await b.next('delta')).text, 'answer'); const ended = await b.next('stream_end'); assert.equal(ended.text, 'synthetic answer'); assert.ok(Number(ended.text_from_seq) < Number(ended.turn_seq));
+    assert.equal((await b.next('turn_end')).outcome, 'completed'); assert.equal(calls, 1); assert.equal(b.frames.some(frame => frame.event === 'message'), false);
+    const path = `/api/sessions/${encodeURIComponent('websocket:' + id)}/webui-thread`;
+    const history = await (await fetch(runtime.gateway.url + path, { headers: { Authorization: `Bearer ${owner.token.api_token}` } })).json();
+    assert.deepEqual(history.events.map((event: ConfigObject) => event.event), ['user_message', 'reasoning_end', 'stream_end', 'turn_end']);
+    const { spawn } = await import('node:child_process'); const { fileURLToPath } = await import('node:url');
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const child = spawn(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-read-reference.py', import.meta.url))], { cwd: root, env: { ...process.env, PYTHONPATH: root } });
+    let output = '', errors = ''; child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { errors += data; });
+    child.stdin.end(JSON.stringify({ database: join(runtime.store.location.sessionsDirectory, 'sessions.sqlite3'), key: 'websocket:' + id, limit: 160 }));
+    const [status] = await once(child, 'close'); assert.equal(status, 0, errors);
+    const { workspace_scope: _scope, ...projected } = history; assert.deepEqual(projected, JSON.parse(output));
+
+    const oldIdentity = runtime.gateway.identity.gatewayId, oldApi = owner.token.api_token;
+    await runtime.close(); runtime = await create();
+    assert.notEqual(runtime.gateway.identity.gatewayId, oldIdentity);
+    assert.equal((await fetch(runtime.gateway.url + path, { headers: { Authorization: `Bearer ${oldApi}` } })).status, 401);
+    const c = await connect(runtime.gateway.url), fresh = await connect(runtime.gateway.url, 'synthetic', true);
+    c.send({ type: 'attach', chat_id: id }); await c.next('attached');
+    const restored = await (await fetch(runtime.gateway.url + path, { headers: { Authorization: `Bearer ${fresh.token.api_token}` } })).json();
+    assert.deepEqual(restored, history); assert.equal(calls, 1);
+    c.send({ type: 'message', chat_id: id, turn_id: 'stream:1', content: 'synthetic streaming input' }); assert.match(String((await c.next('error')).detail), /already accepted/); assert.equal(calls, 1);
+  } finally { release(); await runtime.close(); await rm(directory, { recursive: true, force: true }); }
 });

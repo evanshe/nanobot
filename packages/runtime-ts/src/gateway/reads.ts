@@ -47,6 +47,22 @@ function projectFact(key: string, ordinal: number, position: number, fact: Histo
   for (const name of ['latency_ms', 'usage', 'round_usages', 'context_window_tokens', 'outcome', 'failure_kind', 'failure_error_kind', 'failure_attempts', 'failure_message', 'goal_state']) if (content[name] !== undefined && ['message', 'model_request', 'turn_end'].includes(event)) result[name] = content[name];
   return result;
 }
+/** Completed snapshots supersede their paired stream fragments, matching Python replay. */
+function compactCompletedStreams(events: ConfigObject[]): ConfigObject[] {
+  if (events.at(-1)?.event !== 'turn_end') return events;
+  const pending = new Map<string, number[]>(), removed = new Set<number>();
+  for (let index = 0; index < events.length; index++) {
+    const event = events[index];
+    if (!['delta', 'reasoning_delta', 'stream_end', 'reasoning_end'].includes(String(event.event))) continue;
+    const phase = ['reasoning_delta', 'reasoning_end'].includes(String(event.event)) ? 'reasoning' : 'answer';
+    const key = JSON.stringify([event.turn_id ?? '', event.turn_phase || phase, typeof event.stream_id === 'string' ? event.stream_id : '']);
+    if (event.event === 'delta' || event.event === 'reasoning_delta') { const indexes = pending.get(key) ?? []; indexes.push(index); pending.set(key, indexes); continue; }
+    const indexes = pending.get(key) ?? []; pending.delete(key);
+    if (indexes.length && typeof event.text !== 'string') event.text = indexes.map(position => events[position].text || '').join('');
+    for (const position of indexes) removed.add(position);
+  }
+  return events.filter((_event, index) => !removed.has(index));
+}
 /** Read adapter supports bounded complete-turn text history; other projections fail explicitly. */
 export class GatewayReads {
   readonly #state: SessionState; readonly #defaults: WorkspaceDefaults;
@@ -90,7 +106,7 @@ export class GatewayReads {
       for (const turn of await reader.turns({ before: before === undefined ? total : Math.min(before, total), after: after ?? 0, reverse: after === undefined })) {
         if (records + turn.recordCount > 4000 || bytes + turn.byteCount > 20 * 1024 * 1024) throw new GatewayReadError(501, 'fragmented history paging is not implemented');
         if (await reader.hasMissingInputReferences(turn.ordinal) || turn.userCount === 0 && await reader.hasNavigationAnswer(turn.ordinal)) throw new GatewayReadError(501, 'canonical history backfill is not implemented');
-        const entries = await reader.readEntries(turn.ordinal), events = entries.map(([position, fact]) => projectFact(key, turn.ordinal, position, fact));
+        const entries = await reader.readEntries(turn.ordinal), events = compactCompletedStreams(entries.map(([position, fact]) => projectFact(key, turn.ordinal, position, fact)));
         selected.push({ turn, events }); records += turn.recordCount; bytes += turn.byteCount; count += Math.max(1, events.length);
         if (count >= limit) break;
       }

@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentLoop, AgentRuntime } from '../agent/loop.ts';
-import type { MessageBus } from '../bus/index.ts';
+import type { MessageBus, OutboundMessage } from '../bus/index.ts';
 import { HistoryFact } from '../session/history.ts';
 import type { SessionState } from '../session/state.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 import type { ConfigObject } from '../config/decoder.ts';
+type StreamTurn = { turn: string; generation: string; sequence: number; answer: string; reasoning: string; answerStart: number | null; reasoningStart: number | null; ended: boolean; error?: unknown };
 export type ChatPeer = { send(frame: ConfigObject): void };
 /** Development client adapter; the supplied loop/bus must be dedicated to this listener. */
 export class GatewayChat {
@@ -13,11 +14,49 @@ export class GatewayChat {
   readonly #subscribers = new Map<string, Set<ChatPeer>>();
   readonly #active = new Map<string, Promise<void>>();
   readonly #pump: Promise<void>; readonly #controller = new AbortController();
+  readonly #streaming: boolean; readonly #streams = new Map<string, StreamTurn>();
+  readonly #barriers = new Map<string, () => void>();
   #closed = false;
-  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>) {
-    this.#loop = loop; this.#state = state; this.#bus = bus;
-    // Non-streaming batch: drain operation events; final answers are delivered after commit.
-    this.#pump = (async () => { while (!this.#controller.signal.aborted) { try { await bus.consumeOutbound(this.#controller.signal); } catch (error) { if (!this.#controller.signal.aborted) throw error; } } })();
+  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { streaming?: boolean } = {}) {
+    this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true;
+    this.#pump = (async () => { while (!this.#controller.signal.aborted) { try { await this.#deliver(await bus.consumeOutbound(this.#controller.signal)); } catch (error) { if (!this.#controller.signal.aborted) throw error; } } })();
+  }
+  async #flush(): Promise<void> {
+    const id = randomUUID();
+    const done = new Promise<void>(resolve => this.#barriers.set(id, resolve));
+    await this.#bus.publishOutbound({ channel: 'gateway-barrier', chatId: id, content: '', metadata: {} }); await done;
+  }
+  async #fact(chat: string, stream: StreamTurn, kind: 'answer_fragment' | 'answer_segment' | 'reasoning_fragment' | 'reasoning_segment' | 'progress', frame: ConfigObject): Promise<void> {
+    const phase = kind.startsWith('reasoning') ? 'reasoning' : kind === 'progress' ? 'activity' : 'answer';
+    const sequence = ++stream.sequence, created = Date.now();
+    const { event: _event, ...content } = frame;
+    await this.#state.appendHistory(`websocket:${chat}`, [new HistoryFact(kind, content, { turnId: stream.turn, phase, sequence, createdAtMs: created })], stream.generation);
+    this.#broadcast(chat, { ...frame, turn_id: stream.turn, turn_phase: phase, turn_seq: sequence, created_at_ms: created });
+  }
+  async #endReasoning(chat: string, stream: StreamTurn): Promise<void> {
+    if (stream.reasoningStart === null) return;
+    await this.#fact(chat, stream, 'reasoning_segment', { event: 'reasoning_end', text: stream.reasoning, text_from_seq: stream.reasoningStart });
+    stream.reasoningStart = null; stream.reasoning = '';
+  }
+  async #deliver(message: OutboundMessage<AgentRuntime>): Promise<void> {
+    if (message.channel === 'gateway-barrier') { this.#barriers.get(message.chatId)?.(); this.#barriers.delete(message.chatId); return; }
+    const stream = this.#streams.get(message.chatId), event = message.event;
+    if (!stream || stream.error || message.channel !== 'websocket' || message.metadata.webui_turn_id !== stream.turn || !event) return;
+    try {
+      if (event.kind === 'stream_delta') {
+        await this.#endReasoning(message.chatId, stream);
+        stream.answerStart ??= stream.sequence + 1; stream.answer += event.content;
+        await this.#fact(message.chatId, stream, 'answer_fragment', { event: 'delta', text: event.content });
+      } else if (event.kind === 'stream_end') {
+        await this.#endReasoning(message.chatId, stream);
+        await this.#fact(message.chatId, stream, 'answer_segment', { event: 'stream_end', text: event.content, text_from_seq: stream.answerStart ?? stream.sequence + 1 });
+        stream.answer = ''; stream.answerStart = null; stream.ended = true;
+      } else if (event.kind === 'progress' && event.reasoningDelta) {
+        stream.reasoningStart ??= stream.sequence + 1; stream.reasoning += event.content;
+        await this.#fact(message.chatId, stream, 'reasoning_fragment', { event: 'reasoning_delta', text: event.content });
+      } else if (event.kind === 'model_request' && event.phase !== 'started') await this.#endReasoning(message.chatId, stream);
+      else if (event.kind === 'progress' && event.content && !event.reasoning) await this.#fact(message.chatId, stream, 'progress', { event: 'message', text: event.content, kind: 'progress' });
+    } catch (error) { stream.error = error; await this.#loop.stopSession(`websocket:${message.chatId}`); }
   }
   attach(peer: ChatPeer, chat: string): void { const peers = this.#subscribers.get(chat) ?? new Set(); peers.add(peer); this.#subscribers.set(chat, peers); }
   detach(peer: ChatPeer): void { for (const [chat, peers] of this.#subscribers) { peers.delete(peer); if (!peers.size) this.#subscribers.delete(chat); } }
@@ -69,17 +108,28 @@ export class GatewayChat {
     await this.#state.appendHistory(key, [new HistoryFact('input', { text: content, input_id: `user:${turn}` }, { turnId: turn, phase: 'user', sequence: 1, createdAtMs: Date.now() })], session.generation);
     peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true });
     this.#broadcast(chat, { event: 'user_message', text: content, turn_id: turn, input_id: `user:${turn}`, starts_turn: true });
+    const stream: StreamTurn = { turn, generation: session.generation, sequence: 1, answer: '', reasoning: '', answerStart: null, reasoningStart: null, ended: false };
+    if (this.#streaming) this.#streams.set(chat, stream);
     let answer = '', outcome = 'completed';
     const unsubscribe = this.#bus.on('turn_completed', event => { if (event.context.sessionKey === key && event.context.metadata.webui_turn_id === turn) outcome = event.outcome ?? 'completed'; });
     try {
       if (this.#closed) { const error = new Error('gateway shutdown'); error.name = 'AbortError'; throw error; }
-      const result = await this.#loop.processDirect(content, { sessionKey: key, channel: 'websocket', chatId: chat, senderId: client, metadata: { webui_turn_id: turn }, enableStreaming: false, publishCompletion: true, allowInjection: false });
+      const result = await this.#loop.processDirect(content, { sessionKey: key, channel: 'websocket', chatId: chat, senderId: client, metadata: { webui_turn_id: turn }, enableStreaming: this.#streaming, publishCompletion: true, allowInjection: false });
       answer = result?.content ?? '';
     } catch (error) { outcome = error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed'; } finally { unsubscribe(); }
-    const facts = [new HistoryFact('answer', { text: answer }, { turnId: turn, phase: 'answer', sequence: 2, createdAtMs: Date.now() }), new HistoryFact('completion', { outcome }, { turnId: turn, phase: 'complete', sequence: 3, createdAtMs: Date.now() })];
-    await this.#state.appendHistory(key, facts, session.generation);
-    this.#broadcast(chat, { event: 'message', text: answer, turn_id: turn });
-    this.#broadcast(chat, { event: 'turn_end', outcome, turn_id: turn });
+    try {
+      await this.#flush();
+      if (stream.error) throw stream.error;
+      if (this.#streaming) {
+        await this.#endReasoning(chat, stream);
+        if (stream.answerStart !== null) { await this.#fact(chat, stream, 'answer_segment', { event: 'stream_end', text: stream.answer, text_from_seq: stream.answerStart }); stream.ended = true; }
+      }
+      const facts = stream.ended ? [] : [new HistoryFact('answer', { text: answer }, { turnId: turn, phase: 'answer', sequence: ++stream.sequence, createdAtMs: Date.now() })];
+      facts.push(new HistoryFact('completion', { outcome }, { turnId: turn, phase: 'complete', sequence: ++stream.sequence, createdAtMs: Date.now() }));
+      await this.#state.appendHistory(key, facts, session.generation);
+      if (!stream.ended) this.#broadcast(chat, { event: 'message', text: answer, turn_id: turn });
+      this.#broadcast(chat, { event: 'turn_end', outcome, turn_id: turn, turn_seq: stream.sequence, turn_phase: 'complete' });
+    } finally { this.#streams.delete(chat); }
   }
   async close(): Promise<void> { this.#closed = true; await Promise.allSettled([...this.#active.keys()].map(chat => this.#loop.stopSession(`websocket:${chat}`))); await Promise.allSettled([...this.#operations]); this.#controller.abort(); await this.#pump; this.#subscribers.clear(); }
 }
