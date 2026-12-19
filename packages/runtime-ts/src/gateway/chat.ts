@@ -1,3 +1,8 @@
+import { basename } from 'node:path';
+import { InboundMessage } from '../bus/index.ts';
+import { object } from '../config/decoder.ts';
+import type { GatewayAttachments, StagedAttachment } from './attachments.ts';
+import type { GatewayMedia } from './media.ts';
 import { randomUUID } from 'node:crypto';
 import type { AgentLoop, AgentRuntime } from '../agent/loop.ts';
 import type { MessageBus, OutboundMessage } from '../bus/index.ts';
@@ -17,11 +22,11 @@ export class GatewayChat {
   readonly #controls = new Set<string>();
   readonly #active = new Map<string, Promise<void>>();
   readonly #pump: Promise<void>; readonly #controller = new AbortController();
-  readonly #streaming: boolean; readonly #streams = new Map<string, StreamTurn>();
+  readonly #uploads?: GatewayAttachments; readonly #media?: GatewayMedia; readonly #streaming: boolean; readonly #streams = new Map<string, StreamTurn>();
   readonly #barriers = new Map<string, () => void>();
   #closed = false;
-  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { streaming?: boolean } = {}) {
-    this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true;
+  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia } = {}) {
+    this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
     this.#pump = (async () => { while (!this.#controller.signal.aborted) { try { await this.#deliver(await bus.consumeOutbound(this.#controller.signal)); } catch (error) { if (!this.#controller.signal.aborted) throw error; } } })();
   }
   async #flush(): Promise<void> {
@@ -112,8 +117,17 @@ export class GatewayChat {
       this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat }); return;
     }
     if (type !== 'message') throw new GatewayReadError(501, 'gateway action is not implemented');
-    if (Object.keys(value).some(name => !['type', 'chat_id', 'content', 'turn_id'].includes(name))) throw new GatewayReadError(501, 'message options are not implemented');
-    if (typeof value.content !== 'string' || !value.content.trim() || value.content.length > 256_000) throw new GatewayReadError(400, 'invalid message content');
+    if (Object.keys(value).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'media'].includes(name))) throw new GatewayReadError(501, 'message options are not implemented');
+    const references: string[] = [];
+    if (value.media !== undefined) {
+      if (!this.#uploads || !this.#media) throw new GatewayReadError(501, 'message attachments are not implemented');
+      if (!Array.isArray(value.media) || value.media.length > 4) throw new GatewayReadError(400, 'invalid message attachments');
+      for (const item of value.media) { if (!object(item) || Object.keys(item).some(name => !['reference', 'name'].includes(name)) || typeof item.reference !== 'string' || !/^attachment_[a-f0-9]{48}$/.test(item.reference) || item.name !== undefined && typeof item.name !== 'string') throw new GatewayReadError(400, 'invalid attachment reference'); references.push(item.reference); }
+      const entries = await this.#media.validateUploaded(this.#uploads, peer, references);
+      for (let index = 0; index < value.media.length; index++) { const item = value.media[index]; if (object(item) && typeof item.name === 'string' && [...basename(item.name.replaceAll('\\', '/')).replace(/[\x00-\x1f\x7f]/g, '')].slice(0, 160).join('') !== entries[index].name) throw new GatewayReadError(501, 'attachment display renaming is not implemented'); }
+    }
+    if (value.webui !== undefined && typeof value.webui !== 'boolean') throw new GatewayReadError(400, 'invalid presentation flag');
+    if (typeof value.content !== 'string' || !value.content.trim() && !references.length || value.content.length > 256_000) throw new GatewayReadError(400, 'invalid message content');
     if (value.content.trim() === '/stop') {
       const count = await this.#loop.stopSession(key); peer.send({ event: 'message', chat_id: chat, text: count ? 'Stopped.' : 'No active task.' }); return;
     }
@@ -123,26 +137,30 @@ export class GatewayChat {
     if (this.#active.has(chat) || this.#controls.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
     // Reserve before storage awaits so concurrent peers cannot admit two executions.
     this.attach(peer, chat);
-    const task = this.#execute(peer, client, chat, key, turn, value.content);
+    const task = this.#execute(peer, client, chat, key, turn, value.content, references);
     this.#active.set(chat, task); void task.finally(() => { if (this.#active.get(chat) === task) this.#active.delete(chat); }).catch(() => {});
     await task;
   }
-  async #execute(peer: ChatPeer, client: string, chat: string, key: string, turn: string, content: string): Promise<void> {
+  async #execute(peer: ChatPeer, client: string, chat: string, key: string, turn: string, content: string, references: readonly string[]): Promise<void> {
     const session = await this.#state.get(key);
     if (!session.policy.persist || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
     const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT record FROM history_entries WHERE session_key=? AND json_extract(record,'$.kind')='input' AND json_extract(record,'$.content.input_id')=? LIMIT 1", [key, `user:${turn}`]));
     if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
     await this.#state.prepareInput(session);
-    await this.#state.appendHistory(key, [new HistoryFact('input', { text: content, input_id: `user:${turn}` }, { turnId: turn, phase: 'user', sequence: 1, createdAtMs: Date.now() })], session.generation);
-    peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true });
-    this.#broadcast(chat, { event: 'user_message', text: content, turn_id: turn, input_id: `user:${turn}`, starts_turn: true });
+    const input = (media: readonly StagedAttachment[]) => [new HistoryFact('input', { text: content, input_id: `user:${turn}`, ...(media.length ? { media_paths: media.map(item => item.path) } : {}) }, { turnId: turn, phase: 'user', sequence: 1, createdAtMs: Date.now() })];
+    let media: readonly StagedAttachment[] = [];
+    if (references.length) media = await this.#media!.adopt(this.#uploads!, peer, references, key, session.generation, input);
+    else await this.#state.appendHistory(key, input([]), session.generation);
+    const mediaUrls = media.length ? await this.#media!.descriptors(key, session.generation, await this.#state.readMetadata(key) ?? {}, media.map(item => item.path)) : [];
+    peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) });
+    this.#broadcast(chat, { event: 'user_message', text: content, turn_id: turn, input_id: `user:${turn}`, starts_turn: true, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) });
     const stream: StreamTurn = { turn, generation: session.generation, sequence: 1, answer: '', reasoning: '', answerStart: null, reasoningStart: null, ended: false };
     if (this.#streaming) this.#streams.set(chat, stream);
     let answer = '', outcome = 'completed';
     const unsubscribe = this.#bus.on('turn_completed', event => { if (event.context.sessionKey === key && event.context.metadata.webui_turn_id === turn) outcome = event.outcome ?? 'completed'; });
     try {
       if (this.#closed) { const error = new Error('gateway shutdown'); error.name = 'AbortError'; throw error; }
-      const result = await this.#loop.processDirect(content, { sessionKey: key, channel: 'websocket', chatId: chat, senderId: client, metadata: { webui_turn_id: turn }, enableStreaming: this.#streaming, publishCompletion: true, allowInjection: false });
+      const result = await this.#loop.processMessage(new InboundMessage({ sessionKeyOverride: key, sessionGeneration: session.generation, requireExistingSession: true, channel: 'websocket', chatId: chat, senderId: client, content, media: media.map(item => item.path), metadata: { webui_turn_id: turn, ...(object(session.metadata.workspace_scope) ? { workspace_scope: session.metadata.workspace_scope } : {}) } }), { enableStreaming: this.#streaming, publishCompletion: true, allowInjection: false });
       answer = result?.content ?? '';
     } catch (error) { outcome = error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed'; } finally { unsubscribe(); }
     try {

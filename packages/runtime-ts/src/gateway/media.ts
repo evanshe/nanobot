@@ -2,6 +2,8 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { constants } from 'node:fs';
 import { copyFile, mkdir, open, opendir, realpath, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import type { HistoryFact } from '../session/history.ts';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { object } from '../config/decoder.ts';
@@ -43,30 +45,41 @@ export class GatewayMedia {
   adoptUpload(uploads: GatewayAttachments, token: string, references: readonly string[], key: string, generation: string): Promise<readonly StagedAttachment[]> {
     return this.#track(uploads.claimUpload(token, references, entries => this.#adopt(entries, key, generation)));
   }
-  async #adopt(entries: readonly StagedAttachment[], key: string, generation: string): Promise<readonly StagedAttachment[]> {
+  adopt(uploads: GatewayAttachments, owner: object, references: readonly string[], key: string, generation: string, input: (media: readonly StagedAttachment[]) => readonly HistoryFact[]): Promise<readonly StagedAttachment[]> { return this.#track(uploads.claim(owner, references, entries => this.#adopt(entries, key, generation, input))); }
+  async validateUploaded(uploads: GatewayAttachments, owner: object, references: readonly string[]): Promise<readonly StagedAttachment[]> {
+    const entries = uploads.inspect(owner, references); if (entries.length > 4 || entries.some(item => !imageMimes.has(item.mime))) throw new GatewayReadError(501, 'only uploaded raster images are implemented for chat');
+    for (const source of entries) await this.#validateImage(source); return entries;
+  }
+  async #validateImage(source: StagedAttachment): Promise<void> {
+    const file = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const info = await file.stat(), bytes = Buffer.alloc(12), read = await file.read(bytes, 0, bytes.length, 0), head = bytes.subarray(0, read.bytesRead);
+      const mime = head.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png' : head.subarray(0, 3).equals(Buffer.from([255, 216, 255])) ? 'image/jpeg' : ['GIF87a', 'GIF89a'].includes(head.subarray(0, 6).toString()) ? 'image/gif' : head.subarray(0, 4).toString() === 'RIFF' && head.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : '';
+      if (!info.isFile() || info.size !== source.size || mime !== source.mime) throw new GatewayReadError(400, 'uploaded image MIME does not match its content');
+    } finally { await file.close(); }
+  }
+  async #adopt(entries: readonly StagedAttachment[], key: string, generation: string, input?: (media: readonly StagedAttachment[]) => readonly HistoryFact[]): Promise<readonly StagedAttachment[]> {
     if (this.#closed || !websocketSessionKey(key)) throw new GatewayReadError(403, 'media scope unavailable');
     if (entries.length > 4 || entries.some(item => !imageMimes.has(item.mime))) throw new GatewayReadError(501, 'only uploaded raster images are implemented for durable media');
     const header = await this.#state.readHeader(key); if (!header || !header.policy.persist || header.generation !== generation || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(403, 'media scope unavailable');
     const scope = await workspaceScopeFromMetadata(header.metadata, this.#defaults), prepared: { id: string; target: string; marker: string; source: StagedAttachment }[] = []; let committed = false;
     try {
       for (const source of entries) {
-        const input = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-        try {
-          const info = await input.stat(), bytes = Buffer.alloc(12), read = await input.read(bytes, 0, bytes.length, 0), head = bytes.subarray(0, read.bytesRead);
-          const mime = head.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png' : head.subarray(0, 3).equals(Buffer.from([255, 216, 255])) ? 'image/jpeg' : ['GIF87a', 'GIF89a'].includes(head.subarray(0, 6).toString()) ? 'image/gif' : head.subarray(0, 4).toString() === 'RIFF' && head.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : '';
-          if (!info.isFile() || info.size !== source.size || mime !== source.mime) throw new GatewayReadError(400, 'uploaded image MIME does not match its content');
-        } finally { await input.close(); }
+        await this.#validateImage(source);
         const id = randomUUID(), target = join(this.#root, id + '.bin'), marker = join(this.#root, '.pending-media', id + '.json');
         prepared.push({ id, target, marker, source }); await atomicPrivateWrite(marker, JSON.stringify({ key, generation })); await copyFile(source.path, target, constants.COPYFILE_EXCL);
         const file = await open(target, 'r'); try { await file.sync(); } finally { await file.close(); } await fsyncDirectory(this.#root);
       }
-      await this.#state.mutateMetadata(key, metadata => {
-        const records = { ...this.#records(metadata) }; if (Object.keys(records).length + prepared.length > 1024) throw new GatewayReadError(429, 'session media capacity exceeded');
+      const change = (metadata: ConfigObject) => {
+        if (!isDeepStrictEqual(metadata.workspace_scope, header.metadata.workspace_scope)) throw new GatewayReadError(409, 'workspace scope changed during media admission');
+        const records = Object.fromEntries(Object.entries(this.#records(metadata)).filter(([, value]) => !entry(value) || value.generation === generation)); if (Object.keys(records).length + prepared.length > 1024) throw new GatewayReadError(429, 'session media capacity exceeded');
         for (const item of prepared) records[item.id] = { generation, mime: item.source.mime, size: item.source.size, name: item.source.name, scope: scope.metadata() }; metadata._ts_gateway_media = records;
-      }, { expectedGeneration: generation }); committed = true;
+      };
+      const adopted = prepared.map(item => ({ path: item.target, mime: item.source.mime, size: item.source.size, name: item.source.name }));
+      if (input) await this.#state.appendHistoryAndMutateMetadata(key, input(adopted), change, generation); else await this.#state.mutateMetadata(key, change, { expectedGeneration: generation }); committed = true;
       // A leftover committed journal is safe: startup checks the authoritative generation/record.
       await Promise.allSettled(prepared.map(item => remove(item.marker)));
-      return prepared.map(item => ({ path: item.target, mime: item.source.mime, size: item.source.size, name: item.source.name }));
+      return adopted;
     } finally { if (!committed) for (const item of prepared) { await remove(item.target); await remove(item.marker); } }
   }
   async descriptors(key: string, generation: string, metadata: ConfigObject, paths: readonly string[]): Promise<ConfigObject[]> {
