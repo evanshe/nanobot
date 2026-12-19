@@ -82,6 +82,7 @@ export class GatewayChat {
   }
   attach(peer: ChatPeer, chat: string): void { const peers = this.#subscribers.get(chat) ?? new Set(); peers.add(peer); this.#subscribers.set(chat, peers); }
   detach(peer: ChatPeer): void { for (const [chat, peers] of this.#subscribers) { peers.delete(peer); if (!peers.size) this.#subscribers.delete(chat); } }
+  notifyModelReferences(keys: readonly string[]): void { for (const key of keys) { if (!websocketSessionKey(key)) continue; const chat = key.slice('websocket:'.length); for (const peer of this.#subscribers.get(chat) ?? []) { try { peer.send({ event: 'session_updated', chat_id: chat, scope: 'metadata' }); } catch { this.detach(peer); } } } }
   #broadcast(chat: string, frame: ConfigObject, origin?: ChatPeer): void { for (const peer of this.#subscribers.get(chat) ?? []) if (peer !== origin) peer.send({ ...frame, chat_id: chat }); }
   async #workspaceScope(raw: unknown): Promise<WorkspaceScope | null> {
     const defaults = this.#workspaceDefaults;

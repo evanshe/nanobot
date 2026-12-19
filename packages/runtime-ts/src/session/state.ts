@@ -258,11 +258,16 @@ export class SessionState {
   }
   /** Rename durable references in one global owner operation; history/virtual state stay untouched. */
   renameModelPreset(oldName: string, newName: string, signal?: AbortSignal): Promise<number> {
-    if (oldName === newName) return Promise.resolve(0);
+    return this.renameModelPresetReferences(oldName, newName, { signal }).then(keys => keys.length);
+  }
+  renameModelPresetReferences(oldName: string, newName: string, options: { signal?: AbortSignal; onlyKeys?: readonly string[] } = {}): Promise<readonly string[]> {
+    if (oldName === newName) return Promise.resolve([]);
+    const selected = options.onlyKeys ? new Set(options.onlyKeys) : undefined;
     return this.#submit(null, async () => {
       const changed = await this.#repository.driver.write(async transaction => {
         const keys: string[] = [];
         for (const row of await this.#repository.listMetadataFrom(transaction)) {
+          if (selected && !selected.has(row.key)) continue;
           let selection; try { selection = readSessionModelSelection(row.metadata); } catch (error) { if (error instanceof SessionModelSelectionError) continue; throw error; }
           if (selection.basePreset !== oldName) continue;
           for (const key of SESSION_MODEL_KEYS) delete row.metadata[key];
@@ -272,8 +277,8 @@ export class SessionState {
         return keys;
       });
       for (const key of changed) if (!this.#transients.has(key)) this.#snapshots.delete(key);
-      return changed.length;
-    }, { signal });
+      return changed;
+    }, { signal: options.signal });
   }
   updateMetadata(key: string, updates: ConfigObject, options: { remove?: readonly string[]; createIfMissing?: boolean; expectedGeneration?: string; signal?: AbortSignal } = {}): Promise<void> {
     const frozen = structuredClone(updates), removed = [...options.remove ?? []];

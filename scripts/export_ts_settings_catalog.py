@@ -35,6 +35,20 @@ def provider(spec, connection):
     return {**asdict(spec), "config_key": to_camel(spec.name), "label": spec.label, "row_template": _provider_settings_row(spec.name, spec, connection, oauth)}
 
 
+def nonprintable_character_class():
+    ranges = []
+    start = None
+    for code in range(0x110001):
+        if code < 0x110000 and not chr(code).isprintable():
+            if start is None:
+                start = code
+        elif start is not None:
+            first, last = f"\\u{{{start:x}}}", f"\\u{{{code - 1:x}}}"
+            ranges.append(first if start == code - 1 else f"{first}-{last}")
+            start = None
+    return "".join(ranges)
+
+
 value = {
     "providers": [provider(spec, getattr(config.providers, spec.name)) for spec in PROVIDERS],
     "dynamic": provider(create_dynamic_spec("dynamic_fixture"), ProviderConfig()),
@@ -46,6 +60,7 @@ value = {
     "secret_keys": sorted(_PROVIDER_SECRET_KEYS),
     "secret_suffixes": list(_PROVIDER_SECRET_KEY_SUFFIXES),
     "redacted_secret": _REDACTED_PROVIDER_SECRET,
+    "model_name_nonprintable": nonprintable_character_class(),
     "decimal_zeroes": sorted({code - int(chr(code)) for code in range(0x110000) if chr(code).isdecimal()}),
     "titlecase_overrides": {chr(code): chr(code).title() for code in range(0x110000) if chr(code).title() != chr(code).upper()},
 }

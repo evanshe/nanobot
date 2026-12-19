@@ -8,7 +8,9 @@ import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import type { GatewaySettings } from './settings.ts';
 import type { GatewayStarPrompt } from './star-prompt.ts';
-import { RuntimeMaintenanceError } from '../bus/admission.ts';
+import { settingsModelScalar } from './settings-model-update.ts';
+import { stripPythonWhitespace } from '../python-text.ts';
+import { RuntimeBusyError, RuntimeMaintenanceError } from '../bus/admission.ts';
 import type { GatewayChat } from './chat.ts';
 import { GatewayReadError } from './reads.ts';
 type Operation = { digest: string; task: Promise<ConfigObject>; completed: number | null };
@@ -41,6 +43,8 @@ export class GatewayMutations {
       if (this.#operations.size >= 1024) return failure(503, 'too many retained WebUI operations');
       const task = Promise.resolve().then(async (): Promise<ConfigObject> => {
         try {
+          const rename = action === 'settings.model_configuration.update' && (Object.hasOwn(payload, 'new_name') || Object.hasOwn(payload, 'newName')) && stripPythonWhitespace(settingsModelScalar(payload.new_name ?? payload.newName, 'new_name')) !== stripPythonWhitespace(settingsModelScalar(payload.name ?? null, 'name'));
+          if (rename) { if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable'); try { return await this.#admission.withPausedIfIdle(() => false, async () => ({ event: 'webui_response', request_id: request, ok: true, result: await this.#settings!.updateModel(payload) })); } catch (error) { if (error instanceof RuntimeBusyError) throw new GatewayReadError(409, error.message); throw error; } }
           return await this.#admission.withActivity(async () => {
           if (action === 'settings.agent.update') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');

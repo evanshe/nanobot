@@ -8,6 +8,7 @@ import type { DevelopmentModelBinding } from './development-model.ts';
 import { GatewayProviderModels } from './settings-provider-models.ts';
 import { settingsModelApi } from './settings-model-api.ts';
 import { applySettingsProvider } from './settings-providers.ts';
+import type { SessionState } from '../session/state.ts';
 import type { Configuration } from '../config/index.ts';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
@@ -22,17 +23,17 @@ function activeSnapshot(config: Configuration, activeProviderKeys?: readonly str
   const value: unknown = JSON.parse(JSON.stringify(config.data)); if (!object(value) || !object(value.agents) || !object(value.agents.defaults)) throw new Error('invalid settings snapshot');
   // The existing skills owner applies this field immediately to ContextBuilder.
   delete value.agents.defaults.disabledSkills;
-  if (liveModels) { for (const field of ['model', 'provider', 'modelPreset', 'maxTokens', 'temperature', 'contextWindowTokens', 'reasoningEffort', 'supportsImages', 'api']) delete value.agents.defaults[field]; delete value.modelPresets; }
+  if (liveModels) { for (const field of ['model', 'provider', 'modelPreset', 'maxTokens', 'temperature', 'contextWindowTokens', 'reasoningEffort', 'supportsImages', 'api']) delete value.agents.defaults[field]; delete value.modelPresets; if (object(value.agents.defaults.dream) && value.agents.defaults.dream.enabled === false) delete value.agents.defaults.dream.modelOverride; }
   if (activeProviderKeys && object(value.providers)) { const providers = value.providers; value.providers = Object.fromEntries(activeProviderKeys.filter(key => Object.hasOwn(providers, key)).map(key => [key, providers[key]])); }
   return value;
 }
 const developmentRuntimeFields = new Set(['agents.defaults.max_tool_iterations', 'agents.defaults.max_tool_result_chars', 'agents.defaults.provider_retry_mode']);
 const restartBehavior: ConfigObject = { appearance: 'none', models: 'none', providers: 'none', runtime: 'engineRestart', browser: 'engineRestart', image: 'engineRestart', apps: 'engineRestart', advanced: 'appRestart' };
-type SettingsOptions = { version: string; commit?: string | null; workspaces?: GatewayWorkspaces; developmentRuntimeUpdates?: boolean; developmentProviderUpdates?: boolean; activeProviderKeys?: readonly string[]; modelCatalogBases?: readonly string[]; developmentModelBinding?: DevelopmentModelBinding };
+type SettingsOptions = { version: string; commit?: string | null; workspaces?: GatewayWorkspaces; developmentRuntimeUpdates?: boolean; developmentProviderUpdates?: boolean; activeProviderKeys?: readonly string[]; modelCatalogBases?: readonly string[]; developmentModelBinding?: DevelopmentModelBinding; modelReferences?: Pick<SessionState, 'renameModelPresetReferences'>; onModelReferencesRenamed?: (keys: readonly string[]) => void };
 /** Complete masked read composition; no unimplemented settings operation is advertised. */
 export class GatewaySettings {
-  readonly #modelBinding?: DevelopmentModelBinding; readonly #liveModels: boolean; readonly #catalog: GatewayProviderModels; readonly #configuration: GatewayConfiguration; readonly #runtimeUpdates: boolean; readonly #providerUpdates: boolean; readonly #activeProviderKeys?: readonly string[]; readonly #workspaces?: GatewayWorkspaces; readonly #baseline: ConfigObject; readonly #version: string; readonly #commit: string | null;
-  private constructor(configuration: GatewayConfiguration, baseline: ConfigObject, options: SettingsOptions) { this.#configuration = configuration; this.#liveModels = options.developmentModelBinding !== undefined; this.#modelBinding = options.developmentModelBinding ? Object.freeze({ ...options.developmentModelBinding }) : undefined; this.#catalog = new GatewayProviderModels({ bases: options.modelCatalogBases, environment: configuration.environment }); this.#runtimeUpdates = options.developmentRuntimeUpdates === true; this.#providerUpdates = options.developmentProviderUpdates === true; this.#activeProviderKeys = options.activeProviderKeys ? Object.freeze([...options.activeProviderKeys]) : undefined; this.#baseline = baseline; this.#workspaces = options.workspaces; this.#version = options.version; this.#commit = options.commit ?? null; }
+  readonly #modelReferences?: Pick<SessionState, 'renameModelPresetReferences'>; readonly #onModelReferencesRenamed?: (keys: readonly string[]) => void; readonly #modelBinding?: DevelopmentModelBinding; readonly #liveModels: boolean; readonly #catalog: GatewayProviderModels; readonly #configuration: GatewayConfiguration; readonly #runtimeUpdates: boolean; readonly #providerUpdates: boolean; readonly #activeProviderKeys?: readonly string[]; readonly #workspaces?: GatewayWorkspaces; readonly #baseline: ConfigObject; readonly #version: string; readonly #commit: string | null;
+  private constructor(configuration: GatewayConfiguration, baseline: ConfigObject, options: SettingsOptions) { this.#configuration = configuration; this.#modelReferences = options.modelReferences; this.#onModelReferencesRenamed = options.onModelReferencesRenamed; this.#liveModels = options.developmentModelBinding !== undefined; this.#modelBinding = options.developmentModelBinding ? Object.freeze({ ...options.developmentModelBinding }) : undefined; this.#catalog = new GatewayProviderModels({ bases: options.modelCatalogBases, environment: configuration.environment }); this.#runtimeUpdates = options.developmentRuntimeUpdates === true; this.#providerUpdates = options.developmentProviderUpdates === true; this.#activeProviderKeys = options.activeProviderKeys ? Object.freeze([...options.activeProviderKeys]) : undefined; this.#baseline = baseline; this.#workspaces = options.workspaces; this.#version = options.version; this.#commit = options.commit ?? null; }
   static async create(configuration: GatewayConfiguration, options: SettingsOptions): Promise<GatewaySettings> { if (options.developmentProviderUpdates && !options.activeProviderKeys) throw new TypeError('explicit active provider bindings are required'); return new GatewaySettings(configuration, await configuration.run(config => activeSnapshot(config, options.activeProviderKeys, options.developmentModelBinding !== undefined)), options); }
   read(): Promise<ConfigObject> { return this.#configuration.run(config => this.project(config)); }
   modelApi(query: URLSearchParams): Promise<ConfigObject> { return this.#configuration.run(config => settingsModelApi(config, query, this.#configuration.environment)); }
@@ -50,7 +51,14 @@ export class GatewaySettings {
   }
   updateModel(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
-    return this.#configuration.run(async current => { const change = updateSettingsModel(current, payload); developmentModelSnapshot(change.next, binding, { environment: this.#configuration.environment }); developmentModelSnapshot(change.next, binding, { metadata: { _nanobot_session_preset: { base_preset: change.name, overrides: {} } }, environment: this.#configuration.environment }); const result = await this.project(change.next); if (change.changed) await saveConfig(change.next); return result; });
+    return this.#configuration.run(async current => {
+      const change = updateSettingsModel(current, payload), references = this.#modelReferences; if (change.renamed && !references) throw new GatewayReadError(501, 'cross-session model preset renaming is not implemented');
+      developmentModelSnapshot(change.next, binding, { environment: this.#configuration.environment }); developmentModelSnapshot(change.next, binding, { metadata: { _nanobot_session_preset: { base_preset: change.name, overrides: {} } }, environment: this.#configuration.environment }); const result = await this.project(change.next);
+      const keys = change.renamed ? await references!.renameModelPresetReferences(change.renamed.oldName, change.renamed.newName) : [];
+      try { if (change.changed) await saveConfig(change.next); } catch (error) { if (change.renamed && keys.length) { try { await references!.renameModelPresetReferences(change.renamed.newName, change.renamed.oldName, { onlyKeys: keys }); } catch (rollback) { throw new AggregateError([error, rollback], 'Could not save model preset rename'); } } throw error; }
+      if (change.renamed) { try { this.#onModelReferencesRenamed?.(keys); } catch { console.warn('Could not notify model preset rename'); } }
+      return result;
+    });
   }
   migrateModels(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
