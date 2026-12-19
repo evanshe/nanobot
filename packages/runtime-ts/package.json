@@ -11,6 +11,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
+    "test:gateway-browser": "node --test test/gateway-browser.integration.ts",
     "typecheck": "tsc -p tsconfig.json",
     "typecheck:events": "tsc -p tsconfig.events.json",
     "build:native": "node-gyp rebuild --directory native",

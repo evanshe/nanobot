@@ -1,0 +1,45 @@
+/** Explicit local Chromium/Vite application acceptance; no external services. */
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+let input = ''; for await (const bytes of process.stdin) input += bytes; const args = JSON.parse(input);
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+process.env.NANOBOT_API_URL = args.gateway;
+process.chdir(join(root, 'webui'));
+const { createServer } = await import(pathToFileURL(join(root, 'webui/node_modules/vite/dist/node/index.js')).href);
+const server = await createServer({ configFile: join(root, 'webui/vite.config.ts'), mode: 'test', server: { port: 0, strictPort: false } });
+let chromium, socket;
+try {
+  await server.listen(); const local = server.resolvedUrls.local[0];
+  chromium = spawn('/usr/bin/chromium', ['--headless', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${args.browserRoot}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] }); let errors = ''; chromium.stderr.on('data', bytes => { errors += bytes; });
+  const until = async check => { const deadline = Date.now() + 30000; while (true) { const result = await check(); if (result) return result; if (Date.now() > deadline) throw new Error('browser acceptance timed out: ' + errors.slice(-1000)); await new Promise(resolve => setTimeout(resolve, 20)); } };
+  const port = await until(async () => { try { return (await readFile(join(args.browserRoot, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; } catch { return null; } });
+  const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl); await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  let serial = 0; const pending = new Map(), assets = [], outbound = [], inbound = [], requests = [], external = [];
+  socket.onmessage = message => { const value = JSON.parse(message.data); if (value.id) { const item = pending.get(value.id); if (item) { pending.delete(value.id); value.error ? item.reject(new Error(JSON.stringify(value.error))) : item.resolve(value.result); } }
+    if (value.method === 'Fetch.requestPaused') { const endpoint = value.params.request.url; const allowed = [new URL(local).origin, new URL(args.gateway).origin].includes(new URL(endpoint).origin); if (!allowed) external.push(endpoint); void call(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest', { requestId: value.params.requestId, ...(allowed ? {} : { errorReason: 'BlockedByClient' }) }).catch(() => {}); }
+    if (value.method === 'Network.requestWillBeSent') { requests.push(value.params.request.url); if (['Script', 'Stylesheet'].includes(value.params.type)) assets.push(value.params.request.url); }
+    for (const [method, target] of [['Network.webSocketFrameSent', outbound], ['Network.webSocketFrameReceived', inbound]]) if (value.method === method) { try { target.push(JSON.parse(value.params.response.payloadData)); } catch {} }
+  };
+  const call = (method, params = {}) => new Promise((resolve, reject) => { const id = ++serial, timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP request timed out: ' + method)); }, 5000); pending.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } }); socket.send(JSON.stringify({ id, method, params })); });
+  await call('Network.enable'); await call('Page.enable');
+  await call('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+  await call('Page.navigate', { url: local + '#/?bootstrapSecret=synthetic' });
+  await until(() => inbound.some(frame => frame.event === 'ready'));
+  const ready = inbound.find(frame => frame.event === 'ready'); assert.equal(ready.event, 'ready');
+  // The application must never obtain runnable TS core authority from bootstrap.
+  await call('Runtime.evaluate', { expression: `window.__stage5ClientLoaded = !!document.getElementById('root')?.children.length` });
+  const state = await call('Runtime.evaluate', { expression: 'window.__stage5ClientLoaded', returnByValue: true }); assert.equal(state.result.value, true);
+  await until(async () => (await call('Runtime.evaluate', { expression: `!!document.querySelector('[aria-label=\"Message input\"]')`, returnByValue: true })).result.value);
+  await call('Runtime.evaluate', { expression: `document.querySelector('[aria-label=\"Message input\"]').focus()` });
+  await call('Input.insertText', { text: 'synthetic browser input' });
+  await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await until(() => outbound.some(frame => frame.type === 'new_chat'));
+  await until(() => inbound.some(frame => frame.event === 'error' && frame.detail === 'gateway action is not implemented'));
+  assert.deepEqual(external, []); assert.ok(assets.length > 0); assert.ok(assets.every(asset => new URL(asset).origin === new URL(local).origin)); assert.ok(requests.some(url => new URL(url).pathname === '/webui/bootstrap'));
+  assert.ok(requests.every(url => !url.startsWith('http') || [new URL(local).origin, new URL(args.gateway).origin].includes(new URL(url).origin)));
+  console.log(JSON.stringify({ localAssets: assets.length, ready: true, rejectedAction: 'new_chat', externalRequests: 0 }));
+} finally { socket?.close(); if (chromium && chromium.exitCode === null && chromium.signalCode === null) { const stopped = new Promise(resolve => chromium.once('close', resolve)); chromium.kill('SIGTERM'); await stopped; } await server.close(); }
