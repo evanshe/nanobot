@@ -33,12 +33,12 @@ function mergeUsage(left: ChatUsage | null, right: ChatUsage): ChatUsage {
 }
 /** Owns one validated provider chain and its primary circuit; event/retry state belongs to each call. */
 export class FallbackAgentModel implements AgentModel {
-  readonly #candidates: readonly FallbackCandidate[]; readonly #clock: () => number; readonly contextWindowTokens: number;
+  readonly #candidates: readonly FallbackCandidate[]; readonly #clock: () => number; readonly #attributeSources: boolean; readonly contextWindowTokens: number;
   #failures = 0; #trippedAt: number | null = null;
-  constructor(candidates: readonly FallbackCandidate[], options: { clock?: () => number } = {}) {
+  constructor(candidates: readonly FallbackCandidate[], options: { clock?: () => number; attributeSources?: boolean } = {}) {
     if (candidates.length < 2 || candidates.length > 32) throw new RangeError('A fallback chain requires two to thirty-two candidates');
     for (const candidate of candidates) if (!Number.isSafeInteger(candidate.contextWindowTokens) || candidate.contextWindowTokens <= 0 || !Number.isSafeInteger(candidate.maxTokens) || candidate.maxTokens <= 0) throw new RangeError('Invalid fallback generation budget');
-    this.#candidates = Object.freeze(candidates.map(candidate => Object.freeze({ ...candidate }))); this.#clock = options.clock ?? (() => performance.now()); this.contextWindowTokens = Math.min(...candidates.map(candidate => candidate.contextWindowTokens));
+    this.#candidates = Object.freeze(candidates.map(candidate => Object.freeze({ ...candidate }))); this.#attributeSources = options.attributeSources === true; this.#clock = options.clock ?? (() => performance.now()); this.contextWindowTokens = Math.min(...candidates.map(candidate => candidate.contextWindowTokens));
   }
   withRetry(options: AgentRetryOptions = {}): AgentModel { return { chatStream: (request, callbacks, signal) => options.mode === 'persistent' ? this.#persistent(request, callbacks ?? {}, signal ?? new AbortController().signal, options) : this.#run(request, callbacks ?? {}, signal ?? new AbortController().signal, options) }; }
   async #persistent(request: ChatRequest, callbacks: ChatCallbacks, signal: AbortSignal, options: AgentRetryOptions): Promise<ChatResponse> {
@@ -71,7 +71,14 @@ export class FallbackAgentModel implements AgentModel {
         else if (event.kind === 'retry_wait' && event.content.endsWith('attempts, giving up.')) terminal.message = event;
         else await events.emit(event, abort);
       });
-      const counted: AgentModel = { chatStream: async (wire, deltas, abort) => { signal.throwIfAborted(); attempts++; const response = await candidate.model.chatStream(wire, deltas, abort); if (response.usage) usage = mergeUsage(usage, response.usage); return response; } };
+      const counted: AgentModel = { chatStream: async (wire, deltas, abort) => {
+        signal.throwIfAborted(); const source = candidate.preset ? { provider: candidate.provider, model: candidate.modelName, preset: candidate.preset, fallback: index > 0 } : null; let attributed = false;
+        if (this.#attributeSources) await events.emit({ kind: 'response_source', source: null }, signal);
+        signal.throwIfAborted(); attempts++; const response = await candidate.model.chatStream(wire, { ...deltas, ...(this.#attributeSources && deltas?.onContentDelta ? { onContentDelta: async (content: string, active: AbortSignal) => { if (content && !attributed) { await events.emit({ kind: 'response_source', source }, active); attributed = true; } await deltas.onContentDelta!(content, active); } } : {}) }, abort);
+        if (response.usage) usage = mergeUsage(usage, response.usage);
+        if (this.#attributeSources) await events.emit({ kind: 'response_source', source: response.finish_reason !== 'error' && response.content ? source : null, content: response.finish_reason !== 'error' ? response.content : null }, signal);
+        return response;
+      } };
       const model = new RetryingAgentModel(counted, { ...options, mode: 'standard', events: candidateEvents, ...(recover ? { onStreamRecover: resetStream } : {}) });
       const wire: ChatRequest = { ...structuredClone(request), messages: structuredClone([...messages]), model: candidate.modelName, max_tokens: candidate.maxTokens, temperature: candidate.temperature }; delete wire.reasoning_effort; if (candidate.reasoningEffort !== undefined) wire.reasoning_effort = candidate.reasoningEffort;
       try { new AgentContextGovernor(wire.messages, { contextWindowTokens: candidate.contextWindowTokens, maxTokens: candidate.maxTokens, maxToolResultChars: 65536 }).ensureFits([...wire.messages], wire.tools ?? []); }
@@ -79,7 +86,7 @@ export class FallbackAgentModel implements AgentModel {
       last = await model.chatStream(wire, { ...callbacks, ...(callbacks.onContentDelta ? { onContentDelta: async (content: string, abort: AbortSignal) => { if (content) streamed = true; if (!suppressContent) await callbacks.onContentDelta!(content, abort); } } : {}) }, signal); signal.throwIfAborted(); if (index) last = { ...last, is_fallback: true };
       if (last.finish_reason !== 'error') {
         if (index === 0) { this.#failures = 0; this.#trippedAt = null; }
-        else { try { await events.emit({ kind: 'response_source', source: { provider: candidate.provider, model: candidate.modelName, preset: candidate.preset, fallback: true } }, signal); } catch (error) { signal.throwIfAborted(); console.warn('Could not notify fallback model selection'); } }
+        else if (!this.#attributeSources) { try { await events.emit({ kind: 'response_source', source: { provider: candidate.provider, model: candidate.modelName, preset: candidate.preset, fallback: true } }, signal); } catch (error) { signal.throwIfAborted(); console.warn('Could not notify fallback model selection'); } }
         return finish({ ...last, ...(index ? { is_fallback: true } : {}) });
       }
       if (index === 0) {

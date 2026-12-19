@@ -13,6 +13,7 @@ import { ContextBuilder } from './context.ts';
 import type { ContextOptions, RuntimeContextBlock } from './context.ts';
 import { AgentRunner } from './runner.ts';
 import type { AgentModel, AgentTools, AgentCheckpoint, AgentRunSpec } from './runner.ts';
+import { FallbackAgentModel } from './fallback.ts';
 import { RetryingAgentModel } from './retry.ts';
 import type { AgentRetryOptions } from './retry.ts';
 import { sessionModelHistory } from './history.ts';
@@ -296,7 +297,7 @@ export class AgentLoop {
         await state.checkpointView(draft, record);
         for (const id of preceding.consumedFollowupIds) { const entry = injectedEntries.get(id); if (entry) entry.durable = true; }
       };
-      const model = new RetryingAgentModel(runtime.model, { ...this.#options.retry, events: runnerEvents });
+      const retry = { ...this.#options.retry, events: runnerEvents }, model = runtime.model instanceof FallbackAgentModel ? runtime.model.withRetry(retry) : new RetryingAgentModel(runtime.model, retry);
       const result = await new AgentRunner().run({ initialMessages: transcript, model, modelName: runtime.modelName, tools, maxIterations: this.#options.maxIterations ?? 40, maxToolResultChars: this.#options.maxToolResultChars ?? 65536, maxTokens: runtime.maxTokens, temperature: runtime.temperature, reasoningEffort: runtime.reasoningEffort, contextWindowTokens: runtime.contextWindowTokens, sessionKey: key, events: runnerEvents, onCheckpoint: checkpoint, injectionCallback: inject, acceptedHistoryBoundary: 1 + history.length, activeSummary: object(draft.metadata._last_summary) && typeof draft.metadata._last_summary.text === 'string' ? draft.metadata._last_summary.text : null, consolidateHistory: this.#options.consolidateHistory, buildSummaryTranscript: async summary => [{ role: 'system', content: await context.buildSystemPrompt(contextOptions, { text: summary, last_active: localTimestamp() }) }] }, signal);
       const latency = Math.max(0, Math.trunc(performance.now() - started)), skip = options.resume ? transcript.length : transcript.length - (early ? 0 : 1);
       const boundaries = await persistAgentMessages(draft, result.messages.slice(skip), { dataDirectory, latencyMs: latency, storeImages: !ephemeral });

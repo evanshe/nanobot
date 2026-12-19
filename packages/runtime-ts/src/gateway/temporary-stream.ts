@@ -2,20 +2,23 @@ import type { OutboundMessage } from '../bus/index.ts';
 import type { AgentRuntime } from '../agent/loop.ts';
 import type { ChatPeer } from './chat.ts';
 import type { ConfigObject } from '../config/decoder.ts';
+import { GatewayResponseSources } from './response-sources.ts';
 import { gatewayUsage } from './usage.ts';
 import { projectToolValue } from './tool-events.ts';
 /** Owner-only display state. It never writes facts, files or logs. */
 export class TemporaryDisplayStream {
   readonly #chat: string; readonly #turn: string; readonly #peer: ChatPeer; readonly #active: () => boolean;
+  readonly #sources = new GatewayResponseSources(); #segment = 0;
   #sequence = 1; #answer = ''; #reasoning = ''; #answerStart: number | null = null; #reasoningStart: number | null = null; #ended = false; #finished = false;
   constructor(chat: string, turn: string, peer: ChatPeer, active: () => boolean) { this.#chat = chat; this.#turn = turn; this.#peer = peer; this.#active = active; }
-  #emit(frame: ConfigObject, phase: string): void { if (this.#active()) this.#peer.send({ ...frame, chat_id: this.#chat, turn_id: this.#turn, turn_phase: phase, turn_seq: ++this.#sequence, created_at_ms: Date.now() }); }
+  #emit(frame: ConfigObject, phase: string): void { if (frame.event === 'delta' || frame.event === 'stream_end') frame = { ...frame, stream_id: `${this.#turn}:${this.#segment}`, ...this.#sources.metadata() }; if (this.#active()) this.#peer.send({ ...frame, chat_id: this.#chat, turn_id: this.#turn, turn_phase: phase, turn_seq: ++this.#sequence, created_at_ms: Date.now() }); }
   #endReasoning(): void { if (this.#reasoningStart === null) return; this.#emit({ event: 'reasoning_end', text: this.#reasoning, text_from_seq: this.#reasoningStart }, 'reasoning'); this.#reasoning = ''; this.#reasoningStart = null; }
   deliver(message: OutboundMessage<AgentRuntime>): void {
     const event = message.event;
     if (this.#finished || !this.#active() || message.channel !== 'websocket' || message.chatId !== this.#chat || message.metadata.webui_turn_id !== this.#turn || !event) return;
-    if (event.kind === 'stream_delta') { this.#endReasoning(); this.#answerStart ??= this.#sequence + 1; this.#answer += event.content; this.#emit({ event: 'delta', text: event.content }, 'answer'); }
-    else if (event.kind === 'stream_end') { this.#endReasoning(); this.#emit({ event: 'stream_end', text: event.content, text_from_seq: this.#answerStart ?? this.#sequence + 1 }, 'answer'); this.#answer = ''; this.#answerStart = null; this.#ended = true; }
+    if (event.kind === 'response_source') this.#sources.update(event.source, event.content);
+    else if (event.kind === 'stream_delta') { this.#sources.delta(event.content); this.#endReasoning(); this.#answerStart ??= this.#sequence + 1; this.#answer += event.content; this.#emit({ event: 'delta', text: event.content }, 'answer'); }
+    else if (event.kind === 'stream_end') { this.#endReasoning(); this.#emit({ event: 'stream_end', text: event.content, text_from_seq: this.#answerStart ?? this.#sequence + 1, ...(event.resuming ? { resuming: true } : {}), ...(event.mergeNext ? { merge_next: true } : {}) }, 'answer'); this.#sources.end(event.mergeNext === true); if (!event.mergeNext) this.#segment++; this.#answer = ''; this.#answerStart = null; this.#ended = true; }
     else if (event.kind === 'progress' && event.reasoningDelta) { this.#reasoningStart ??= this.#sequence + 1; this.#reasoning += event.content; this.#emit({ event: 'reasoning_delta', text: event.content }, 'reasoning'); }
     else if (event.kind === 'progress' && event.reasoningEnd) this.#endReasoning();
     else if (event.kind === 'model_request') { if (event.phase !== 'started') this.#endReasoning(); this.#emit({ event: 'model_request', request_id: event.requestId, run_id: event.runId, sequence: event.sequence, phase: event.phase, request_usage: gatewayUsage(event.requestUsage), ...(event.phase === 'started' ? { response_input_ids: [...event.responseInputIds ?? []] } : {}), ...(event.usage ? { usage: gatewayUsage(event.usage) } : {}), round_usages: (event.roundUsages ?? []).map(value => gatewayUsage(value)), ...(event.contextWindowTokens === undefined ? {} : { context_window_tokens: event.contextWindowTokens }) }, 'activity'); }
@@ -26,7 +29,7 @@ export class TemporaryDisplayStream {
     if (this.#finished) return;
     this.#endReasoning();
     if (this.#answerStart !== null) { this.#emit({ event: 'stream_end', text: this.#answer, text_from_seq: this.#answerStart }, 'answer'); this.#ended = true; }
-    if (!this.#ended && text) this.#emit({ event: 'message', text }, 'answer');
+    if (!this.#ended && text) this.#emit({ event: 'message', text, ...this.#sources.final(text) }, 'answer');
     this.#emit({ event: 'turn_end', outcome }, 'complete'); this.#finished = true;
   }
 }

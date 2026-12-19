@@ -12,6 +12,7 @@ import { HistoryFact, HistoryReader } from '../session/history.ts';
 import { stripThink } from '../session/records.ts';
 import type { SessionState } from '../session/state.ts';
 import { projectToolValue } from './tool-events.ts';
+import { GatewayResponseSources } from './response-sources.ts';
 import { gatewayUsage } from './usage.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 import { isPathWithin } from '../security/paths.ts';
@@ -19,7 +20,7 @@ import { defaultWorkspaceScope, validateWorkspaceScopePayload, WorkspaceScopeErr
 import type { WorkspaceDefaults, WorkspaceScope } from '../security/workspace.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 class GatewayWorkspaceError extends GatewayReadError {}
-type StreamTurn = { turn: string; generation: string; sequence: number; answer: string; reasoning: string; answerStart: number | null; reasoningStart: number | null; ended: boolean; error?: unknown };
+type StreamTurn = { turn: string; generation: string; sequence: number; answer: string; reasoning: string; answerStart: number | null; reasoningStart: number | null; ended: boolean; segment: number; sources: GatewayResponseSources; error?: unknown };
 export type ChatPeer = { send(frame: ConfigObject): void };
 /** Development client adapter; the supplied loop/bus must be dedicated to this listener. */
 export class GatewayChat {
@@ -46,6 +47,7 @@ export class GatewayChat {
   }
   async #fact(chat: string, stream: StreamTurn, kind: 'answer_fragment' | 'answer_segment' | 'reasoning_fragment' | 'reasoning_segment' | 'progress' | 'tool_activity' | 'model_request', frame: ConfigObject): Promise<void> {
     const phase = kind.startsWith('reasoning') ? 'reasoning' : ['progress', 'tool_activity', 'model_request'].includes(kind) ? 'activity' : 'answer';
+    if (kind === 'answer_fragment' || kind === 'answer_segment') frame = { ...frame, stream_id: `${stream.turn}:${stream.segment}`, ...stream.sources.metadata() };
     const sequence = ++stream.sequence, created = Date.now();
     const { event: _event, ...content } = frame;
     await this.#state.appendHistory(`websocket:${chat}`, [new HistoryFact(kind, content, { turnId: stream.turn, phase, sequence, createdAtMs: created })], stream.generation);
@@ -61,13 +63,16 @@ export class GatewayChat {
     const stream = this.#streams.get(message.chatId), event = message.event;
     if (!stream || stream.error || message.channel !== 'websocket' || message.metadata.webui_turn_id !== stream.turn || !event) return;
     try {
-      if (event.kind === 'stream_delta') {
+      if (event.kind === 'response_source') stream.sources.update(event.source, event.content);
+      else if (event.kind === 'stream_delta') {
+        stream.sources.delta(event.content);
         await this.#endReasoning(message.chatId, stream);
         stream.answerStart ??= stream.sequence + 1; stream.answer += event.content;
         await this.#fact(message.chatId, stream, 'answer_fragment', { event: 'delta', text: event.content });
       } else if (event.kind === 'stream_end') {
         await this.#endReasoning(message.chatId, stream);
-        await this.#fact(message.chatId, stream, 'answer_segment', { event: 'stream_end', text: event.content, text_from_seq: stream.answerStart ?? stream.sequence + 1 });
+        await this.#fact(message.chatId, stream, 'answer_segment', { event: 'stream_end', text: event.content, text_from_seq: stream.answerStart ?? stream.sequence + 1, ...(event.resuming ? { resuming: true } : {}), ...(event.mergeNext ? { merge_next: true } : {}) });
+        stream.sources.end(event.mergeNext === true); if (!event.mergeNext) stream.segment++;
         stream.answer = ''; stream.answerStart = null; stream.ended = true;
       } else if (event.kind === 'progress' && event.reasoningDelta) {
         stream.reasoningStart ??= stream.sequence + 1; stream.reasoning += event.content;
@@ -219,7 +224,7 @@ export class GatewayChat {
     const mediaUrls = media.length ? await this.#media!.descriptors(key, session.generation, await this.#state.readMetadata(key) ?? {}, media.map(item => item.path)) : [];
     peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: true, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) });
     this.#broadcast(chat, { event: 'user_message', text: content, turn_id: turn, input_id: `user:${turn}`, starts_turn: true, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) }, peer);
-    const stream: StreamTurn = { turn, generation: session.generation, sequence: 1, answer: '', reasoning: '', answerStart: null, reasoningStart: null, ended: false };
+    const stream: StreamTurn = { turn, generation: session.generation, sequence: 1, answer: '', reasoning: '', answerStart: null, reasoningStart: null, ended: false, segment: 0, sources: new GatewayResponseSources() };
     if (this.#streaming) this.#streams.set(chat, stream);
     let answer = '', outcome = 'completed';
     const unsubscribe = this.#bus.on('turn_completed', event => { if (event.context.sessionKey === key && event.context.metadata.webui_turn_id === turn) outcome = event.outcome ?? 'completed'; });
@@ -235,10 +240,10 @@ export class GatewayChat {
         await this.#endReasoning(chat, stream);
         if (stream.answerStart !== null) { await this.#fact(chat, stream, 'answer_segment', { event: 'stream_end', text: stream.answer, text_from_seq: stream.answerStart }); stream.ended = true; }
       }
-      const facts = stream.ended ? [] : [new HistoryFact('answer', { text: answer }, { turnId: turn, phase: 'answer', sequence: ++stream.sequence, createdAtMs: Date.now() })];
+      const facts = stream.ended ? [] : [new HistoryFact('answer', { text: answer, ...stream.sources.final(answer) }, { turnId: turn, phase: 'answer', sequence: ++stream.sequence, createdAtMs: Date.now() })];
       facts.push(new HistoryFact('completion', { outcome }, { turnId: turn, phase: 'complete', sequence: ++stream.sequence, createdAtMs: Date.now() }));
       await this.#state.appendHistory(key, facts, session.generation);
-      if (!stream.ended) this.#broadcast(chat, { event: 'message', text: answer, turn_id: turn });
+      if (!stream.ended) this.#broadcast(chat, { event: 'message', text: answer, turn_id: turn, ...stream.sources.final(answer) });
       this.#broadcast(chat, { event: 'turn_end', outcome, turn_id: turn, turn_seq: stream.sequence, turn_phase: 'complete' });
     } finally { this.#streams.delete(chat); }
   }
