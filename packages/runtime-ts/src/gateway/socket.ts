@@ -42,7 +42,7 @@ export function bindGatewaySockets(server: Server, credentials: GatewayCredentia
         if (!object(value)) { peer.send({ event: 'error', detail: 'invalid JSON envelope' }); return; }
         if (!chat || audience !== 'client') { peer.send({ event: 'error', detail: 'gateway action is not implemented' }); return; }
         void chat.dispatch(peer, client, fallback, value).catch(error => {
-          peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'gateway chat failed', ...(typeof value.request_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.request_id) ? { request_id: value.request_id } : {}) });
+          peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'gateway chat failed', ...(typeof value.request_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.request_id) ? { request_id: value.request_id } : {}), ...(typeof value.turn_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.turn_id) ? { turn_id: value.turn_id } : {}) });
         });
       });
     });

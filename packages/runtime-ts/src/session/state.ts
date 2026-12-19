@@ -128,10 +128,10 @@ export class SessionState {
     if (policy.persist) throw new Error('Transient sessions require persist=false');
     return this.#submit([value.key], async () => { this.#retired.delete(value.key); this.#policies.set(value.key, frozen.policy); this.#publish(frozen); return this.#draft(frozen); }, { signal });
   }
-  #commitDraft(draft: SessionRecord, signal?: AbortSignal): Promise<void> {
+  #commitDraft(draft: SessionRecord, signal?: AbortSignal, facts: readonly HistoryFact[] = []): Promise<void> {
     const baseline = this.#baselines.get(draft); if (!baseline) throw new Error('session changes require an owner-issued draft');
     if (draft.key !== baseline.key) throw new SessionConflictError('session key changed');
-    const frozen = structuredClone(draft);
+    const frozen = structuredClone(draft), encoded = encodeFacts(facts).encoded;
     return this.#submit([draft.key], async () => {
       const committed = await this.#repository.driver.write(async transaction => {
         const current = await this.#load(transaction, baseline.key);
@@ -163,11 +163,14 @@ export class SessionState {
         current.policy = frozen.policy;
         const currentTime = Date.parse(current.updatedAt), draftTime = Date.parse(frozen.updatedAt);
         if (draftTime > currentTime || draftTime === currentTime && frozen.updatedAt > current.updatedAt) current.updatedAt = frozen.updatedAt;
-        await this.#save(transaction, current, changedStart(beforeMessages, current.messages)); return current;
+        if (encoded.length && !current.policy.persist) throw new SessionConflictError('non-persistent commands cannot commit display history');
+        await this.#save(transaction, current, changedStart(beforeMessages, current.messages));
+        if (encoded.length) await this.#repository.appendHistoryTo(transaction, current.key, encoded, current.generation); return current;
       });
       this.#publish(committed); Object.assign(draft, this.#draft(committed)); this.#baselines.set(draft, structuredClone(committed));
     }, { signal });
   }
+  commitCommand(draft: SessionRecord, facts: readonly HistoryFact[], signal?: AbortSignal): Promise<void> { return this.#commitDraft(draft, signal, facts); }
   prepareInput(draft: SessionRecord, signal?: AbortSignal): Promise<void> { return this.#commitDraft(draft, signal); }
   finishTurn(draft: SessionRecord, signal?: AbortSignal): Promise<void> {
     delete draft.metadata.pending_user_turn; delete draft.metadata.runtime_checkpoint;

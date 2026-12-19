@@ -32,6 +32,12 @@ function prepare(config: Configuration, runtime: DevelopmentModelRuntime, metada
   const canonical = resolveSessionPresetName(config, name), selection: SessionModelSelection = { basePreset: canonical, reasoningEffort: null, codexFastMode: null }, selected = runtime.snapshot(config, { metadata: { _nanobot_session_preset: { base_preset: canonical, overrides: {} } }, environment });
   return done([line('model.switched', { preset: canonical }), line('model.scope'), line('model.name', { model: selected.modelName }), line('model.window', { tokens: selected.contextWindowTokens }), line('model.max', { tokens: selected.maxTokens })], selection, canonical);
 }
+/** Recognize the existing command transport spelling; other slash commands remain unsupported. */
+export function modelCommandArguments(content: string): string | null {
+  const text = stripPythonWhitespace(content), space = text.indexOf(' '), token = space < 0 ? text : text.slice(0, space), at = token.lastIndexOf('@');
+  const command = at > 0 && /^[A-Za-z0-9_]+$/.test(token.slice(at + 1)) ? token.slice(0, at) : token;
+  return command.toLowerCase() === '/model' ? space < 0 ? '' : text.slice(space + 1) : null;
+}
 /** Prepare a validated command receipt and proposed session choice; never write or execute a model. */
 export class GatewayModelCommands {
   readonly #configuration: GatewayConfiguration; readonly #runtime: DevelopmentModelRuntime;

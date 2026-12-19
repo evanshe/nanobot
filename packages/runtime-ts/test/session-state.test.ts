@@ -203,3 +203,15 @@ test('policy changes cannot promote private transient history or missing session
     assert.equal((await reopened.driver.read(snapshot => snapshot.all("SELECT key FROM sessions WHERE key IN ('chat:private','chat:missing')"))).length, 0);
   } finally { await reopened.state.close(); }
 }));
+
+test('command metadata/messages/display facts commit together and roll back real owner writes on display failure', async () => isolated(async directory => {
+  const opened = await open(directory), key = 'websocket:command';
+  try {
+    const draft = await opened.state.get(key), before = await opened.state.read(key); draft.metadata._nanobot_session_preset = { base_preset: 'Selected', overrides: {} }; addSessionMessage(draft, 'user', '/model Selected', { _command: true }); addSessionMessage(draft, 'assistant', 'synthetic selected', { _command: true });
+    const display = [new HistoryFact('input', { text: '/model Selected', input_id: 'user:command:1' }, { turnId: 'command:1', phase: 'user', sequence: 1 }), new HistoryFact('answer', { text: 'synthetic selected', side_channel: true }, { turnId: 'command:1', phase: 'answer', sequence: 2 }), new HistoryFact('completion', { outcome: 'completed' }, { turnId: 'command:1', phase: 'complete', sequence: 3 })], append = opened.repository.appendHistoryTo.bind(opened.repository);
+    opened.repository.appendHistoryTo = async () => { throw new Error('synthetic display failure'); }; await assert.rejects(opened.state.commitCommand(draft, display), /display failure/); opened.repository.appendHistoryTo = append;
+    assert.deepEqual(await opened.state.read(key), before); assert.deepEqual(await opened.state.projectHistory(key, reader => reader.allFacts()), []);
+    await opened.state.commitCommand(draft, display); assert.equal((await opened.state.read(key))?.messages.length, 2); assert.deepEqual((await opened.state.read(key))?.metadata._nanobot_session_preset, { base_preset: 'Selected', overrides: {} }); assert.equal((await opened.state.projectHistory(key, reader => reader.allFacts())).length, 3);
+    const secret = newSession('websocket:private-command'); await opened.state.registerTransient(secret, { persist: false, logContent: false, disabledTools: [] }); const transient = await opened.state.get(secret.key); addSessionMessage(transient, 'user', '/model default', { _command: true }); await assert.rejects(opened.state.commitCommand(transient, display), /non-persistent/); assert.equal((await opened.state.read(secret.key))?.messages.length, 0); await opened.state.commitCommand(transient, []); assert.equal((await opened.state.read(secret.key))?.messages.length, 1); assert.deepEqual(await opened.driver.read(snapshot => snapshot.all('SELECT key FROM sessions WHERE key=?', [secret.key])), []);
+  } finally { await opened.state.close(); }
+}));

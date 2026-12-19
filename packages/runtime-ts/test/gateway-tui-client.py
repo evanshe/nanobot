@@ -78,6 +78,11 @@ def run(chat=None):
                 return
         raise AssertionError(f"missing clickable row {text!r}")
 
+    def select_model(current, selected):
+        click_row(current + " ▾")
+        click_row(selected)
+        wait_for(selected + " ▾")
+
     try:
         wait_for("Ready")
         wait_for(args["version"])
@@ -90,6 +95,9 @@ def run(chat=None):
                 assert not any(re.search(r"synthetic-model\s+synthetic-model", row) for row in screen.display), "deleted preset stayed in the model picker"
                 click_row("Installed primary", "synthetic-model")
                 wait_for("closed model picker", predicate=lambda: not any("Installed backup" in row for row in screen.display))
+            if args.get("sessionModelSelection"):
+                select_model("Installed primary", "Installed backup")
+                select_model("Installed backup", "Installed primary")
             os.write(master, b"synthetic installed TUI input\r")
         wait_for("synthetic installed TUI answer")
         os.write(master, b"\x04")
@@ -122,4 +130,4 @@ if args.get("restart"):
     print(json.dumps({"stage5Phase": "restart", "chat_id": chat_id}), flush=True)
     args["url"] = json.loads(sys.stdin.readline())["url"]
 assert run(chat_id) == chat_id
-print(json.dumps({"chat_id": chat_id, "firstRendered": True, "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "resumedRendered": True, "exitCodes": [0, 0], "backendRestarted": bool(args.get("restart"))}))
+print(json.dumps({"chat_id": chat_id, "firstRendered": True, "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0], "backendRestarted": bool(args.get("restart"))}))

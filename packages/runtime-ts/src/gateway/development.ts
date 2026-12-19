@@ -18,6 +18,7 @@ import { GatewaySidebarState } from './sidebar.ts';
 import { GatewayWorkspaces } from './workspaces.ts';
 import { GatewayFilePreviews } from './file-preview.ts';
 import { developmentModelChainSnapshot } from './development-model.ts';
+import { GatewayModelCommands } from './model-command.ts';
 import { DevelopmentModelRuntime } from './development-model-runtime.ts';
 import { GatewaySettings } from './settings.ts';
 import { GatewayConfiguration } from './configuration.ts';
@@ -63,7 +64,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     const errors = outcomes.filter((result): result is PromiseRejectedResult => result.status === 'rejected'); if (errors.length) throw new AggregateError(errors.map(result => result.reason), 'development gateway cleanup failed');
   };
   try {
-    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults); chat = new GatewayChat(loop, store.state, bus, { streaming: true, uploads, media, workspaceDefaults: defaults });
+    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults); chat = new GatewayChat(loop, store.state, bus, { modelCommands: new GatewayModelCommands(configuration, modelRuntime), streaming: true, uploads, media, workspaceDefaults: defaults });
     const skills = await GatewaySkills.create({ configuration, workspace: roots.workspaceRoot, builtinDirectory: fileURLToPath(new URL('../../resources/skills/', import.meta.url)), context, environment: {} });
     starPrompt = new GatewayStarPrompt(join(roots.configRoot, 'webui', 'star-prompt.json')); const reminder = starPrompt;
     detachStar = bus.on('turn_completed', async event => { const turn = event.context.metadata.webui_turn_id; if (event.outcome === 'completed' && event.context.channel === 'websocket' && typeof turn === 'string') { try { await reminder.completed(turn); } catch { console.warn('Could not persist WebUI invitation usage'); } } });

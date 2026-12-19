@@ -14,6 +14,9 @@ import type { SessionState } from '../session/state.ts';
 import { projectToolValue } from './tool-events.ts';
 import { GatewayResponseSources } from './response-sources.ts';
 import { gatewayUsage } from './usage.ts';
+import { commitModelCommand } from './model-command-display.ts';
+import { modelCommandArguments } from './model-command.ts';
+import type { GatewayModelCommands } from './model-command.ts';
 import { runtimeModelFrame, turnModelFrame } from './model-events.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 import { isPathWithin } from '../security/paths.ts';
@@ -25,7 +28,7 @@ type StreamTurn = { turn: string; generation: string; sequence: number; answer: 
 export type ChatPeer = { send(frame: ConfigObject): void };
 /** Development client adapter; the supplied loop/bus must be dedicated to this listener. */
 export class GatewayChat {
-  readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
+  readonly #modelCommands?: GatewayModelCommands; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
   readonly #operations = new Set<Promise<void>>(); readonly #detachPendingWork: () => void;
   readonly #connections = new Set<ChatPeer>(); readonly #subscribers = new Map<string, Set<ChatPeer>>();
   readonly #controls = new Set<string>();
@@ -35,8 +38,8 @@ export class GatewayChat {
   readonly #workspaceDefaults?: WorkspaceDefaults; readonly #draftScopes = new Map<string, ConfigObject>();
   readonly #barriers = new Map<string, () => void>(); readonly #detachModelEvents: () => void;
   #closed = false;
-  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
-    this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
+  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
+    this.#modelCommands = options.modelCommands; this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
     this.#workspaceDefaults = options.workspaceDefaults ? { ...options.workspaceDefaults, environment: { ...options.workspaceDefaults.environment } } : undefined;
     this.#detachPendingWork = bus.admission.registerPendingWork(() => this.#operations.size > 0);
     // This dedicated bus has one channel adapter; temporary streams share its outbound projection.
@@ -112,15 +115,15 @@ export class GatewayChat {
       return selected;
     } catch (error) { if (error instanceof WorkspaceScopeError || error instanceof GatewayReadError) throw new GatewayWorkspaceError(error.status, error.message); throw error; }
   }
-  dispatch(peer: ChatPeer, client: string, fallback: string, value: ConfigObject): Promise<void> {
-    const operation = this.#dispatch(peer, client, fallback, value).catch(error => {
+  dispatch(peer: ChatPeer, client: string, fallback: string, value: ConfigObject, authenticatedWebui = false): Promise<void> {
+    const operation = this.#dispatch(peer, client, fallback, value, authenticatedWebui).catch(error => {
       if (!(error instanceof GatewayWorkspaceError)) throw error;
       const chat = value.chat_id ?? fallback;
       peer.send({ event: 'error', detail: 'workspace_scope_rejected', reason: error.message, ...(value.type !== 'new_chat' && typeof chat === 'string' && websocketSessionKey(`websocket:${chat}`) ? { chat_id: chat } : {}), ...(typeof value.request_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.request_id) ? { request_id: value.request_id } : {}), ...(typeof value.turn_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.turn_id) ? { turn_id: value.turn_id } : {}) });
     }); this.#operations.add(operation);
     void operation.finally(() => this.#operations.delete(operation)).catch(() => {}); return operation;
   }
-  async #dispatch(peer: ChatPeer, client: string, fallback: string, value: ConfigObject): Promise<void> {
+  async #dispatch(peer: ChatPeer, client: string, fallback: string, value: ConfigObject, authenticatedWebui: boolean): Promise<void> {
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
     const type = value.type ?? 'message';
     if (type !== 'attach') { try { this.#bus.admission.check(); } catch (error) { if (error instanceof RuntimeMaintenanceError) throw new GatewayReadError(503, error.message); throw error; } }
@@ -206,14 +209,37 @@ export class GatewayChat {
       if (value.webui === true) peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false });
       else peer.send({ event: 'message', chat_id: chat, text: count || pending ? 'Stopped.' : 'No active task.' }); return;
     }
-    if (value.content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'command is not implemented');
+    const modelArgs = modelCommandArguments(value.content);
+    if (modelArgs !== null) {
+      if (!this.#modelCommands) throw new GatewayReadError(501, 'model command owner is not implemented');
+      if (references.length) throw new GatewayReadError(501, 'model command attachments are not implemented');
+      if (authenticatedWebui && value.webui === true && turn.startsWith('webui-system:')) throw new GatewayReadError(501, 'hidden model control is not implemented');
+    } else if (value.content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'command is not implemented');
     if (this.#active.has(chat) || this.#controls.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
     // Reserve before storage awaits so concurrent peers cannot admit two executions.
     this.attach(peer, chat);
     const controller = new AbortController(); this.#turnControllers.set(chat, controller);
-    const task = this.#execute(peer, client, chat, key, turn, value.content, references, controller.signal, requestedScope);
+    const task = modelArgs === null ? this.#execute(peer, client, chat, key, turn, value.content, references, controller.signal, requestedScope) : this.#executeModelCommand(peer, chat, key, turn, value.content, modelArgs, typeof value.locale === 'string' ? value.locale : undefined, controller.signal, requestedScope);
     this.#active.set(chat, task); void task.finally(() => { if (this.#active.get(chat) === task) this.#active.delete(chat); if (this.#turnControllers.get(chat) === controller) this.#turnControllers.delete(chat); }).catch(() => {});
     await task;
+  }
+  async #executeModelCommand(peer: ChatPeer, chat: string, key: string, turn: string, content: string, args: string, locale: string | undefined, signal: AbortSignal, requestedScope?: WorkspaceScope | null): Promise<void> {
+    signal.throwIfAborted(); const existing = await this.#state.read(key, signal);
+    if (existing && (!existing.policy.persist || existing.metadata.session_type !== undefined && existing.metadata.session_type !== 'conversation' || existing.metadata._webui_preset_draft)) throw new GatewayReadError(404, 'session not found');
+    if (existing && (existing.metadata.pending_user_turn || existing.metadata.runtime_checkpoint)) throw new GatewayReadError(501, 'model command during recovery is not implemented');
+    const scope = await this.#workspaceScope(existing ? existing.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat));
+    if (requestedScope && scope && requestedScope.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
+    const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT record FROM history_entries WHERE session_key=? AND json_extract(record,'$.kind')='input' AND json_extract(record,'$.content.input_id')=? LIMIT 1", [key, `user:${turn}`]), signal);
+    if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
+    const prepared = await this.#modelCommands!.prepare(existing?.metadata ?? {}, args, locale); signal.throwIfAborted();
+    if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
+    const session = existing ?? await this.#state.get(key, signal); if (scope) session.metadata.workspace_scope = scope.metadata();
+    const display = await commitModelCommand(this.#state, session, prepared, content, turn, signal); this.#draftScopes.delete(chat);
+    if (signal.aborted || this.#closed) return;
+    if (!existing) this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' });
+    peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false });
+    this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false }, peer);
+    this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); this.#broadcast(chat, { event: 'session_updated', scope: 'thread' });
   }
   async #execute(peer: ChatPeer, client: string, chat: string, key: string, turn: string, content: string, references: readonly string[], signal: AbortSignal, requestedScope?: WorkspaceScope | null): Promise<void> {
     if (signal.aborted) throw new GatewayReadError(409, 'chat turn cancelled before admission');

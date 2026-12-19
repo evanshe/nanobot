@@ -21,7 +21,7 @@ export class GatewayWebUI {
     if (frame.type === 'webui_request' && frame.action === 'temporary_chat.file_preview') { await this.#preview(peer, frame); return; }
     if (frame.type === 'webui_request') { peer.send(await this.#mutations.request(true, frame, { ...authority, peer })); return; }
     if (['new_temporary_chat', 'discard_temporary_chat'].includes(String(frame.type)) || typeof frame.chat_id === 'string' && this.#temporary.isTemporary(frame.chat_id)) { await this.#temporary.dispatch(peer, true, frame); return; }
-    await this.#chat.dispatch(peer, client, fallback, frame);
+    await this.#chat.dispatch(peer, client, fallback, frame, true);
   }
   async #preview(peer: ChatPeer, frame: ConfigObject): Promise<void> {
     const id = frame.request_id;

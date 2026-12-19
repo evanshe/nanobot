@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from nanobot.agent.loop import AgentLoop
+from nanobot.agent.model_presets import configured_model_presets
 from nanobot.agent.turn_delivery import TurnDeliveryFactory
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.manager import ChannelManager
@@ -38,6 +39,7 @@ async def main():
     config_path = root / "config.json"
     config = Config.model_validate({
         "agents": {"defaults": {"workspace": str(workspace), "model": "synthetic-model"}},
+        "modelPresets": args.get("modelPresets", {}),
         "tools": {"restrictToWorkspace": True},
         "channels": {"websocket": {"enabled": True, "host": "127.0.0.1", "port": 0, "path": "/ws", "tokenIssuePath": "/auth/token", "tokenIssueSecret": args["secret"], "websocketRequiresToken": True}},
     })
@@ -46,7 +48,7 @@ async def main():
     sessions = SessionManager(workspace, sessions_root=root / "state")
     provider = OpenAICompatProvider(api_key="synthetic-provider-key", api_base=args["providerBase"], default_model="synthetic-model")
     policy = WebuiTurnRoutePolicy(sessions)
-    loop = NoToolFixtureLoop(bus, provider, workspace, model="synthetic-model", restrict_to_workspace=True, session_manager=sessions, channels_config=config.channels, turn_delivery_factory=TurnDeliveryFactory(bus, route_policy=policy, route_admission=policy.admit))
+    loop = NoToolFixtureLoop(bus, provider, workspace, model="synthetic-model", model_presets=configured_model_presets(config), restrict_to_workspace=True, session_manager=sessions, channels_config=config.channels, turn_delivery_factory=TurnDeliveryFactory(bus, route_policy=policy, route_admission=policy.admit))
     manager = ChannelManager(config, bus, session_manager=sessions, config_path=config_path, webui_static_dist=False)
     coordinator = WebuiTurnCoordinator(bus=bus, sessions=sessions, schedule_background=no_background)
     with coordinator.connected():
