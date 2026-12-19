@@ -1,0 +1,49 @@
+import { createHash } from 'node:crypto';
+import { object } from '../config/decoder.ts';
+import type { ConfigObject, Json } from '../config/decoder.ts';
+import { RuntimeMaintenanceError } from '../bus/admission.ts';
+import type { GatewayChat } from './chat.ts';
+import { GatewayReadError } from './reads.ts';
+type Operation = { digest: string; task: Promise<ConfigObject>; completed: number | null };
+function canonical(value: Json): Json {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+  return value;
+}
+/** Internal trusted-WebUI request owner; deliberately not wired to the incomplete listener. */
+export class GatewayMutations {
+  readonly #chat: GatewayChat; readonly #hasAutomations: (key: string) => Promise<boolean>;
+  readonly #operations = new Map<string, Operation>();
+  readonly #now: () => number;
+  constructor(chat: GatewayChat, options: { hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
+  async request(trustedWebui: boolean, envelope: ConfigObject): Promise<ConfigObject> {
+    const request = envelope.request_id;
+    if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
+    const failure = (status: number, message: string): ConfigObject => ({ event: 'webui_response', request_id: request, ok: false, error: { status, message } });
+    if (!trustedWebui) return failure(403, 'access_denied');
+    const action = envelope.action, payload = envelope.payload;
+    if (typeof action !== 'string' || !/^[a-z][a-z0-9_.]{0,127}$/.test(action)) return failure(400, 'invalid WebUI mutation action');
+    if (!object(payload)) return failure(400, 'WebUI mutation payload must be an object');
+    const encoded = JSON.stringify(canonical(payload)); if (Buffer.byteLength(encoded) > 1024 * 1024) return failure(413, 'WebUI mutation payload is too large');
+    for (const [id, operation] of this.#operations) if (operation.completed !== null && this.#now() - operation.completed > 600) this.#operations.delete(id);
+    const digest = createHash('sha256').update(action + '\0' + encoded).digest('hex');
+    let operation = this.#operations.get(request);
+    if (operation && operation.digest !== digest) return failure(409, 'request_id was already used for a different WebUI mutation');
+    if (!operation) {
+      if (this.#operations.size >= 1024) return failure(503, 'too many retained WebUI operations');
+      const task = Promise.resolve().then(async (): Promise<ConfigObject> => {
+        try {
+          if (action !== 'session.delete') throw new GatewayReadError(501, 'WebUI mutation is not implemented');
+          if (Object.keys(payload).some(key => !['key', 'delete_automations'].includes(key)) || typeof payload.key !== 'string' || !payload.key.trim()) throw new GatewayReadError(400, 'invalid session delete request');
+          if (payload.delete_automations !== undefined && typeof payload.delete_automations !== 'boolean') throw new GatewayReadError(400, 'invalid delete_automations');
+          if (await this.#hasAutomations(payload.key)) throw new GatewayReadError(501, 'automation-aware deletion is not implemented');
+          return { event: 'webui_response', request_id: request, ok: true, result: await this.#chat.deleteSession(payload.key) };
+        } catch (error) { return failure(error instanceof GatewayReadError ? error.status : error instanceof RuntimeMaintenanceError ? 503 : 500, error instanceof GatewayReadError ? error.message : 'WebUI mutation failed'); }
+      });
+      operation = { digest, task, completed: null }; this.#operations.set(request, operation);
+      const owned = operation; void task.then(() => { owned.completed = this.#now(); });
+    }
+    return structuredClone(await operation.task);
+  }
+  async drain(): Promise<void> { await Promise.all([...this.#operations.values()].map(operation => operation.task)); }
+}

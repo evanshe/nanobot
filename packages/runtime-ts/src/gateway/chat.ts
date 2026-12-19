@@ -158,5 +158,21 @@ export class GatewayChat {
       this.#broadcast(chat, { event: 'turn_end', outcome, turn_id: turn, turn_seq: stream.sequence, turn_phase: 'complete' });
     } finally { this.#streams.delete(chat); }
   }
+  /** Internal mutation composition only; no public WebUI admission is enabled. */
+  async deleteSession(key: string): Promise<ConfigObject> {
+    if (!websocketSessionKey(key)) throw new GatewayReadError(404, 'session not found');
+    if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
+    const chat = key.slice('websocket:'.length);
+    if (this.#controls.has(chat)) throw new GatewayReadError(409, 'session control is active');
+    const release = this.#bus.admission.activity(); this.#controls.add(chat);
+    try {
+      const header = await this.#state.readHeader(key);
+      if (!header) return { deleted: false };
+      if (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
+      await this.#loop.stopSession(key, { expectedGeneration: header.generation });
+      await this.#active.get(chat);
+      return { deleted: await this.#state.delete(key, { expectedGeneration: header.generation }) };
+    } finally { this.#controls.delete(chat); release(); }
+  }
   async close(): Promise<void> { this.#closed = true; await Promise.allSettled([...this.#active.keys()].map(chat => this.#loop.stopSession(`websocket:${chat}`))); await Promise.allSettled([...this.#operations]); this.#controller.abort(); await this.#pump; this.#subscribers.clear(); }
 }
