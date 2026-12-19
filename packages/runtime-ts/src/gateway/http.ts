@@ -89,6 +89,10 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.providerModels(parsed.searchParams, controller.signal)); return;
         }
+        if (parsed.pathname === '/api/settings/mcp-presets') {
+          if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
+          jsonResponse(response, 200, await options.settings.mcpPresets()); return;
+        }
         if (parsed.pathname === '/api/settings/model-api') {
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.modelApi(parsed.searchParams)); return;

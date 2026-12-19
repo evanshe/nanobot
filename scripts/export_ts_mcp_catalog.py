@@ -1,0 +1,25 @@
+"""Export immutable, unconfigured MCP preset metadata without profiles or network."""
+import argparse
+import json
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+from nanobot.webui.mcp_presets import MCP_PRESETS
+from nanobot.webui.mcp_presets_api import _preset_payload, attach_mcp_runtime_snapshot
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--check", action="store_true")
+args = parser.parse_args()
+with patch.dict(os.environ, {}, clear=True):
+    value = attach_mcp_runtime_snapshot({
+        "presets": [_preset_payload(preset, {}) for preset in MCP_PRESETS],
+        "plugin_server_icons": {}, "proxy_configured": False, "installed_count": 0,
+    }, None)
+path = Path(__file__).resolve().parents[1] / "packages/runtime-ts/src/gateway/settings-mcp-catalog.json"
+encoded = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+if args.check:
+    if path.read_text() != encoded:
+        raise SystemExit("MCP metadata catalog is stale")
+else:
+    path.write_text(encoded)

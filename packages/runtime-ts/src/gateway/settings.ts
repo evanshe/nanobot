@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { settingsMcpPresets } from './settings-mcp.ts';
 import { saveConfig } from '../config/index.ts';
 import { updateSettingsAgent } from './settings-agent-update.ts';
 import { updateSettingsModelOrder } from './settings-model-order.ts';
@@ -78,6 +79,7 @@ export class GatewaySettings {
       return result;
     });
   }
+  mcpPresets(): Promise<ConfigObject> { return this.#configuration.run(settingsMcpPresets); }
   migrateModels(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
     if (Object.keys(payload).length) return Promise.reject(new GatewayReadError(400, 'model migration accepts no options'));
