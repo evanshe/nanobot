@@ -29,6 +29,7 @@ function strict(value: Json, schema: Shape, path: string): Json {
   return decode(value, { ...shape, 'x-strict': true });
 }
 function payload(data: ConfigObject): ConfigObject { return Object.fromEntries(paths.map(path => { const item = leaf(data, path); return [path, structuredClone(item.parent[item.key])]; })); }
+export const runtimeConfigPayload = payload;
 /** Low-level settings persistence only; a partial SettingsPayload is never returned to clients. */
 export class GatewayRuntimeSettings {
   readonly #configuration: GatewayConfiguration;
