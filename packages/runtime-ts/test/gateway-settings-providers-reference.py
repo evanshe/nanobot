@@ -12,7 +12,7 @@ from nanobot.webui.settings_contracts import MutationParams, WebUISettingsError
 args = json.load(sys.stdin)
 with patch.dict(os.environ, args["environment"], clear=True), patch("nanobot.webui.settings_system.COMMIT", args["commit"]), patch("nanobot.webui.settings_system.sandbox_settings_status", return_value=None), patch("nanobot.webui.settings_capabilities.read_webui_default_access_mode", return_value="default"), patch.object(settings_api, "__version__", "0.4.2"), patch.object(settings_api, "_oauth_provider_status", return_value={"configured": False, "account": None, "expires_at": None, "login_supported": False}):
     try:
-        handler = {"create": settings_api.create_provider_settings, "update": settings_api.update_provider_settings, "migrate": settings_api.migrate_model_configurations, "model-update": settings_api.update_model_configuration, "model-create": settings_api.create_model_configuration, "agent-update": settings_api.update_agent_settings}[args["action"]]
+        handler = {"create": settings_api.create_provider_settings, "update": settings_api.update_provider_settings, "migrate": settings_api.migrate_model_configurations, "model-update": settings_api.update_model_configuration, "model-create": settings_api.create_model_configuration, "model-delete": settings_api.delete_model_configuration, "agent-update": settings_api.update_agent_settings}[args["action"]]
         extra = {}
         store = None
         if args["action"] == "model-update" and args.get("database_directory"):
