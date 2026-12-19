@@ -9,6 +9,7 @@ import { newSession, SessionConflictError, localTimestamp } from '../session/rec
 import type { SessionRecord, SessionPolicy } from '../session/records.ts';
 import { SessionState } from '../session/state.ts';
 import { cloneRecoveryInbound, restoreRuntimeCheckpoint, restorePendingInterruption, discardRuntimeCheckpoint, runtimeCheckpointIsWellFormed, pendingFollowups } from '../session/recovery.ts';
+import { normalizeSessionMentionsMetadata } from '../session/mentions.ts';
 import { ContextBuilder } from './context.ts';
 import type { ContextOptions, RuntimeContextBlock } from './context.ts';
 import { AgentRunner } from './runner.ts';
@@ -38,6 +39,7 @@ function inputMetadata(message: InboundMessage): ConfigObject {
   const publicId = message.metadata.webui_turn_id;
   const result: ConfigObject = { timestamp: message.timestamp.toISOString(), input_id: typeof publicId === 'string' && publicId ? `user:${publicId}` : null };
   if (typeof publicId === 'string' && publicId) result.webui_turn_id = publicId;
+  const mentions = normalizeSessionMentionsMetadata(message.metadata.session_mentions); if (mentions.length) result.session_mentions = mentions;
   if (message.media.length) result.media = [...message.media];
   if (Array.isArray(message.metadata.local_media_paths)) result.local_media_paths = structuredClone(message.metadata.local_media_paths);
   return result;

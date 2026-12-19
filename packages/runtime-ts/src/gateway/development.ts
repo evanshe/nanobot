@@ -25,6 +25,8 @@ import { GatewayConfiguration } from './configuration.ts';
 import { GatewaySkills } from './skills.ts';
 import { GatewayChat } from './chat.ts';
 import { GatewayReads } from './reads.ts';
+import { GatewaySessionAccess } from './session-access.ts';
+import { sessionMentionsRuntimeContext } from '../session/mentions.ts';
 import { GatewayTemporaryChats } from './temporary.ts';
 import { GatewayMutations } from './mutations.ts';
 import { GatewayWebUI } from './webui.ts';
@@ -56,7 +58,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   const store = await openSessionStore({ workspace: roots.workspaceRoot, sessionsRoot: roots.stateRoot }), bus = new MessageBus<AgentRuntime>(), provider = new OpenAIChatProvider({ apiBase: endpoint.href.replace(/\/$/, ''), apiKey: options.apiKey, defaultModel: options.model, idleTimeoutMs: 5000, requestTimeoutMs: 10000 });
   const modelRuntime = new DevelopmentModelRuntime(modelBinding, provider);
   const defaults = { defaultWorkspace: roots.workspaceRoot, defaultRestrictToWorkspace: true, environment: {} }, context = new ContextBuilder(roots.workspaceRoot, { environment: {}, disabled: config.data.agents.defaults.disabledSkills });
-  const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory: join(roots.configRoot, 'runtime-data'), workspaceScopes: new WorkspaceScopeResolver(defaults), tools: { definitions: [], validate: () => ['development tools are disabled'], execute: async () => { throw new Error('development tools are disabled'); } }, runtimeForSession: async (session, message) => configuration.run(current => modelRuntime.resolve(current, { metadata: session.metadata, hasMedia: message.media.length > 0, environment: configuration.environment })), maxIterations: config.data.agents.defaults.maxToolIterations, maxToolResultChars: config.data.agents.defaults.maxToolResultChars, retry: { mode: config.data.agents.defaults.providerRetryMode } });
+  const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory: join(roots.configRoot, 'runtime-data'), workspaceScopes: new WorkspaceScopeResolver(defaults), tools: { definitions: [], validate: () => ['development tools are disabled'], execute: async () => { throw new Error('development tools are disabled'); } }, runtimeContext: async message => { const block = sessionMentionsRuntimeContext(message.metadata.session_mentions); return block ? [block] : []; }, runtimeForSession: async (session, message) => configuration.run(current => modelRuntime.resolve(current, { metadata: session.metadata, hasMedia: message.media.length > 0, environment: configuration.environment })), maxIterations: config.data.agents.defaults.maxToolIterations, maxToolResultChars: config.data.agents.defaults.maxToolResultChars, retry: { mode: config.data.agents.defaults.providerRetryMode } });
   let background: GatewayBackground | undefined, previews: GatewayFilePreviews | undefined, uploads: GatewayAttachments | undefined, media: GatewayMedia | undefined, chat: GatewayChat | undefined, gateway: GatewayHttp | undefined, webui: GatewayWebUI | undefined, starPrompt: GatewayStarPrompt | undefined, detachStar: (() => void) | undefined;
   const settle = async () => {
     const outcomes: PromiseSettledResult<unknown>[] = gateway ? await Promise.allSettled([gateway.close(), webui?.close(), background?.close()]) : await Promise.allSettled([webui?.close(), chat?.close(), background?.close(), uploads?.close(), media?.close(), previews?.close()]);
@@ -65,7 +67,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   };
   try {
     const modelCommands = new GatewayModelCommands(configuration, modelRuntime);
-    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults); chat = new GatewayChat(loop, store.state, bus, { modelCommands, streaming: true, uploads, media, workspaceDefaults: defaults });
+    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults); chat = new GatewayChat(loop, store.state, bus, { sessionAccess: new GatewaySessionAccess(store.state), modelCommands, streaming: true, uploads, media, workspaceDefaults: defaults });
     const skills = await GatewaySkills.create({ configuration, workspace: roots.workspaceRoot, builtinDirectory: fileURLToPath(new URL('../../resources/skills/', import.meta.url)), context, environment: {} });
     starPrompt = new GatewayStarPrompt(join(roots.configRoot, 'webui', 'star-prompt.json')); const reminder = starPrompt;
     detachStar = bus.on('turn_completed', async event => { const turn = event.context.metadata.webui_turn_id; if (event.outcome === 'completed' && event.context.channel === 'websocket' && typeof turn === 'string') { try { await reminder.completed(turn); } catch { console.warn('Could not persist WebUI invitation usage'); } } });

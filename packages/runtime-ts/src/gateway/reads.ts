@@ -1,3 +1,4 @@
+import { normalizeSessionMentionsMetadata } from '../session/mentions.ts';
 import type { GatewayMedia } from './media.ts';
 import { projectTraces } from './trace.ts';
 import { projectToolValue } from './tool-events.ts';
@@ -31,14 +32,14 @@ function decodeCursor(value: string): number {
 const eventForKind: Record<string, string> = { fork_boundary: 'fork_marker', input: 'user_message', answer: 'message', answer_segment: 'stream_end', reasoning: 'message', reasoning_segment: 'reasoning_end', progress: 'message', tool_activity: 'message', file_activity: 'file_edit', completion: 'turn_end', model_request: 'model_request', answer_fragment: 'delta', reasoning_fragment: 'reasoning_delta' };
 function projectFact(key: string, ordinal: number, position: number, fact: HistoryFact): ConfigObject {
   const event = eventForKind[fact.kind], content = fact.content;
-  if (!event || ['media_paths', 'media', 'media_urls', '_local_media', 'context_snapshot', 'source', 'session_message', 'cli_apps', 'mcp_presets', 'session_mentions'].some(name => Object.hasOwn(content, name)) || Object.hasOwn(content, 'context_graph') && event !== 'model_request' || content.transcript_incomplete === true) throw new GatewayReadError(501, 'history projection requires an unimplemented gateway interface');
+  if (!event || ['media_paths', 'media', 'media_urls', '_local_media', 'context_snapshot', 'source', 'session_message', 'cli_apps', 'mcp_presets'].some(name => Object.hasOwn(content, name)) || Object.hasOwn(content, 'context_graph') && event !== 'model_request' || content.transcript_incomplete === true || content.session_mentions !== undefined && event !== 'user_message') throw new GatewayReadError(501, 'history projection requires an unimplemented gateway interface');
   const chat = key.slice('websocket:'.length), identity = fact.kind === 'input' && typeof content.input_id === 'string' && content.input_id ? `input:${chat}:${content.input_id}` : `turn:${ordinal}:record:${position}`;
   const result: ConfigObject = { event, chat_id: chat, projection_id: `history-${createHash('sha256').update(`event\0${identity}`).digest('hex').slice(0, 20)}`, created_at_ms: fact.createdAtMs };
   if (fact.turnId) result.turn_id = fact.turnId;
   if (fact.phase && ['user', 'reasoning', 'activity', 'answer', 'complete'].includes(fact.phase)) result.turn_phase = fact.phase;
   if (fact.sequence !== null) result.turn_seq = fact.sequence;
   if (typeof content.input_id === 'string') result.input_id = content.input_id;
-  if (event === 'user_message') { result.text = typeof content.text === 'string' ? content.text : ''; result.starts_turn = true; }
+  if (event === 'user_message') { result.text = typeof content.text === 'string' ? content.text : ''; result.starts_turn = true; const mentions = normalizeSessionMentionsMetadata(content.session_mentions); if (mentions.length) result.session_mentions = mentions; }
   else if (['message', 'delta', 'stream_end', 'reasoning_delta', 'reasoning_end'].includes(event)) {
     if (typeof content.text === 'string' || event === 'message') result.text = typeof content.text === 'string' ? content.text : '';
     for (const name of ['stream_id', 'text_from_seq', 'response_input_ids', 'response_sources']) if (content[name] !== undefined) result[name] = content[name];

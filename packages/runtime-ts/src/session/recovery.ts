@@ -1,3 +1,4 @@
+import { normalizeSessionMentionsMetadata } from './mentions.ts';
 import { randomUUID } from 'node:crypto';
 import { InboundMessage } from '../bus/events.ts';
 import { object } from '../config/decoder.ts';
@@ -100,6 +101,7 @@ export function persistedMessage(message: ConfigObject): ConfigObject {
     if (Object.hasOwn(metadata, 'input_id')) entry.input_id = metadata.input_id;
     for (const key of ['timestamp', 'webui_turn_id']) if (typeof metadata[key] === 'string' && metadata[key]) entry[key] = metadata[key];
     for (const key of ['media', 'local_media_paths']) { const value = metadata[key]; if (Array.isArray(value)) entry[key] = value.filter((item): item is string => typeof item === 'string'); }
+    const mentions = normalizeSessionMentionsMetadata(metadata.session_mentions); if (mentions.length) entry.session_mentions = mentions;
     if (object(metadata.session_message)) entry.session_message = metadata.session_message;
     if (object(metadata.runtime_context)) entry._runtime_context = metadata.runtime_context;
   } else if (entry.role === 'assistant' && Object.hasOwn(metadata, 'response_input_ids')) entry.response_input_ids = metadata.response_input_ids;
