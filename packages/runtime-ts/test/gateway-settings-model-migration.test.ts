@@ -30,3 +30,34 @@ test('bound legacy model conversion matches Python complete payloads, preserves 
     t.diagnostic(`${compared} actual Python complete model-migration responses compared`);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test('applied inline legacy chains migrate like Python without changing execution generation', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-inline-migrate-')), workspace = join(directory, 'workspace'), root = fileURLToPath(new URL('../../../', import.meta.url)), options = { home: directory, userHome: directory, env: {}, timezone: 'UTC' }, binding = { providerBase: 'http://127.0.0.1:1/v1', apiKey: 'SYNTH_INLINE_MIGRATION_PRIVATE' }; await mkdir(workspace);
+  const { DevelopmentModelRuntime } = await import('../src/gateway/development-model-runtime.ts'), { developmentModelChainSnapshot } = await import('../src/gateway/development-model.ts');
+  let calls = 0, compared = 0; const runtime = new DevelopmentModelRuntime(binding, { async chatStream() { calls++; throw new Error('migration must not execute'); } });
+  try {
+    for (const namedPrimary of [false, true]) for (const variant of ['inherit', 'explicit', 'collision']) {
+      const path = join(directory, `${namedPrimary}-${variant}.json`), pythonPath = path + '.python', configuration = new GatewayConfiguration(path, options);
+      await configuration.run(async config => {
+        const d = config.data.agents.defaults; Object.assign(d, { workspace, timezone: 'UTC', timezoneMode: 'manual', model: 'namespace/primary', provider: 'openai', maxTokens: 1234, contextWindowTokens: 16000, temperature: 0.2, reasoningEffort: 'high', supportsImages: true });
+        config.data.providers.openai.apiBase = binding.providerBase; config.data.providers.openai.apiKey = binding.apiKey; config.data.transcription.enabled = false; config.data.tools.imageGeneration.enabled = false;
+        const preset = { model: 'named-primary', provider: 'openai', maxTokens: 55, temperature: 0.4, contextWindowTokens: 12000, supportsImages: false, reasoningEffort: 'low', codexFastMode: null, api: null, extraHeaders: null, extraBody: null, extraQuery: null };
+        config.data.modelPresets.Primary = preset; config.data.modelPresets.Existing = { ...preset, model: 'named-existing' }; if (namedPrimary) d.modelPreset = 'Primary';
+        const inline = { model: variant === 'collision' ? 'namespace/PRIMARY' : 'namespace/backup', provider: 'openai', supportsImages: true, maxTokens: null, contextWindowTokens: null, temperature: null, reasoningEffort: null, api: null, extraHeaders: null, extraBody: null, extraQuery: null };
+        d.fallbackModels = ['Existing', { ...inline, ...(variant === 'explicit' ? { maxTokens: 88, contextWindowTokens: 8000, temperature: 0, reasoningEffort: 'medium' } : {}) }, { ...inline }]; await saveConfig(config);
+      }); await writeFile(pythonPath, await readFile(path));
+      const settings = await GatewaySettings.create(configuration, { version: '0.4.2', commit: 'f'.repeat(40), activeProviderKeys: ['openai'], developmentModelRuntime: runtime });
+      const generation = async () => developmentModelChainSnapshot(await loadConfig(path, options), binding).candidates.map(({ runtimeId: _id, modelPreset: _selection, preset: _name, ...candidate }) => candidate);
+      const before = await generation();
+      async function compare() {
+        const child = spawn(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-settings-providers-reference.py', import.meta.url))], { cwd: directory, env: { PATH: '', HOME: directory, PYTHONPATH: root } }); let output = '', errors = ''; child.stdout.on('data', bytes => { output += bytes; }); child.stderr.on('data', bytes => { errors += bytes; }); child.stdin.end(JSON.stringify({ path: pythonPath, action: 'migrate', payload: {}, environment: {}, commit: 'f'.repeat(40) })); const [status] = await once(child, 'close'); assert.equal(status, 0, errors); const expected = JSON.parse(output); assert.equal(expected.status, 200); const actual = await settings.migrateModels({}); assert.deepEqual(actual, JSON.parse(JSON.stringify(expected.value).replaceAll(pythonPath, path))); assert.equal(actual.requires_restart, false); assert.equal(actual.model_call_order_editable, true); assert.doesNotMatch(JSON.stringify(actual), /SYNTH_INLINE_MIGRATION_PRIVATE/); compared++;
+      }
+      try {
+        const original = await readFile(path, 'utf8'), project = settings.project; settings.project = async () => { throw new Error('synthetic inline projection failure'); }; try { await assert.rejects(settings.migrateModels({}), /synthetic inline projection failure/); assert.equal(await readFile(path, 'utf8'), original); } finally { settings.project = project; }
+        await compare(); assert.deepEqual(await generation(), before); const stamp = await stat(path, { bigint: true }); await compare(); assert.equal((await stat(path, { bigint: true })).mtimeNs, stamp.mtimeNs);
+        const saved = await readFile(path, 'utf8'); await configuration.run(async config => { config.data.agents.defaults.fallbackModels = [{ model: 'unsupported', provider: 'anthropic', supportsImages: true, maxTokens: null, contextWindowTokens: null, temperature: null, reasoningEffort: null, api: null, extraHeaders: null, extraBody: null, extraQuery: null }]; await saveConfig(config); }); const unsupported = await readFile(path, 'utf8'); await assert.rejects(settings.migrateModels({}), error => error instanceof GatewayReadError && error.status === 501); assert.equal(await readFile(path, 'utf8'), unsupported); await writeFile(path, saved);
+      } finally { await settings.drain(); }
+    }
+    assert.equal(calls, 0); t.diagnostic(`${compared} actual Python complete inline migration/no-op responses compared; zero model calls`);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
