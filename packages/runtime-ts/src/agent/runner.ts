@@ -15,6 +15,11 @@ import { stripPythonWhitespace } from './skills.ts';
 import { stripThink } from '../session/records.ts';
 import prompts from './prompts.json' with { type: 'json' };
 
+function toolProgress(call: ChatToolCall, args: unknown, outcome?: AgentToolResult): ConfigObject {
+  const phase = !outcome ? 'start' : outcome.status === 'ok' ? 'end' : 'error';
+  const content = outcome?.content;
+  return { version: 1, phase, call_id: call.id, name: call.name, arguments: object(args) ? structuredClone(args) : {}, result: phase === 'end' ? content ?? null : null, error: phase === 'error' ? typeof content === 'string' && content.trim() ? content.trim() : outcome?.detail || 'Tool execution failed' : null, files: object(content) && Array.isArray(content.files) ? content.files : [], embeds: object(content) && Array.isArray(content.embeds) ? content.embeds : [] };
+}
 export interface AgentModel {
   chatStream(request: ChatRequest, callbacks?: ChatCallbacks, signal?: AbortSignal): Promise<ChatResponse>;
 }
@@ -165,14 +170,14 @@ export class AgentRunner {
               const errors = spec.tools.validate(call.name, structuredClone(args));
               if (errors.length) outcome = failure(`Error: Invalid parameters for tool '${call.name}': ${errors.join('; ')}`);
               else {
-                await events.emit({ kind: 'progress', content: '', toolEvents: [{ name: call.name, status: 'running' }] }, toolSignal);
+                await events.emit({ kind: 'progress', content: '', toolHint: true, toolEvents: [toolProgress(call, args)] }, toolSignal);
                 try { outcome = await spec.tools.execute(call.name, structuredClone(args), toolSignal); }
                 catch (error) { if (toolSignal.aborted) throw toolSignal.reason; outcome = failure(`Error: ${error instanceof Error ? error.name + ': ' + error.message : String(error)}`); }
               }
             }
           }
           settled.set(call.id, structuredClone(outcome));
-          await events.emit({ kind: 'progress', content: '', toolEvents: [{ name: call.name, status: outcome.status, detail: outcome.detail ?? String(outcome.content) }] }, toolSignal);
+          await events.emit({ kind: 'progress', content: '', toolEvents: [toolProgress(call, args, outcome)] }, toolSignal);
         };
         try {
           // Only explicitly safe adjacent calls share a batch. Every task stays

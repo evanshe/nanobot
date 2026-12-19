@@ -65,6 +65,12 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
           if (!options.reads) throw new GatewayReadError(503, 'session manager unavailable');
           jsonResponse(response, 200, await options.reads.sessions(controller.signal)); return;
         }
+        const trace = /^\/api\/sessions\/([^/]+)\/webui-thread\/trace-detail$/.exec(parsed.pathname);
+        if (trace) {
+          if (!options.reads) throw new GatewayReadError(503, 'session manager unavailable');
+          let key: string; try { key = decodeURIComponent(trace[1]); } catch { throw new GatewayReadError(400, 'invalid session key'); }
+          jsonResponse(response, 200, await options.reads.traceDetail(key, parsed.searchParams, controller.signal)); return;
+        }
         const thread = /^\/api\/sessions\/([^/]+)\/webui-thread$/.exec(parsed.pathname);
         if (thread) {
           if (!options.reads) throw new GatewayReadError(503, 'session manager unavailable');

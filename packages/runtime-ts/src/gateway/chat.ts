@@ -58,7 +58,7 @@ export class GatewayChat {
         stream.reasoningStart ??= stream.sequence + 1; stream.reasoning += event.content;
         await this.#fact(message.chatId, stream, 'reasoning_fragment', { event: 'reasoning_delta', text: event.content });
       } else if (event.kind === 'model_request' && event.phase !== 'started') await this.#endReasoning(message.chatId, stream);
-      else if (event.kind === 'progress' && event.toolEvents?.length) await this.#fact(message.chatId, stream, 'progress', { event: 'message', text: event.content, kind: 'progress', tool_events: projectToolValue(event.toolEvents) });
+      else if (event.kind === 'progress' && event.toolEvents?.length) await this.#fact(message.chatId, stream, event.toolHint ? 'tool_activity' : 'progress', { event: 'message', text: event.content, kind: event.toolHint ? 'tool_hint' : 'progress', tool_events: projectToolValue(event.toolEvents) });
       else if (event.kind === 'progress' && event.content && !event.reasoning) await this.#fact(message.chatId, stream, 'progress', { event: 'message', text: event.content, kind: 'progress' });
     } catch (error) { stream.error = error; await this.#loop.stopSession(`websocket:${message.chatId}`); }
   }

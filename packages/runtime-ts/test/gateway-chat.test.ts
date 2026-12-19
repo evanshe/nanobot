@@ -161,20 +161,45 @@ test('real client tool progress omits binary presentation data while retaining t
   const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), bus = new MessageBus<AgentRuntime>();
   let calls = 0, executions = 0; const modelInputs: string[] = [], binary = 'data:image/png;base64,U1lOVEhFVElD';
   const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace, { builtinSkillsDirectory: builtin }), dataDirectory: join(directory, 'data'), tools: {
-    definitions: [{ type: 'function', function: { name: 'synthetic', description: 'Synthetic local test result', parameters: { type: 'object', properties: {} } } }], validate: () => [], execute: async () => { executions++; return { status: 'ok', content: binary }; },
-  }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', maxTokens: 32, temperature: 0, contextWindowTokens: 10000, model: { chatStream: async request => {
+    definitions: [{ type: 'function', function: { name: 'synthetic', description: 'Synthetic local test result', parameters: { type: 'object', properties: {} } } }], validate: () => [], execute: async () => { executions++; return { status: 'ok', content: { binary, detail: 'synthetic '.repeat(5000) } }; },
+  }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', maxTokens: 32, temperature: 0, contextWindowTokens: 100000, model: { chatStream: async request => {
     modelInputs.push(JSON.stringify(request.messages)); calls++;
     return calls === 1 ? { ...response(''), finish_reason: 'tool_calls', tool_calls: [{ id: 'synthetic:1', name: 'synthetic', arguments: {}, extra_content: null, provider_specific_fields: null, function_provider_specific_fields: null }] } : response('synthetic tool answer');
   } } }) });
   const chat = new GatewayChat(loop, store.state, bus, { streaming: true }), gateway = await startGatewayHttp({ secret: 'synthetic', version: 'same-release', chat, reads: new GatewayReads(store.state, { defaultWorkspace: workspace, defaultRestrictToWorkspace: true }) });
+  let stopped = false;
   try {
     const client = await connect(gateway.url), owner = await connect(gateway.url, 'synthetic', true);
     client.send({ type: 'message', content: 'synthetic tool input' }); await client.next('message_accepted');
     const running = await client.next('message'), completed = await client.next('message');
-    assert.equal(running.kind, 'progress'); assert.deepEqual(running.tool_events, [{ name: 'synthetic', status: 'running' }]);
-    assert.deepEqual(completed.tool_events, [{ name: 'synthetic', status: 'ok', detail: '[binary content omitted from WebUI]' }]);
+    assert.equal(running.kind, 'tool_hint'); assert.equal((running.tool_events as ConfigObject[])[0].phase, 'start'); assert.equal((running.tool_events as ConfigObject[])[0].call_id, 'synthetic:1');
+    const finished = (completed.tool_events as ConfigObject[])[0]; assert.equal(finished.phase, 'end'); assert.equal((finished.result as ConfigObject).binary, '[binary content omitted from WebUI]');
     assert.equal((await client.next('stream_end')).text, 'synthetic tool answer'); assert.equal((await client.next('turn_end')).outcome, 'completed');
     assert.equal(executions, 1); assert.equal(calls, 2); assert.match(modelInputs[1], /data:image\/png;base64,U1lOVEhFVElD/);
-    const thread = await fetch(`${gateway.url}/api/sessions/${encodeURIComponent('websocket:' + client.ready.chat_id)}/webui-thread`, { headers: { Authorization: `Bearer ${owner.token.api_token}` } }); assert.equal(thread.status, 501);
-  } finally { await gateway.close(); await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
+    const key = 'websocket:' + client.ready.chat_id, path = `${gateway.url}/api/sessions/${encodeURIComponent(key)}/webui-thread`, headers = { Authorization: `Bearer ${owner.token.api_token}` };
+    const thread = await fetch(path, { headers }); assert.equal(thread.status, 200); const history = await thread.json();
+    const activity = history.events.find((event: ConfigObject) => event.trace_detail); assert.ok(activity); assert.equal(activity.tool_events, undefined); assert.deepEqual(activity.projection_receipts, [{ turn_id: history.completed_turn_ids[0], ranges: [[2, 3]] }]);
+    const ref = activity.trace_detail.ref;
+    const detail = await (await fetch(path + '/trace-detail?ref=' + encodeURIComponent(ref), { headers })).json(); assert.equal(detail.events.length, 2);
+    const { spawn } = await import('node:child_process'); const { fileURLToPath } = await import('node:url'); const root = fileURLToPath(new URL('../../../', import.meta.url));
+    async function expected(trace_ref?: string) {
+      const child = spawn(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-read-reference.py', import.meta.url))], { cwd: root, env: { ...process.env, PYTHONPATH: root } });
+      let output = '', errors = ''; child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { errors += data; }); child.stdin.end(JSON.stringify({ database: join(store.location.sessionsDirectory, 'sessions.sqlite3'), key, ...(trace_ref ? { trace_ref } : {}) }));
+      const [status] = await once(child, 'close'); assert.equal(status, 0, errors); return JSON.parse(output);
+    }
+    const { workspace_scope: _scope, ...projected } = history; assert.deepEqual(projected, await expected()); assert.deepEqual(detail, await expected(ref));
+    assert.equal((await fetch(path + '/trace-detail', { headers })).status, 400); assert.equal((await fetch(path + '/trace-detail?ref=bad', { headers })).status, 404);
+    assert.equal((await fetch(path + '/trace-detail?ref=' + encodeURIComponent(ref))).status, 401);
+    const reconnect = await connect(gateway.url); reconnect.send({ type: 'attach', chat_id: String(client.ready.chat_id) }); await reconnect.next('attached'); assert.deepEqual(await (await fetch(path, { headers })).json(), history); assert.equal(calls, 2);
+    await gateway.close(); await loop.close(); await store.close(); stopped = true;
+    const reopened = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') });
+    const restarted = await startGatewayHttp({ secret: 'synthetic', version: 'same-release', reads: new GatewayReads(reopened.state, { defaultWorkspace: workspace, defaultRestrictToWorkspace: true }) });
+    try {
+      const freshOwner = await connect(restarted.url, 'synthetic', true), freshHeaders = { Authorization: `Bearer ${freshOwner.token.api_token}` }, freshPath = `${restarted.url}/api/sessions/${encodeURIComponent(key)}/webui-thread`;
+      assert.deepEqual(await (await fetch(freshPath, { headers: freshHeaders })).json(), history);
+      assert.deepEqual(await (await fetch(freshPath + '/trace-detail?ref=' + encodeURIComponent(ref), { headers: freshHeaders })).json(), detail); assert.equal(calls, 2);
+    } finally { await restarted.close(); await reopened.close(); }
+
+
+  } finally { if (!stopped) { await gateway.close(); await loop.close(); await store.close(); } await rm(directory, { recursive: true, force: true }); }
 });

@@ -1,3 +1,5 @@
+import { projectTraces } from './trace.ts';
+import { projectToolValue } from './tool-events.ts';
 import { createHash } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
@@ -25,7 +27,7 @@ function decodeCursor(value: string): number {
 const eventForKind: Record<string, string> = { fork_boundary: 'fork_marker', input: 'user_message', answer: 'message', answer_segment: 'stream_end', reasoning: 'message', reasoning_segment: 'reasoning_end', progress: 'message', tool_activity: 'message', file_activity: 'file_edit', completion: 'turn_end', model_request: 'model_request', answer_fragment: 'delta', reasoning_fragment: 'reasoning_delta' };
 function projectFact(key: string, ordinal: number, position: number, fact: HistoryFact): ConfigObject {
   const event = eventForKind[fact.kind], content = fact.content;
-  if (!event || ['media_paths', 'media', 'media_urls', '_local_media', 'context_graph', 'context_snapshot', 'tool_events', 'source', 'session_message', 'cli_apps', 'mcp_presets', 'session_mentions'].some(name => Object.hasOwn(content, name)) || content.transcript_incomplete === true) throw new GatewayReadError(501, 'history projection requires an unimplemented gateway interface');
+  if (!event || ['media_paths', 'media', 'media_urls', '_local_media', 'context_graph', 'context_snapshot', 'source', 'session_message', 'cli_apps', 'mcp_presets', 'session_mentions'].some(name => Object.hasOwn(content, name)) || content.transcript_incomplete === true) throw new GatewayReadError(501, 'history projection requires an unimplemented gateway interface');
   const chat = key.slice('websocket:'.length), identity = fact.kind === 'input' && typeof content.input_id === 'string' && content.input_id ? `input:${chat}:${content.input_id}` : `turn:${ordinal}:record:${position}`;
   const result: ConfigObject = { event, chat_id: chat, projection_id: `history-${createHash('sha256').update(`event\0${identity}`).digest('hex').slice(0, 20)}`, created_at_ms: fact.createdAtMs };
   if (fact.turnId) result.turn_id = fact.turnId;
@@ -37,6 +39,10 @@ function projectFact(key: string, ordinal: number, position: number, fact: Histo
     if (typeof content.text === 'string' || event === 'message') result.text = typeof content.text === 'string' ? content.text : '';
     for (const name of ['stream_id', 'text_from_seq', 'response_input_ids', 'response_sources']) if (content[name] !== undefined) result[name] = content[name];
     for (const name of ['resuming', 'merge_next', 'side_channel']) if (content[name] === true) result[name] = true;
+    if (Array.isArray(content.tool_events)) {
+      const tools = content.tool_events.filter(item => object(item) && ['start', 'end', 'error'].includes(String(item.phase)) && (typeof item.name === 'string' || object(item.function) && typeof item.function.name === 'string'));
+      if (tools.length) result.tool_events = projectToolValue(tools);
+    }
     if (content.render_as === 'text') result.render_as = 'text';
     if (['reasoning', 'progress', 'tool_activity'].includes(fact.kind)) result.kind = fact.kind === 'tool_activity' ? 'tool_hint' : fact.kind;
   } else if (event === 'file_edit') result.edits = Array.isArray(content.edits) ? content.edits.filter(object) : [];
@@ -87,6 +93,19 @@ export class GatewayReads {
     sessions.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
     return { sessions };
   }
+  async traceDetail(key: string, query: URLSearchParams, signal?: AbortSignal): Promise<ConfigObject> {
+    if (!websocketSessionKey(key)) throw new GatewayReadError(404, 'session not found');
+    const ref = query.get('ref'); if (!ref) throw new GatewayReadError(400, 'missing trace detail ref');
+    const parsed = /^(\d{1,12})\.(history-[0-9a-f]{20})$/.exec(ref); if (!parsed) throw new GatewayReadError(404, 'trace detail not found');
+    return this.#state.snapshot(async snapshot => {
+      const row = (await snapshot.all('SELECT metadata FROM sessions WHERE key=?', [key]))[0]; if (!row) throw new GatewayReadError(404, 'session not found');
+      const metadata = parseObject(row.metadata); if (metadata.session_type !== undefined && metadata.session_type !== 'conversation' || metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
+      const reader = new HistoryReader(snapshot, key), ordinal = Number(parsed[1]), turn = (await reader.turns({ after: ordinal, before: ordinal + 1 }))[0];
+      if (!turn || turn.recordCount > 4000 || turn.byteCount > 20 * 1024 * 1024) throw new GatewayReadError(404, 'trace detail not found');
+      const entries = await reader.readEntries(ordinal), projected = projectTraces(compactCompletedStreams(entries.map(([position, fact]) => projectFact(key, ordinal, position, fact))), ordinal);
+      const detail = projected.details.get(ref); if (!detail) throw new GatewayReadError(404, 'trace detail not found'); return detail;
+    }, signal);
+  }
   async thread(key: string, query: URLSearchParams, signal?: AbortSignal): Promise<ConfigObject> {
     if (!websocketSessionKey(key)) throw new GatewayReadError(404, 'session not found');
     const rawLimit = query.get('limit');
@@ -106,7 +125,7 @@ export class GatewayReads {
       for (const turn of await reader.turns({ before: before === undefined ? total : Math.min(before, total), after: after ?? 0, reverse: after === undefined })) {
         if (records + turn.recordCount > 4000 || bytes + turn.byteCount > 20 * 1024 * 1024) throw new GatewayReadError(501, 'fragmented history paging is not implemented');
         if (await reader.hasMissingInputReferences(turn.ordinal) || turn.userCount === 0 && await reader.hasNavigationAnswer(turn.ordinal)) throw new GatewayReadError(501, 'canonical history backfill is not implemented');
-        const entries = await reader.readEntries(turn.ordinal), events = compactCompletedStreams(entries.map(([position, fact]) => projectFact(key, turn.ordinal, position, fact)));
+        const entries = await reader.readEntries(turn.ordinal), events = projectTraces(compactCompletedStreams(entries.map(([position, fact]) => projectFact(key, turn.ordinal, position, fact))), turn.ordinal).events;
         selected.push({ turn, events }); records += turn.recordCount; bytes += turn.byteCount; count += Math.max(1, events.length);
         if (count >= limit) break;
       }
