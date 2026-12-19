@@ -3,6 +3,7 @@ import type { AgentEvent } from '../bus/index.ts';
 import type { ChatCallbacks, ChatRequest, ChatResponse } from '../provider/chat.ts';
 import type { ChatUsage } from '../provider/values.ts';
 import { chatFailure, ChatTransportError } from '../provider/errors.ts';
+import { containsImageInput, replaceReplayedImages, unsupportedImageResponse } from '../provider/image-input.ts';
 import { AgentContextGovernor } from './governor.ts';
 import { agentErrorKind, RetryingAgentModel } from './retry.ts';
 import type { AgentRetryOptions } from './retry.ts';
@@ -23,7 +24,7 @@ export function shouldFallback(response: ChatResponse): boolean {
   if (response.error_should_retry === true || status !== undefined && status !== null && ([408, 409, 429].includes(status) || status >= 500 && status <= 599) || fallbackKinds.includes(kind)) return true;
   return [...structured, text].some(value => fallbackTokens.some(token => value.includes(token)));
 }
-export type FallbackCandidate = Readonly<{ model: AgentModel; provider: string; modelName: string; preset: string; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string }>;
+export type FallbackCandidate = Readonly<{ model: AgentModel; provider: string; modelName: string; preset: string; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; supportsImages?: boolean }>;
 type Terminal = { status?: Extract<AgentEvent, { kind: 'retry_status' }>; message?: Extract<AgentEvent, { kind: 'retry_wait' }> };
 function mergeUsage(left: ChatUsage | null, right: ChatUsage): ChatUsage {
   if (!left) return { ...right };
@@ -55,8 +56,12 @@ export class FallbackAgentModel implements AgentModel {
     const resetStream = async () => { streamed = false; if (recover) await recover(); else suppressContent = true; };
     const emitTerminal = async (terminal: Terminal) => { if (options.terminalEvents === false) return; if (terminal.message) await events.emit(terminal.message, signal); if (terminal.status) await events.emit(terminal.status, signal); };
     const finish = (response: ChatResponse): ChatResponse => ({ ...response, request_count: attempts, usage: usage ? { ...usage, request_count: attempts, context_tokens: response.usage?.context_tokens ?? usage.context_tokens } : null });
+    const textMessages = replaceReplayedImages(request.messages), freshImages = containsImageInput(textMessages);
     for (const [index, candidate] of this.#candidates.entries()) {
       signal.throwIfAborted();
+      const supportsImages = candidate.supportsImages !== false, messages = supportsImages ? request.messages : textMessages;
+      if (index > 0 && freshImages && !supportsImages) continue;
+      if (index === 0 && !supportsImages && containsImageInput(messages)) { last = unsupportedImageResponse(); continue; }
       if (index === 0 && this.#failures >= 3 && this.#trippedAt !== null && this.#clock() - this.#trippedAt < 60000) continue;
       if (index > 0 && streamed) { if (last?.error_kind === 'timeout') await resetStream(); else break; }
       if (index > 0 && lastTerminal.status) await events.emit({ ...lastTerminal.status, state: 'cleared', nextRetryAt: null }, signal);
@@ -68,7 +73,7 @@ export class FallbackAgentModel implements AgentModel {
       });
       const counted: AgentModel = { chatStream: async (wire, deltas, abort) => { signal.throwIfAborted(); attempts++; const response = await candidate.model.chatStream(wire, deltas, abort); if (response.usage) usage = mergeUsage(usage, response.usage); return response; } };
       const model = new RetryingAgentModel(counted, { ...options, mode: 'standard', events: candidateEvents, ...(recover ? { onStreamRecover: resetStream } : {}) });
-      const wire: ChatRequest = { ...structuredClone(request), model: candidate.modelName, max_tokens: candidate.maxTokens, temperature: candidate.temperature }; delete wire.reasoning_effort; if (candidate.reasoningEffort !== undefined) wire.reasoning_effort = candidate.reasoningEffort;
+      const wire: ChatRequest = { ...structuredClone(request), messages: structuredClone([...messages]), model: candidate.modelName, max_tokens: candidate.maxTokens, temperature: candidate.temperature }; delete wire.reasoning_effort; if (candidate.reasoningEffort !== undefined) wire.reasoning_effort = candidate.reasoningEffort;
       try { new AgentContextGovernor(wire.messages, { contextWindowTokens: candidate.contextWindowTokens, maxTokens: candidate.maxTokens, maxToolResultChars: 65536 }).ensureFits([...wire.messages], wire.tools ?? []); }
       catch (error) { last = chatFailure(new ChatTransportError(error instanceof Error ? error.message : String(error), { kind: 'context_length', shouldRetry: false })); if (index === 0) return finish(last); continue; }
       last = await model.chatStream(wire, { ...callbacks, ...(callbacks.onContentDelta ? { onContentDelta: async (content: string, abort: AbortSignal) => { if (content) streamed = true; if (!suppressContent) await callbacks.onContentDelta!(content, abort); } } : {}) }, signal); signal.throwIfAborted(); if (index) last = { ...last, is_fallback: true };
