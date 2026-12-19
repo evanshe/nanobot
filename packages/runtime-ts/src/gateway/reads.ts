@@ -2,6 +2,7 @@ import type { GatewayMedia } from './media.ts';
 import { projectTraces } from './trace.ts';
 import { projectToolValue } from './tool-events.ts';
 import { inlineContextGraph } from './context-graph.ts';
+import { sessionContextPayload } from './session-context.ts';
 import { createHash } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
@@ -111,6 +112,12 @@ export class GatewayReads {
     }
     sessions.sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
     return { sessions };
+  }
+  async context(key: string, signal?: AbortSignal): Promise<ConfigObject> {
+    if (!websocketSessionKey(key)) throw new GatewayReadError(404, 'session not found');
+    const session = await this.#state.read(key, signal);
+    if (!session || !session.policy.persist || session.metadata._webui_preset_draft || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation') throw new GatewayReadError(404, 'session not found');
+    return sessionContextPayload(session);
   }
   async traceDetail(key: string, query: URLSearchParams, signal?: AbortSignal): Promise<ConfigObject> {
     if (!websocketSessionKey(key)) throw new GatewayReadError(404, 'session not found');

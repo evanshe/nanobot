@@ -57,7 +57,7 @@ export function estimateAgentMessageBytes(message: ConfigObject): number {
   if (typeof message.reasoning_content === 'string' && message.reasoning_content) parts.push(message.reasoning_content);
   return Math.max(4, Buffer.byteLength(parts.join('\n')) + 4);
 }
-export type AgentHistoryOptions = { dataDirectory: string; maxMessages?: number; maxTokens?: number; extendToUser?: boolean; includeRuntimeContext?: boolean; view?: 'model' | 'text' | 'public'; estimateMessageTokens?: (message: ConfigObject) => number; signal?: AbortSignal };
+export type AgentHistoryOptions = { dataDirectory: string; maxMessages?: number; maxTokens?: number; extendToUser?: boolean; includeRuntimeContext?: boolean; preserveNullContent?: boolean; view?: 'model' | 'text' | 'public'; estimateMessageTokens?: (message: ConfigObject) => number; signal?: AbortSignal };
 export async function sessionModelHistory(session: SessionRecord, options: AgentHistoryOptions): Promise<ConfigObject[]> {
   const replayable = session.messages.slice(session.lastArchived), max = options.maxMessages ?? 0; let start = max > 0 ? Math.max(0, replayable.length - max) : 0;
   if (max > 0 && options.extendToUser && replayable.length > max && !replayable.slice(start).some(message => message.role === 'user')) {
@@ -69,7 +69,7 @@ export async function sessionModelHistory(session: SessionRecord, options: Agent
   const view = options.includeRuntimeContext === false ? 'public' : options.view ?? 'model', includeContext = view !== 'public', result: ConfigObject[] = [];
   for (const source of sliced) {
     if (source._command || hiddenHistory(source) && source.content === SUMMARY_CONTINUATION) continue;
-    const hasContext = object(source._runtime_context), message = includeContext ? source : publicHistoryMessage(source); let content = message.content ?? '';
+    const hasContext = object(source._runtime_context), message = includeContext ? source : publicHistoryMessage(source); let content = options.preserveNullContent && message.content === null ? null : message.content ?? '';
     if (message.role === 'user' && view !== 'model' && Array.isArray(content)) content = content.map(block => object(block) && ['image_url', 'image_attachment'].includes(String(block.type)) ? { type: 'text', text: '[image]' } : block);
     if (includeContext && !hasContext && message.role === 'user' && Array.isArray(message.cli_apps) && message.cli_apps.length && typeof content === 'string') {
       const lines = message.cli_apps.slice(0, 8).filter(object).map(item => {
