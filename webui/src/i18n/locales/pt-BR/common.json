@@ -612,6 +612,7 @@
       },
       "numberError": "Digite um número válido dentro do intervalo permitido.", "activeModel": "Usar o modelo ativo", "none": "Nenhum",
       "auto": "Automático", "manual": "Manual", "standard": "Padrão", "persistent": "Contínuo",
+      "featureUnavailable": "Este gateway não oferece suporte a este recurso.",
       "unavailable": "Atualize o gateway para editar estas configurações.", "advancedOptions": "Opções avançadas"
     },
     "backToChat": "Voltar para a conversa",

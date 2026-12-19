@@ -612,6 +612,7 @@
       },
       "numberError": "許可された範囲内の有効な数値を入力してください。", "activeModel": "現在のモデルを使用", "none": "なし",
       "auto": "自動", "manual": "手動", "standard": "標準", "persistent": "継続",
+      "featureUnavailable": "このゲートウェイはこの機能に対応していません。",
       "unavailable": "これらの設定を編集するにはゲートウェイを更新してください。", "advancedOptions": "詳細オプション"
     },
     "backToChat": "チャットに戻る",

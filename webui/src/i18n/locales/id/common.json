@@ -612,6 +612,7 @@
       },
       "numberError": "Masukkan angka yang valid dalam rentang yang diizinkan.", "activeModel": "Gunakan model aktif", "none": "Tidak ada",
       "auto": "Otomatis", "manual": "Manual", "standard": "Standar", "persistent": "Terus-menerus",
+      "featureUnavailable": "Gateway ini tidak mendukung fitur ini.",
       "unavailable": "Perbarui gateway untuk mengedit pengaturan ini.", "advancedOptions": "Opsi lanjutan"
     },
     "backToChat": "Kembali ke chat",

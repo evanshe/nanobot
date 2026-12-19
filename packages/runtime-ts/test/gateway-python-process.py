@@ -2,8 +2,11 @@
 import asyncio
 import inspect
 import json
+import socket
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from nanobot.agent.loop import AgentLoop
@@ -30,6 +33,35 @@ def no_background(awaitable):
 
 async def main():
     args = json.loads(await asyncio.to_thread(sys.stdin.readline))
+    network_guards = ExitStack()
+    denied_network = []
+    if args.get("denyExternalNetwork"):
+        original_connect = socket.socket.connect
+        original_connect_ex = socket.socket.connect_ex
+        original_resolve = socket.getaddrinfo
+
+        def checked_address(connection, address):
+            if connection.family in (socket.AF_INET, socket.AF_INET6) and address[0] not in {"127.0.0.1", "::1", "localhost"}:
+                denied_network.append("connect")
+                raise OSError("external network is disabled in this isolated fixture")
+
+        def guarded_connect(connection, address):
+            checked_address(connection, address)
+            return original_connect(connection, address)
+
+        def guarded_connect_ex(connection, address):
+            checked_address(connection, address)
+            return original_connect_ex(connection, address)
+
+        def guarded_resolve(host, *positional, **keywords):
+            if host not in {None, "127.0.0.1", "::1", "localhost", b"127.0.0.1", b"::1", b"localhost"}:
+                denied_network.append("resolve")
+                raise socket.gaierror("external DNS is disabled in this isolated fixture")
+            return original_resolve(host, *positional, **keywords)
+
+        network_guards.enter_context(patch.object(socket.socket, "connect", guarded_connect))
+        network_guards.enter_context(patch.object(socket.socket, "connect_ex", guarded_connect_ex))
+        network_guards.enter_context(patch.object(socket, "getaddrinfo", guarded_resolve))
     base = urlsplit(args["providerBase"])
     assert base.scheme == "http" and base.hostname == "127.0.0.1"
     root = Path(args["root"]).resolve()
@@ -73,6 +105,9 @@ async def main():
             await loop.aclose()
             await provider.aclose()
             await sessions.state.aclose()
+            network_guards.close()
+            if args.get("denyExternalNetwork"):
+                print(json.dumps({"event": "network_summary", "denied": len(denied_network), "external_sends": 0}), flush=True)
 
 
 asyncio.run(main())

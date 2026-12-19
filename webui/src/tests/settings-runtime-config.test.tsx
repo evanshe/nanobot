@@ -1,6 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { NanobotClient } from "@/lib/nanobot-client";
+import { useRuntimeConfigSettings } from "@/components/settings/system/RuntimeConfigSettings";
 import { RUNTIME_CONFIG_FIELDS, RUNTIME_CONFIG_GROUPS } from "@/components/settings/system/runtime-config-fields";
 import runtimeConfigKeys from "../../../tests/webui/fixtures/runtime-config-keys.json";
 import { TimezonePicker } from "@/components/settings/shared/TimezonePicker";
@@ -96,6 +98,37 @@ describe("Runtime configuration settings", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Memory consolidation" }));
     await waitFor(() => expect(requestMutationMock).toHaveBeenCalledWith("settings.runtime_config.update", { values: { "agents.defaults.dream.enabled": false } }, 20_000));
     await waitFor(() => expect(screen.getByRole("switch", { name: "Memory consolidation" })).not.toBeChecked());
+  });
+
+  it("disables Dream without its named capability while preserving the read-only config", () => {
+    const payload = runtimeSettings();
+    renderSettingsView({ initialSection: "memory", initialSettings: payload, webuiCapabilities: [] });
+    const control = screen.getByRole("switch", { name: "Memory consolidation" });
+    expect(control).toBeDisabled();
+    expect(control).toBeChecked();
+    expect(screen.getByText("This gateway does not support this feature.")).toBeVisible();
+    fireEvent.click(control);
+    expect(requestMutationMock).not.toHaveBeenCalled();
+    expect(payload.runtime_config!["agents.defaults.dream.enabled"]).toBe(true);
+  });
+
+  it("guards Dream requests after capability removal and still saves only changed non-Dream fields", async () => {
+    const payload = runtimeSettings(), client = new NanobotClient({ url: "ws://fixture.invalid/ws", reconnect: false });
+    const updated: SettingsPayload = { ...payload, runtime_config: { ...payload.runtime_config, "agents.defaults.max_tool_iterations": 9 } };
+    const request = vi.spyOn(client, "requestMutation").mockResolvedValue(updated), apply = vi.fn();
+    const dream = RUNTIME_CONFIG_FIELDS.find(field => field.path === "agents.defaults.dream.enabled")!;
+    const normal = RUNTIME_CONFIG_FIELDS.find(field => field.path === "agents.defaults.max_tool_iterations")!;
+    const { result, rerender } = renderHook(({ supported }) => useRuntimeConfigSettings(payload, client, apply, { dreamSupported: supported }), { initialProps: { supported: true } });
+    act(() => result.current.change(dream, false));
+    rerender({ supported: false });
+    await act(async () => { await result.current.save("memory", { [dream.path]: false }); });
+    expect(request).not.toHaveBeenCalled();
+    act(() => result.current.change(dream, false));
+    await act(async () => { await result.current.save("execution", { [normal.path]: "9" }); });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith("settings.runtime_config.update", { values: { "agents.defaults.max_tool_iterations": 9 } }, 20_000);
+    expect(apply).toHaveBeenCalledWith(updated, { preserveAgentForm: true, preserveCapabilityForms: true });
+    expect(updated.runtime_config!["agents.defaults.dream.enabled"]).toBe(true);
   });
 
   it("explains unavailable memory settings instead of rendering a blank page", () => {

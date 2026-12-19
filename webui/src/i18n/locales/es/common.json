@@ -612,6 +612,7 @@
       },
       "numberError": "Introduce un número válido dentro del rango permitido.", "activeModel": "Usar el modelo activo", "none": "Ninguno",
       "auto": "Automático", "manual": "Manual", "standard": "Estándar", "persistent": "Continuo",
+      "featureUnavailable": "Esta puerta de enlace no admite esta función.",
       "unavailable": "Actualiza la pasarela para editar estos ajustes.", "advancedOptions": "Opciones avanzadas"
     },
     "backToChat": "Volver al chat",

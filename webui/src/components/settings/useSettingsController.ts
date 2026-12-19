@@ -155,7 +155,7 @@ export function useSettingsController({
     [onSettingsChange],
   );
 
-  const runtimeConfigState = useRuntimeConfigSettings(settings, client, applyPayload);
+  const runtimeConfigState = useRuntimeConfigSettings(settings, client, applyPayload, { dreamSupported: webuiCapabilities.includes("webui.dream.v1") });
 
   const closeProviderOAuthFlow = useCallback((cancelPending = true) => {
     const flow = providerOAuthFlowRef.current;

@@ -612,6 +612,7 @@
       },
       "numberError": "Nhập số hợp lệ trong phạm vi cho phép.", "activeModel": "Dùng mô hình hiện tại", "none": "Không có",
       "auto": "Tự động", "manual": "Thủ công", "standard": "Tiêu chuẩn", "persistent": "Liên tục",
+      "featureUnavailable": "Cổng này không hỗ trợ tính năng này.",
       "unavailable": "Cập nhật gateway để chỉnh sửa các cài đặt này.", "advancedOptions": "Tùy chọn nâng cao"
     },
     "backToChat": "Quay lại chat",

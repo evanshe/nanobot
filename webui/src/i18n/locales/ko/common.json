@@ -612,6 +612,7 @@
       },
       "numberError": "허용 범위 내의 유효한 숫자를 입력하세요.", "activeModel": "현재 모델 사용", "none": "없음",
       "auto": "자동", "manual": "수동", "standard": "표준", "persistent": "계속",
+      "featureUnavailable": "이 게이트웨이는 이 기능을 지원하지 않습니다.",
       "unavailable": "이 설정을 편집하려면 게이트웨이를 업데이트하세요.", "advancedOptions": "고급 옵션"
     },
     "backToChat": "채팅으로 돌아가기",

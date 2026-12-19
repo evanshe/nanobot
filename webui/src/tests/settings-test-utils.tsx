@@ -146,7 +146,7 @@ export function renderSettingsView(options: SettingsViewTestOptions = {}) {
         handler("open");
         return () => {};
       },
-    } as never} token="tok" webuiCapabilities={options.webuiCapabilities}>
+    } as never} token="tok" webuiCapabilities={options.webuiCapabilities ?? ["webui.dream.v1"]}>
       <SettingsView
         themePreference={options.themePreference ?? "light"}
         initialSection={options.initialSection ?? "apps"}

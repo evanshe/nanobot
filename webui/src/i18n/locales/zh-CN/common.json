@@ -791,6 +791,7 @@
       "manual": "手动",
       "standard": "标准",
       "persistent": "持续",
+      "featureUnavailable": "此网关不支持此功能。",
       "unavailable": "更新网关后可编辑这些设置。",
       "advancedOptions": "高级选项"
     },

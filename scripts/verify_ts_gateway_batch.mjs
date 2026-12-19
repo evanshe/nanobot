@@ -45,6 +45,22 @@ for (const [pattern, script] of [[/command-catalog\.json$|help-command-copy\.jso
 run('strict runtime', 'npm', ['run', 'typecheck'], runtime);
 run('strict client/events', 'npm', ['run', 'typecheck:events'], runtime);
 run('client interface inventory', process.execPath, [join(root, 'scripts/inventory_ts_gateway_clients.mjs'), '--check']);
+if (files.some(file => file.startsWith('webui/'))) {
+  if (!bunPath) throw new Error('WebUI source changes require --bun for the pinned React/import checks');
+  const webuiRoot = join(root, 'webui'), webuiHome = mkdtempSync(join(tmpdir(), 'nanobot-stage5-webui-source-')), webuiEnvironment = { PATH: [dirname(process.execPath), dirname(bunPath), '/usr/bin', '/bin'].join(':'), HOME: webuiHome, USERPROFILE: webuiHome, XDG_CONFIG_HOME: join(webuiHome, 'config'), XDG_CACHE_HOME: join(webuiHome, 'cache'), XDG_DATA_HOME: join(webuiHome, 'data'), TMPDIR: webuiHome, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TZ: 'UTC' };
+  try {
+    if (run('pinned WebUI Bun version', bunPath, ['--version'], webuiRoot, true, webuiEnvironment).trim() !== '1.3.13') throw new Error('same-version WebUI verification requires Bun 1.3.13');
+    run('strict WebUI source', 'npm', ['run', 'typecheck'], webuiRoot, false, webuiEnvironment);
+    run('strict WebUI browser fixtures', 'npm', ['run', 'typecheck:browser'], webuiRoot, false, webuiEnvironment);
+    run('WebUI import boundaries', bunPath, ['run', 'check:imports'], webuiRoot, false, webuiEnvironment);
+    run('WebUI import regression', bunPath, ['run', 'test:imports'], webuiRoot, false, webuiEnvironment);
+    run('WebUI CI script regression', bunPath, ['run', 'test:ci'], webuiRoot, false, webuiEnvironment);
+    run('complete WebUI regression', 'npm', ['test'], webuiRoot, false, webuiEnvironment);
+    run('WebUI production build', 'npm', ['run', 'build'], webuiRoot, false, webuiEnvironment);
+    run('WebUI lint', 'npm', ['run', 'lint'], webuiRoot, false, webuiEnvironment);
+  } finally { rmSync(webuiHome, { recursive: true, force: true }); }
+}
+if (files.some(file => file === 'nanobot/webui/client_contract.py' || file === 'tests/webui/test_client_contract.py')) run('same-version Python contract/runtime config', python, ['-m', 'pytest', 'tests/webui/test_client_contract.py', 'tests/webui/test_settings_runtime.py', '-q']);
 if (files.some(file => file.startsWith('tui/'))) {
   if (!bunPath) throw new Error('TUI source changes require --bun for source verification and rebuilding');
   const tuiRoot = join(root, 'tui'), tuiHome = mkdtempSync(join(tmpdir(), 'nanobot-stage5-tui-source-')), tuiEnvironment = { PATH: [dirname(process.execPath), dirname(bunPath), '/usr/bin', '/bin'].join(':'), HOME: tuiHome, USERPROFILE: tuiHome, XDG_CONFIG_HOME: join(tuiHome, 'config'), XDG_CACHE_HOME: join(tuiHome, 'cache'), XDG_DATA_HOME: join(tuiHome, 'data'), TMPDIR: tuiHome, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TZ: 'UTC' };
@@ -59,7 +75,7 @@ if (files.some(file => file.startsWith('tui/'))) {
 }
 if (fixtures.length) run('real scoped fixtures', process.execPath, ['--test', ...fixtures], runtime);
 if (full) run('complete runtime package regression', 'npm', ['test'], runtime);
-if (browser || browserPattern) run('actual Chromium acceptance', process.execPath, ['--test', ...(browserPattern ? ['--test-name-pattern=' + browserPattern] : []), 'test/gateway-browser.integration.ts'], runtime);
+if (browser || browserPattern) run('actual Chromium acceptance', process.execPath, ['--test', ...(browserPattern ? ['--test-name-pattern=' + browserPattern] : []), 'test/gateway-browser.integration.ts', 'test/gateway-dream-capability.integration.ts'], runtime);
 if (tui) run('installed TUI acceptance', 'npm', ['run', 'test:gateway-tui'], runtime);
 if (checkpoint() !== tree) throw new Error('the staged tree changed during verification; re-run before committing');
 const report = { verified: true, staged_tree: tree, base_commit: base, staged_files: staged, unpublished_files: files, checks };

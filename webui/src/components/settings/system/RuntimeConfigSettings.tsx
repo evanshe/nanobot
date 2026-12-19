@@ -31,6 +31,7 @@ export function useRuntimeConfigSettings(
   settings: SettingsPayload | null,
   client: NanobotClient,
   applyPayload: ApplySettingsPayload,
+  options: { dreamSupported?: boolean } = {},
 ) {
   const { t } = useTranslation();
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -46,9 +47,10 @@ export function useRuntimeConfigSettings(
     if (invalidField && saving === null) document.getElementById(`runtime-${invalidField}`)?.focus();
   }, [invalidField, saving]);
   const value = (path: string): Draft => drafts[path] ?? displayValue(settings?.runtime_config?.[path]);
-  const visible = (field: RuntimeConfigField) => !field.when || (Array.isArray(field.when.value)
+  const allowed = (field: RuntimeConfigField) => !field.path.startsWith('agents.defaults.dream.') || options.dreamSupported === true;
+  const visible = (field: RuntimeConfigField) => allowed(field) && (!field.when || (Array.isArray(field.when.value)
     ? field.when.value.includes(String(value(field.when.path)))
-    : value(field.when.path) === field.when.value);
+    : value(field.when.path) === field.when.value));
   const dirty = (field: RuntimeConfigField) =>
     drafts[field.path] !== undefined && drafts[field.path] !== displayValue(settings?.runtime_config?.[field.path]);
   const discard = (group: string) => {
@@ -59,6 +61,7 @@ export function useRuntimeConfigSettings(
     setInvalidField(null);
   };
   const change = (field: RuntimeConfigField, next: Draft) => {
+    if (!allowed(field)) return;
     delay.current = ["boolean", "toggle", "select", "preset"].includes(field.kind) ? 0 : 600;
     setDrafts((prev) => ({ ...prev, [field.path]: next }));
     setSaved((prev) => ({ ...prev, [field.group]: false }));
@@ -143,6 +146,7 @@ export function useRuntimeConfigSettings(
     return () => window.clearTimeout(timer);
   }, [drafts, saving]);
   const saveList = async (field: RuntimeConfigField, next: string) => {
+    if (!allowed(field)) return;
     const payload = await updateRuntimeConfigSettings(client, {
       [field.path]: next.split("\n").map((line) => line.trim()).filter(Boolean),
     });

@@ -612,6 +612,7 @@
       },
       "numberError": "請輸入允許範圍內的有效數字。", "activeModel": "使用目前模型", "none": "無",
       "auto": "自動", "manual": "手動", "standard": "標準", "persistent": "持續",
+      "featureUnavailable": "此閘道不支援此功能。",
       "unavailable": "更新閘道後可編輯這些設定。", "advancedOptions": "進階選項"
     },
     "backToChat": "返回聊天",

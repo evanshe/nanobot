@@ -612,6 +612,7 @@
       },
       "numberError": "Saisissez un nombre valide dans la plage autorisée.", "activeModel": "Utiliser le modèle actif", "none": "Aucun",
       "auto": "Automatique", "manual": "Manuel", "standard": "Standard", "persistent": "Continu",
+      "featureUnavailable": "Cette passerelle ne prend pas en charge cette fonctionnalité.",
       "unavailable": "Mettez à jour la passerelle pour modifier ces paramètres.", "advancedOptions": "Options avancées"
     },
     "backToChat": "Retour au chat",

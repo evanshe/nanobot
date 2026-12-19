@@ -791,6 +791,7 @@
       "manual": "Manual",
       "standard": "Standard",
       "persistent": "Persistent",
+      "featureUnavailable": "This gateway does not support this feature.",
       "unavailable": "Update the gateway to edit these settings.",
       "advancedOptions": "Advanced options"
     },

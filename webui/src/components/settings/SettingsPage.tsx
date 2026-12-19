@@ -225,6 +225,16 @@ export function SettingsPage({
     </RuntimeConfigSettings>
   );
 
+  const dreamSupported = webuiCapabilities.includes("webui.dream.v1");
+  const dreamFeature = () => <>
+    <SettingsFeature title={t("settings.runtimeConfig.fields.agents_defaults_dream_enabled.label")}
+      enabled={controller.runtimeConfigState.value("agents.defaults.dream.enabled") === true}
+      disabled={!dreamSupported || restartInProgress || controller.runtimeConfigState.saving === "memory" || !settings?.runtime_config}
+      error={dreamSupported ? controller.runtimeConfigState.errors.memory : undefined}
+      onChange={(enabled) => { const field = RUNTIME_CONFIG_FIELDS.find(item => item.path === "agents.defaults.dream.enabled"); if (dreamSupported && field) controller.runtimeConfigState.change(field, enabled); }} />
+    {!dreamSupported ? <p className="settings-list-inset text-[13px] text-muted-foreground">{t("settings.runtimeConfig.featureUnavailable")}</p> : null}
+  </>;
+
   const renderSettingsSection = (section: SettingsSectionKey, embedded = false): ReactNode => {
     if (!settings) return null;
     switch (section) {
@@ -261,10 +271,7 @@ export function SettingsPage({
               onChange={(enabled) => toggleRuntime("tools.web.enable", enabled)}>
               {renderSection("browser", true)}
             </SettingsFeature>
-            <SettingsFeature title={t("settings.runtimeConfig.fields.agents_defaults_dream_enabled.label")}
-              enabled={state.value("agents.defaults.dream.enabled") === true}
-              disabled={restartInProgress || state.saving === "memory" || !settings.runtime_config} error={state.errors.memory}
-              onChange={(enabled) => toggleRuntime("agents.defaults.dream.enabled", enabled)} />
+            {dreamFeature()}
             {!settings.runtime_config ? <p className="settings-list-inset text-[13px] text-muted-foreground">{t("settings.runtimeConfig.unavailable")}</p> : null}
           </section>
         );
@@ -485,7 +492,7 @@ export function SettingsPage({
           </div>
         );
       case "memory":
-        return runtimeConfiguration("memory");
+        return dreamSupported ? runtimeConfiguration("memory") : dreamFeature();
       case "advanced":
         return runtimeConfiguration("advanced");
       default:

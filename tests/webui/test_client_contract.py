@@ -56,3 +56,13 @@ def test_unknown_optional_capabilities_do_not_break_connection():
     value = webui_contract()
     value["capabilities"] = ["webui.core.v1", "a-future-optional-feature"]
     assert assess_webui_contract(value)["status"] == "compatible"
+
+
+def test_dream_is_optional_without_changing_core_or_protocol():
+    current = webui_contract()
+    assert "webui.dream.v1" in current["capabilities"]
+    without_dream = {**current, "capabilities": [name for name in current["capabilities"] if name != "webui.dream.v1"]}
+    assert assess_webui_contract(current)["status"] == "compatible"
+    assert assess_webui_contract(without_dream)["status"] == "compatible"
+    assert current["min_protocol"] == without_dream["min_protocol"] == 1
+    assert current["max_protocol"] == without_dream["max_protocol"] == 1
