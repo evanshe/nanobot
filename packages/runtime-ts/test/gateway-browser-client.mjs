@@ -29,7 +29,7 @@ try {
   await call('Page.navigate', { url: local + '#/?bootstrapSecret=synthetic' });
   await until(() => inbound.some(frame => frame.event === 'ready'));
   const ready = inbound.find(frame => frame.event === 'ready'); assert.equal(ready.event, 'ready');
-  // The application must never obtain runnable TS core authority from bootstrap.
+  // The test-only internal bridge does not alter the public capability contract.
   await call('Runtime.evaluate', { expression: `window.__stage5ClientLoaded = !!document.getElementById('root')?.children.length` });
   const state = await call('Runtime.evaluate', { expression: 'window.__stage5ClientLoaded', returnByValue: true }); assert.equal(state.result.value, true);
   await until(async () => (await call('Runtime.evaluate', { expression: `!!document.querySelector('[aria-label=\"Message input\"]')`, returnByValue: true })).result.value);
@@ -38,8 +38,15 @@ try {
   await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await until(() => outbound.some(frame => frame.type === 'new_chat'));
-  await until(() => inbound.some(frame => frame.event === 'error' && frame.detail === 'gateway action is not implemented'));
+  if (args.internal) {
+    await until(() => inbound.some(frame => frame.event === 'turn_end'));
+    await until(async () => (await call('Runtime.evaluate', { expression: `document.getElementById('root')?.innerText.includes('synthetic browser answer')`, returnByValue: true })).result.value);
+    const readyCount = inbound.filter(frame => frame.event === 'ready').length;
+    await call('Page.reload', { ignoreCache: true }); await until(() => inbound.filter(frame => frame.event === 'ready').length > readyCount);
+    await until(async () => (await call('Runtime.evaluate', { expression: `document.getElementById('root')?.innerText.includes('synthetic browser answer')`, returnByValue: true })).result.value);
+    assert.equal(outbound.filter(frame => frame.type === 'message' && frame.content === 'synthetic browser input').length, 1);
+  } else await until(() => inbound.some(frame => frame.event === 'error' && frame.detail === 'gateway action is not implemented'));
   assert.deepEqual(external, []); assert.ok(assets.length > 0); assert.ok(assets.every(asset => new URL(asset).origin === new URL(local).origin)); assert.ok(requests.some(url => new URL(url).pathname === '/webui/bootstrap'));
   assert.ok(requests.every(url => !url.startsWith('http') || [new URL(local).origin, new URL(args.gateway).origin].includes(new URL(url).origin)));
-  console.log(JSON.stringify({ localAssets: assets.length, ready: true, rejectedAction: 'new_chat', externalRequests: 0, dataPaths: [...new Set(requests.filter(url => /^\/(api|webui)\//.test(new URL(url).pathname)).map(url => new URL(url).pathname))], outboundShapes: outbound.filter(frame => frame.type).map(frame => ({ type: frame.type, ...(typeof frame.action === 'string' ? { action: frame.action } : {}), fields: Object.keys(frame) })) }));
+  console.log(JSON.stringify({ localAssets: assets.length, ready: true, ...(args.internal ? { displayedAnswer: true, reloadRecovered: true } : { rejectedAction: 'new_chat' }), externalRequests: 0, dataPaths: [...new Set(requests.filter(url => /^\/(api|webui)\//.test(new URL(url).pathname)).map(url => new URL(url).pathname))], outboundShapes: outbound.filter(frame => frame.type).map(frame => ({ type: frame.type, ...(typeof frame.action === 'string' ? { action: frame.action } : {}), fields: Object.keys(frame) })) }));
 } finally { socket?.close(); if (chromium && chromium.exitCode === null && chromium.signalCode === null) { const stopped = new Promise(resolve => chromium.once('close', resolve)); chromium.kill('SIGTERM'); await stopped; } await server.close(); }
