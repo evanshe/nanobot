@@ -1,0 +1,62 @@
+import { isDeepStrictEqual } from 'node:util';
+import { isIP } from 'node:net';
+import { win32 } from 'node:path';
+import { loadConfig, saveConfig, Configuration } from '../config/index.ts';
+import type { ConfigOptions, ConfigData } from '../config/index.ts';
+import { decode, object, rootShape, shapeOf, DecodeError } from '../config/decoder.ts';
+import type { ConfigObject, Json } from '../config/decoder.ts';
+import { validateConfig, normalizeProxy } from '../config/normalize.ts';
+import paths from './runtime-settings.json' with { type: 'json' };
+import { GatewayReadError } from './reads.ts';
+const allowed = new Set(paths);
+type Shape = typeof rootShape;
+function leaf(data: ConfigObject, path: string): { parent: ConfigObject; key: string; shape: Shape } {
+  const parts = (path === 'tools.exec.timeout' ? 'tools.exec.max_runtime' : path).split('.'); let parent = data, schema = rootShape;
+  for (let index = 0; index < parts.length; index++) {
+    const field = Object.entries(shapeOf(schema).properties ?? {}).find(([name, shape]) => name === parts[index] || shape['x-aliases']?.includes(parts[index]));
+    if (!field) throw new GatewayReadError(501, `runtime field is not implemented: ${path}`);
+    const key = field[1]['x-output'] ?? field[0]; if (index === parts.length - 1) return { parent, key, shape: field[1] };
+    const child = parent[key]; if (!object(child)) throw new GatewayReadError(501, `runtime field is not implemented: ${path}`); parent = child; schema = field[1];
+  }
+  throw new GatewayReadError(400, 'invalid runtime path');
+}
+function strict(value: Json, schema: Shape, path: string): Json {
+  const shape = shapeOf(schema);
+  if (shape.anyOf) { for (const branch of shape.anyOf) { try { return strict(value, branch, path); } catch (error) { if (!(error instanceof GatewayReadError || error instanceof DecodeError)) throw error; } } throw new GatewayReadError(400, `${path}: invalid value type`); }
+  if (shape.type === 'integer' && (typeof value !== 'number' || !Number.isSafeInteger(value)) || shape.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value)) || shape.type === 'boolean' && typeof value !== 'boolean' || shape.type === 'string' && typeof value !== 'string' || shape.type === 'null' && value !== null || shape.type === 'array' && !Array.isArray(value)) throw new GatewayReadError(400, `${path}: invalid value type`);
+  if (Array.isArray(value) && shape.type === 'array') for (const item of value) strict(item, shape.items ?? {}, path);
+  return decode(value, { ...shape, 'x-strict': true });
+}
+function payload(data: ConfigObject): ConfigObject { return Object.fromEntries(paths.map(path => { const item = leaf(data, path); return [path, structuredClone(item.parent[item.key])]; })); }
+/** Low-level settings persistence only; a partial SettingsPayload is never returned to clients. */
+export class GatewayRuntimeSettings {
+  readonly #path: string; readonly #options: ConfigOptions; #tail: Promise<unknown> = Promise.resolve();
+  constructor(path: string, options: ConfigOptions = {}) { this.#path = path; this.#options = { ...options, env: { ...options.env } }; }
+  #serial<T>(operation: () => Promise<T>): Promise<T> { const task = this.#tail.catch(() => {}).then(operation); this.#tail = task; return task; }
+  read(): Promise<ConfigObject> { return this.#serial(async () => payload((await loadConfig(this.#path, this.#options)).data)); }
+  update(values: ConfigObject, options: { localBrowser?: boolean } = {}): Promise<{ changed: boolean; runtimeConfig: ConfigObject }> { return this.#serial(async () => {
+    const unknown = Object.keys(values).filter(path => !allowed.has(path)).sort(); if (unknown.length) throw new GatewayReadError(400, 'Unknown runtime setting: ' + unknown[0]);
+    const current = await loadConfig(this.#path, this.#options), raw: unknown = JSON.parse(JSON.stringify(current.data)); if (!object(raw)) throw new Error('configuration serialization failed');
+    const before = payload(current.data), candidate = raw;
+    for (const [path, value] of Object.entries(values)) {
+      if (path === 'tools.webui_allow_remote_package_install' && !options.localBrowser && !isDeepStrictEqual(value, before[path])) throw new GatewayReadError(403, 'Change remote installation access from a browser on the gateway host.');
+      if (['tools.exec.allow_patterns', 'tools.exec.deny_patterns', 'tools.exec.sandbox_launcher', 'tools.exec.sandbox_rw_binds'].includes(path) && !isDeepStrictEqual(value, before[path])) throw new GatewayReadError(501, `${path}: runtime settings validation is not implemented`);
+      const item = leaf(candidate, path), parsed = strict(value, item.shape, path); item.parent[item.key] = path === 'network.proxy' ? normalizeProxy(parsed) : parsed;
+    }
+    const decoded = decode(candidate); if (!object(decoded)) throw new Error('configuration decoding failed'); validateConfig(decoded);
+    const after = payload(decoded), integerMinimum: Record<string, number> = { 'agents.defaults.max_tool_iterations': 1, 'agents.defaults.max_tool_result_chars': 1, 'gateway.port': 1 };
+    for (const [path, minimum] of Object.entries(integerMinimum)) if (Object.hasOwn(values, path) && Number(after[path]) < minimum) throw new GatewayReadError(400, `${path}: must be at least ${minimum}`);
+    if (Object.hasOwn(values, 'gateway.port') && Number(after['gateway.port']) > 65535) throw new GatewayReadError(400, 'gateway.port: must be at most 65535');
+    if (Object.hasOwn(values, 'tools.exec.timeout')) { const execution = object(decoded.tools) && object(decoded.tools.exec) ? decoded.tools.exec : {}; if (Number(after['tools.exec.timeout']) > Number(execution.maxRuntimeLimit)) throw new GatewayReadError(400, 'tools.exec.timeout: exceeds the hard runtime limit'); }
+    for (const path of ['gateway.host', 'tools.image_generation.save_dir']) if (Object.hasOwn(values, path) && !String(after[path]).trim()) throw new GatewayReadError(400, `${path}: must not be empty`);
+    if (Object.hasOwn(values, 'tools.image_generation.save_dir')) { const directory = String(after['tools.image_generation.save_dir']); if (win32.parse(directory).root || directory.startsWith('/') || directory.replaceAll('\\', '/').split('/').includes('..')) throw new GatewayReadError(400, 'tools.image_generation.save_dir: use a relative path inside the media directory'); }
+    if (Object.hasOwn(values, 'tools.exec.sandbox') && !['', 'bwrap', 'seatbelt'].includes(String(after['tools.exec.sandbox']))) throw new GatewayReadError(400, 'tools.exec.sandbox: choose no sandbox, bwrap, or seatbelt');
+    if (Object.hasOwn(values, 'tools.ssrf_whitelist')) for (const raw of Array.isArray(after['tools.ssrf_whitelist']) ? after['tools.ssrf_whitelist'] : []) { const [address, bits, ...rest] = String(raw).split('/'), family = isIP(address), prefix = bits === undefined ? family === 4 ? 32 : 128 : Number(bits); if (!family || rest.length || bits !== undefined && !/^\d+$/.test(bits) || !Number.isInteger(prefix) || prefix < 0 || prefix > (family === 4 ? 32 : 128)) throw new GatewayReadError(400, 'tools.ssrf_whitelist: enter valid IP addresses or CIDR ranges'); }
+    if (values['tools.web.use_proxy'] === true) { const proxy = after['network.proxy']; if (typeof proxy !== 'string' || !proxy) throw new GatewayReadError(400, 'network proxy is not configured'); const resolved = proxy.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => { const value = this.#options.env?.[name]; if (value === undefined) throw new GatewayReadError(400, 'proxy environment reference is unavailable'); return value; }); if (resolved.includes('${') || !normalizeProxy(resolved)) throw new GatewayReadError(400, 'proxy environment reference is unavailable'); }
+    const changed = !isDeepStrictEqual(before, after);
+    // decode plus the exported DTO contract establishes ConfigData at this boundary.
+    if (changed) await saveConfig(new Configuration(decoded as ConfigData, current.sourcePath, current.userHome, current.oauthSettings));
+    return { changed, runtimeConfig: after };
+  }).catch(error => { if (error instanceof DecodeError) throw new GatewayReadError(400, error.message); throw error; }); }
+  async drain(): Promise<void> { await this.#tail; }
+}
