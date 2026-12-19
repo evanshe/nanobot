@@ -57,6 +57,7 @@
 | Run nanobot continuously or on a server | [Deploy](#-deploy) · [Deployment Guide](./docs/deployment.md) |
 | Embed nanobot in Python | [Python SDK](./docs/python-sdk.md) |
 | Contribute or extend nanobot | [Architecture](./docs/architecture.md) · [Contributing](./CONTRIBUTING.md) |
+| 从源码入门到开发自己的 nanobot | [中文学习导航](#中文学习导航) · [六周学习计划](./docs/learning/README.md) |
 
 ## 📦 Install
 
@@ -281,6 +282,27 @@ Ask nanobot in any topic to schedule reminders or recurring reports, or create l
 </p>
 
 A single Python gateway powers the WebUI, terminal UI, and all chat apps—handling sessions, tools, memory, automations, and security policy in one place. Use the [Python SDK](./docs/python-sdk.md) to embed nanobot in your own Python applications, or read [Architecture](./docs/architecture.md) for source-level details.
+
+## 中文学习导航
+
+按[六周学习计划](./docs/learning/README.md)完成 30 课。第 1～10 课从[工具调用循环](./docs/learning/01-tool-loop.md)开始，结合[知识图谱](./docs/learning/map.md)追踪源码。第 11～20 课动手扩展 nanobot，完成 [Git 助手](./docs/learning/20-assistant.md)。第 21～30 课从[设计接口](./docs/learning/21-architecture.md)开始，独立实现 [MyBot](./docs/learning/labs/mybot/)。
+
+**启动[交互式学习工作台](./docs/learning/web/)**　使用 Python 3.11+ 在项目根目录执行以下命令，无需安装 nanobot 或配置模型密钥。
+
+```bash
+python -m http.server 3000 --bind 127.0.0.1 --directory docs/learning/web
+```
+
+打开 [本地工作台](http://127.0.0.1:3000/) 进入「源码课堂」，逐步查看高亮源码和中文解析。若端口已被占用，请将命令和网址中的 `3000` 同时换成 `3001`。按 Ctrl+C 停止服务。
+
+**运行本地实战**　准备好 Git 2.28+ 后，在项目根目录另开终端运行第 21 课，或一次验收第 21～30 课。
+
+```bash
+python docs/learning/run.py 21
+python docs/learning/run.py mybot
+```
+
+未安装 nanobot 时，第 26、28 课会跳过原框架对照。要完成对照或运行第 11～30 课全部实战，请按[本地运行指南](./docs/learning/LOCAL.md)安装依赖后执行 `python docs/learning/run.py all`。
 
 ## Docs
 
