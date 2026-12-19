@@ -70,6 +70,9 @@ def run(chat=None):
         wait_for("Ready")
         wait_for(args["version"])
         if not chat:
+            if args.get("runtimeModelChange"):
+                print(json.dumps({"stage5Phase": "runtime-model"}), flush=True)
+                wait_for(json.loads(sys.stdin.readline())["preset"])
             os.write(master, b"synthetic installed TUI input\r")
         wait_for("synthetic installed TUI answer")
         os.write(master, b"\x04")
@@ -102,4 +105,4 @@ if args.get("restart"):
     print(json.dumps({"stage5Phase": "restart", "chat_id": chat_id}), flush=True)
     args["url"] = json.loads(sys.stdin.readline())["url"]
 assert run(chat_id) == chat_id
-print(json.dumps({"chat_id": chat_id, "firstRendered": True, "resumedRendered": True, "exitCodes": [0, 0], "backendRestarted": bool(args.get("restart"))}))
+print(json.dumps({"chat_id": chat_id, "firstRendered": True, "runtimeModelRendered": bool(args.get("runtimeModelChange")), "resumedRendered": True, "exitCodes": [0, 0], "backendRestarted": bool(args.get("restart"))}))

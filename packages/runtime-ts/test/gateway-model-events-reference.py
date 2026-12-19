@@ -19,9 +19,14 @@ async def main():
         _fanout=fanout,
     )
     for value in json.load(sys.stdin):
-        await WebUIOutboundDelivery._send_turn_model_updated(
-            owner, "synthetic-chat", TurnModelUpdatedEvent(**value),
-        )
+        if value.pop("runtime", False):
+            await WebUIOutboundDelivery._send_runtime_model_updated(
+                owner, value["model"], value.get("model_preset"),
+            )
+        else:
+            await WebUIOutboundDelivery._send_turn_model_updated(
+                owner, "synthetic-chat", TurnModelUpdatedEvent(**value),
+            )
     print(json.dumps(rows))
 
 
