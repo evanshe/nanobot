@@ -8,13 +8,21 @@ async function files(path) {
   const entries = await readdir(resolve(root, path), { withFileTypes: true });
   return (await Promise.all(entries.map(entry => entry.isDirectory() ? files(`${path}/${entry.name}`) : [`${path}/${entry.name}`]))).flat();
 }
-const paths = (await Promise.all(['webui/src', 'tui/src', 'nanobot/channels', 'packages/client-events'].map(files))).flat().filter(path => /\.[cm]?tsx?$/.test(path) && !/(?:test|spec)\.[cm]?tsx?$/.test(path) && !path.includes('/tests/'));
+const paths = (await Promise.all(['webui/src', 'tui/src', 'nanobot/channels', 'packages/client-events'].map(files))).flat().filter(path => /\.[cm]?tsx?$/.test(path) && !/(?:test|spec)\.[cm]?tsx?$/.test(path) && !path.includes('/tests/') && !path.startsWith('webui/src/dev/'));
 const rows = [];
+function gatewayPath(node) {
+  if (!ts.isStringLiteralLike(node) && !ts.isTemplateExpression(node)) return false;
+  const parent = node.parent;
+  if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent) || ts.isExternalModuleReference(parent)) return false;
+  if (ts.isCallExpression(parent) && (parent.expression.kind === ts.SyntaxKind.ImportKeyword || parent.expression.getText().startsWith('import.meta.glob'))) return false;
+  const prefix = ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node) ? [node.head.text, ...node.templateSpans.map(span => span.literal.text)].find(Boolean) ?? '' : '';
+  return /^\/(?:api|webui|auth)\//.test(prefix);
+}
 for (const path of paths.sort()) {
   const source = ts.createSourceFile(path, await readFile(resolve(root, path), 'utf8'), ts.ScriptTarget.Latest, true);
   const add = (kind, node) => rows.push({ kind, source: `${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`, expression: node.getText(source).replace(/\s+/g, ' ') });
   function visit(node) {
-    if ((ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) && /\/(?:api|webui|auth)\//.test(node.getText(source)) && !/^["'`]https?:\/\//.test(node.getText(source))) add('HTTP path', node);
+    if (gatewayPath(node)) add('HTTP path', node);
     if (ts.isCallExpression(node) && /(?:^mutation$|requestMutation$)/.test(node.expression.getText(source))) add('Mutation call', node);
     if (ts.isPropertySignature(node) && ['event', 'type'].includes(node.name.getText(source)) && node.type && ts.isLiteralTypeNode(node.type) && ts.isStringLiteral(node.type.literal) && /(?:\/types\.ts$|client-events\/notifications\.ts$)/.test(path)) add(node.name.getText(source) === 'event' ? 'Inbound event' : 'Outbound action', node);
     ts.forEachChild(node, visit);
