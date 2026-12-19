@@ -1,0 +1,18 @@
+import catalog from './command-catalog.json' with { type: 'json' };
+import copy from './help-command-copy.json' with { type: 'json' };
+import { commandLocaleCode } from './command-locale.ts';
+import { namedCommandArguments } from './model-command.ts';
+import type { PreparedCommand } from './command-display.ts';
+import type { ConfigObject } from '../config/decoder.ts';
+export type GatewayCommandRequest = Readonly<{ kind: 'model'; args: string }> | Readonly<{ kind: 'help' }>;
+export function gatewayCommandRequest(content: string): GatewayCommandRequest | null { const args = namedCommandArguments(content, '/model'); return args !== null ? { kind: 'model', args } : namedCommandArguments(content, '/help') === '' ? { kind: 'help' } : null; }
+/** Truthful catalog and read-only help; unsupported core commands remain separate owners. */
+export class GatewayHelpCommands {
+  readonly #environment: Readonly<Record<string, string | undefined>>;
+  constructor(environment: Readonly<Record<string, string | undefined>> = {}) { this.#environment = Object.freeze({ ...environment }); }
+  palette(): ConfigObject { return { commands: structuredClone(catalog) }; }
+  async prepare(locale?: string): Promise<PreparedCommand> {
+    const parts = [{ key: 'help.title', values: {} }, ...catalog.map(spec => ({ key: `palette.${spec.command.slice(1)}.description`, values: {}, prefix: (spec.arg_hint ? `${spec.command} ${spec.arg_hint}` : spec.command) + ' — ' }))], language = commandLocaleCode(locale || this.#environment.LC_ALL || this.#environment.LC_MESSAGES || this.#environment.LANG || 'en'), translations: Readonly<Record<string, Readonly<Record<string, string>>>> = copy;
+    return { event: { kind: 'command_result', command: '/help', parts }, text: parts.map(part => ('prefix' in part ? part.prefix : '') + (translations[part.key][language] ?? translations[part.key].en)).join('\n'), selection: null };
+  }
+}

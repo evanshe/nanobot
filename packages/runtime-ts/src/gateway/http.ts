@@ -1,3 +1,4 @@
+import type { GatewayHelpCommands } from './help-command.ts';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { GatewayCredentials, secretMatches } from './auth.ts';
@@ -13,7 +14,7 @@ import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import type { GatewayChat } from './chat.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; skills?: GatewaySkills; settings?: GatewaySettings; previews?: GatewayFilePreviews };
+export type GatewayHttpOptions = { secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -88,6 +89,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
       const abort = () => { if (!response.writableEnded) controller.abort(); };
       response.once('close', abort);
       try {
+        if (parsed.pathname === '/api/commands') { if (!options.commands) throw new GatewayReadError(503, 'command owner unavailable'); jsonResponse(response, 200, options.commands.palette()); return; }
         if (parsed.pathname === '/api/settings/provider-models') {
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.providerModels(parsed.searchParams, controller.signal)); return;

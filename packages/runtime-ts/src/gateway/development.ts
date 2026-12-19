@@ -1,3 +1,4 @@
+import { GatewayHelpCommands } from './help-command.ts';
 import { GatewayBackground } from './background.ts';
 import { chmod, lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -69,17 +70,17 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     const errors = outcomes.filter((result): result is PromiseRejectedResult => result.status === 'rejected'); if (errors.length) throw new AggregateError(errors.map(result => result.reason), 'development gateway cleanup failed');
   };
   try {
-    const modelCommands = new GatewayModelCommands(configuration, modelRuntime), sessionAccess = new GatewaySessionAccess(store.state);
-    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults); chat = new GatewayChat(loop, store.state, bus, { sessionAccess, modelCommands, streaming: true, uploads, media, workspaceDefaults: defaults });
+    const helpCommands = new GatewayHelpCommands(configuration.environment), modelCommands = new GatewayModelCommands(configuration, modelRuntime), sessionAccess = new GatewaySessionAccess(store.state);
+    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults); chat = new GatewayChat(loop, store.state, bus, { helpCommands, sessionAccess, modelCommands, streaming: true, uploads, media, workspaceDefaults: defaults });
     const skills = await GatewaySkills.create({ configuration, workspace: roots.workspaceRoot, builtinDirectory: fileURLToPath(new URL('../../resources/skills/', import.meta.url)), context, environment: {} });
     starPrompt = new GatewayStarPrompt(join(roots.configRoot, 'webui', 'star-prompt.json')); const reminder = starPrompt;
     detachStar = bus.on('turn_completed', async event => { const turn = event.context.metadata.webui_turn_id; if (event.outcome === 'completed' && event.context.channel === 'websocket' && typeof turn === 'string') { try { await reminder.completed(turn); } catch { console.warn('Could not persist WebUI invitation usage'); } } });
-    const sidebar = new GatewaySidebarState(join(roots.configRoot, 'webui', 'sidebar-state.json'), store.state), workspaces = new GatewayWorkspaces(join(roots.configRoot, 'webui', 'workspace-state.json'), defaults), temporary = new GatewayTemporaryChats(loop, store.state, roots.workspaceRoot, bus, { modelCommands, sessionAccess });
+    const sidebar = new GatewaySidebarState(join(roots.configRoot, 'webui', 'sidebar-state.json'), store.state), workspaces = new GatewayWorkspaces(join(roots.configRoot, 'webui', 'workspace-state.json'), defaults), temporary = new GatewayTemporaryChats(loop, store.state, roots.workspaceRoot, bus, { helpCommands, modelCommands, sessionAccess });
     background = new GatewayBackground(configuration, { uploads });
     const settings = await GatewaySettings.create(configuration, { background, version: options.version, workspaces, developmentRuntimeUpdates: true, developmentProviderUpdates: true, activeProviderKeys: ['openai'], developmentModelRuntime: modelRuntime, modelReferences: store.state, onRuntimeModelChanged: (model, modelPreset) => { bus.publishNowait({ kind: 'runtime_model_changed', model, modelPreset }); }, onModelReferencesRenamed: keys => chat!.notifyModelReferences(keys), modelCatalogBases: bindings.map(binding => binding.providerBase) }), mutations = new GatewayMutations(chat, { admission: bus.admission, sidebar, workspaces, skills, starPrompt, settings, hasAutomations: async () => false });
     previews = new GatewayFilePreviews(store.state, defaults, { mediaDirectory: join(roots.configRoot, 'media') });
     webui = new GatewayWebUI({ chat, temporary, mutations, previews });
-    gateway = await startGatewayHttp({ secret: options.secret, version: options.version, port: options.port, chat, attachments: uploads, media, skills, reads: new GatewayReads(store.state, defaults, media), sidebar, workspaces, settings, previews });
+    gateway = await startGatewayHttp({ secret: options.secret, version: options.version, port: options.port, commands: helpCommands, chat, attachments: uploads, media, skills, reads: new GatewayReads(store.state, defaults, media), sidebar, workspaces, settings, previews });
     let closing: Promise<void> | undefined;
     return { gateway, roots, internal: { webui, attachments: uploads, background }, close() { closing ??= settle(); return closing; } };
   } catch (error) { await settle().catch(() => {}); throw error; }

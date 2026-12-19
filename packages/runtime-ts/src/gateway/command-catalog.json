@@ -1,0 +1,29 @@
+[
+  {
+    "command": "/stop",
+    "title": "Stop task",
+    "description": "Stop the active task in this chat.",
+    "icon": "square",
+    "arg_hint": "",
+    "lifecycle": "stop_active_turn",
+    "accepts_args": false
+  },
+  {
+    "command": "/model",
+    "title": "Model",
+    "description": "View or switch the current model preset.",
+    "icon": "brain",
+    "arg_hint": "[preset]",
+    "lifecycle": "side_channel",
+    "accepts_args": true
+  },
+  {
+    "command": "/help",
+    "title": "Show help",
+    "description": "Show available slash commands.",
+    "icon": "circle-help",
+    "arg_hint": "",
+    "lifecycle": "side_channel",
+    "accepts_args": false
+  }
+]

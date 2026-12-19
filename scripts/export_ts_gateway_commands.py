@@ -1,0 +1,24 @@
+"""Export Python metadata/copy for commands currently executed by the TS gateway."""
+import argparse
+import json
+from pathlib import Path
+
+from nanobot.command.application import builtin_command_palette
+from nanobot.command_copy import catalog
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--check", action="store_true")
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1] / "packages/runtime-ts/src/gateway"
+supported = {"/stop", "/model", "/help"}
+metadata = [row for row in builtin_command_palette() if row["command"] in supported]
+keys = {"help.title", *(f"palette.{name.removeprefix('/')}.description" for name in supported)}
+outputs = {"command-catalog.json": metadata, "help-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key in keys}}
+for name, value in outputs.items():
+    path = root / name
+    encoded = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    if args.check:
+        if path.read_text() != encoded:
+            raise SystemExit(f"{name} is stale")
+    else:
+        path.write_text(encoded)

@@ -1,0 +1,50 @@
+{
+  "help.title": {
+    "en": "🐈 nanobot commands:",
+    "zh-CN": "🐈 nanobot 命令：",
+    "zh-TW": "🐈 nanobot 指令：",
+    "fr": "🐈 Commandes nanobot :",
+    "ja": "🐈 nanobot コマンド：",
+    "ko": "🐈 nanobot 명령어:",
+    "es": "🐈 Comandos de nanobot:",
+    "pt-BR": "🐈 Comandos do nanobot:",
+    "vi": "🐈 Lệnh nanobot:",
+    "id": "🐈 Perintah nanobot:"
+  },
+  "palette.help.description": {
+    "en": "Show available slash commands.",
+    "zh-CN": "查看可用的斜杠命令",
+    "zh-TW": "檢視可用的斜槓命令",
+    "fr": "Affichez les commandes slash disponibles.",
+    "ja": "使用できるスラッシュコマンドを表示します。",
+    "ko": "사용 가능한 슬래시 명령을 표시합니다.",
+    "es": "Muestra los comandos de barra disponibles.",
+    "pt-BR": "Mostre os comandos de barra disponíveis.",
+    "vi": "Hiện các lệnh slash có thể dùng.",
+    "id": "Tampilkan perintah slash yang tersedia."
+  },
+  "palette.model.description": {
+    "en": "View or switch the current model preset.",
+    "zh-CN": "查看或切换当前模型预设",
+    "zh-TW": "檢視或切換當前模型預設",
+    "fr": "Consultez ou changez le préréglage de modèle actuel.",
+    "ja": "現在のモデルプリセットを確認・切り替えます。",
+    "ko": "현재 모델 프리셋을 확인하거나 전환합니다.",
+    "es": "Consulta o cambia el preajuste de modelo actual.",
+    "pt-BR": "Veja ou troque o preset de modelo atual.",
+    "vi": "Xem hoặc đổi bộ thiết lập mô hình hiện tại.",
+    "id": "Lihat atau ganti preset model saat ini."
+  },
+  "palette.stop.description": {
+    "en": "Stop the active task in this chat.",
+    "zh-CN": "停止此对话正在执行的任务",
+    "zh-TW": "停止此對話正在執行的任務",
+    "fr": "Arrêtez la tâche active dans cette discussion.",
+    "ja": "このチャットで実行中のタスクを停止します。",
+    "ko": "이 채팅에서 실행 중인 작업을 중지합니다.",
+    "es": "Detén la tarea activa de este chat.",
+    "pt-BR": "Pare a tarefa ativa nesta conversa.",
+    "vi": "Dừng tác vụ đang chạy trong trò chuyện này.",
+    "id": "Hentikan tugas aktif di chat ini."
+  }
+}

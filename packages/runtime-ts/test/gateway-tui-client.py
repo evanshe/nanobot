@@ -59,7 +59,7 @@ def run(chat=None, reference=None, replay_reference=False):
             if child.poll() is not None:
                 raise AssertionError(f"TUI exited early ({child.returncode}): {[row.rstrip() for row in screen.display if row.strip()]!r}")
             if time.monotonic() > deadline:
-                raise AssertionError(f"TUI missing {text!r}: {visible()[-2000:]!r}")
+                raise AssertionError(f"TUI missing {text!r}: {[row.rstrip() for row in screen.display if row.strip()]!r}")
             for _key, _events in selector.select(0.1):
                 try:
                     chunk = os.read(master, 65536)
@@ -91,6 +91,14 @@ def run(chat=None, reference=None, replay_reference=False):
         wait_for("Ready")
         wait_for(args["version"])
         if not chat:
+            if args.get("helpSelection"):
+                os.write(master, b"/h")
+                wait_for("Show available slash commands.")
+                os.write(master, b"\t")
+                wait_for("completed help input", predicate=lambda: any(row.strip() == "│ /help" for row in screen.display))
+                os.write(master, b"\r")
+                wait_for("nanobot commands:")
+                wait_for("/model [preset]")
             if args.get("runtimeModelChange"):
                 print(json.dumps({"stage5Phase": "runtime-model"}), flush=True)
                 wait_for(json.loads(sys.stdin.readline())["preset"])
@@ -146,4 +154,4 @@ if args.get("restart"):
     print(json.dumps({"stage5Phase": "restart", "chat_id": chat_id}), flush=True)
     args["url"] = json.loads(sys.stdin.readline())["url"]
 assert run(chat_id, replay_reference=bool(args.get("sessionReferenceSelection"))) == chat_id
-print(json.dumps({"chat_id": chat_id, "firstRendered": True, "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart"))}))
+print(json.dumps({"chat_id": chat_id, "firstRendered": True, "helpRendered": bool(args.get("helpSelection")), "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart"))}))
