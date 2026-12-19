@@ -1,3 +1,4 @@
+import { readSessionModelSelection, sessionModelSelectionMetadata, SESSION_MODEL_KEYS, SessionModelSelectionError } from './model-selection.ts';
 import type { InboundMessage } from '../bus/events.ts';
 import { cloneRecoveryInbound, isSessionMessageInput, recordPendingFollowup, acknowledgePendingFollowups } from './recovery.ts';
 import { object } from '../config/decoder.ts';
@@ -254,6 +255,25 @@ export class SessionState {
       } else this.#publish(current);
       return [result, structuredClone(current.metadata)];
     }, { signal: options.signal });
+  }
+  /** Rename durable references in one global owner operation; history/virtual state stay untouched. */
+  renameModelPreset(oldName: string, newName: string, signal?: AbortSignal): Promise<number> {
+    if (oldName === newName) return Promise.resolve(0);
+    return this.#submit(null, async () => {
+      const changed = await this.#repository.driver.write(async transaction => {
+        const keys: string[] = [];
+        for (const row of await this.#repository.listMetadataFrom(transaction)) {
+          let selection; try { selection = readSessionModelSelection(row.metadata); } catch (error) { if (error instanceof SessionModelSelectionError) continue; throw error; }
+          if (selection.basePreset !== oldName) continue;
+          for (const key of SESSION_MODEL_KEYS) delete row.metadata[key];
+          for (const [key, value] of Object.entries(sessionModelSelectionMetadata({ ...selection, basePreset: newName }))) put(row.metadata, key, value);
+          await transaction.run('UPDATE sessions SET metadata=?,revision=revision+1 WHERE key=?', [encodeJson(row.metadata), row.key]); keys.push(row.key);
+        }
+        return keys;
+      });
+      for (const key of changed) if (!this.#transients.has(key)) this.#snapshots.delete(key);
+      return changed.length;
+    }, { signal });
   }
   updateMetadata(key: string, updates: ConfigObject, options: { remove?: readonly string[]; createIfMissing?: boolean; expectedGeneration?: string; signal?: AbortSignal } = {}): Promise<void> {
     const frozen = structuredClone(updates), removed = [...options.remove ?? []];

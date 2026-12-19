@@ -1,3 +1,4 @@
+import { stripPythonWhitespace } from '../python-text.ts';
 import { opendir, readFile, stat, access } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -13,7 +14,7 @@ export type AgentSkillsOptions = {
   pluginDocuments?: readonly SkillDocument[]; environment?: Readonly<Record<string, string | undefined>>;
   binaryAvailable?: (command: string) => Promise<boolean>;
 };
-export const stripPythonWhitespace = (value: string): string => value.replace(/^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu, '');
+export { stripPythonWhitespace } from '../python-text.ts';
 export async function readContextText(path: string): Promise<string | null> {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(await readFile(path)).replace(/\r\n?/g, '\n'); }
   catch (error) { if (object(error) && error.code === 'ENOENT') return null; throw error; }
