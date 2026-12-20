@@ -22,7 +22,7 @@ import { persistAgentMessages } from './persistence.ts';
 import { WorkspaceScopeResolver, buildWorkspaceScope, currentWorkspaceScope, withWorkspaceScope } from '../security/workspace.ts';
 import type { WorkspaceScope } from '../security/workspace.ts';
 export type AgentRuntime = Readonly<{ runtimeId: string; modelName: string; model: AgentModel; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset?: string | null }>;
-export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean };
+export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean; onInputAdmitted?: () => void };
 export type AgentLoopOptions = {
   bus: MessageBus<AgentRuntime>; state: SessionState; context: ContextBuilder; dataDirectory: string; tools: AgentTools;
   runtimeForSession: (session: SessionRecord, message: InboundMessage) => Promise<AgentRuntime>;
@@ -214,7 +214,7 @@ export class AgentLoop {
         const recovery = this.#activeResume.get(key);
         if (message.isUserInput && recovery && header?.generation === recovery.generation) recovery.controller.abort(new AgentLoopCancellation('Recovery superseded by new input', false));
       })();
-      await entry.ready;
+      await entry.ready; options.onInputAdmitted?.();
     });
     const result = task.finally(() => { const inbox = this.#inboxes.get(key); if (inbox) { const index = inbox.indexOf(entry); if (index >= 0) inbox.splice(index, 1); if (!inbox.length) this.#inboxes.delete(key); } });
     void result.catch(() => {}); return result;

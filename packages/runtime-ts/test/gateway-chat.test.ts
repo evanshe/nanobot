@@ -93,7 +93,7 @@ test('two real subscribers run one durable turn and reconnect/restart read commi
   } finally { await gateway.close(); await chat.close(); await loop.close(); await store.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
-test('active client stop cancels once, rejects concurrent execution and listener shutdown drains cancellation', { timeout: 10000 }, async () => {
+test('active client stop cancels once, rejects duplicate turn identity and listener shutdown drains cancellation', { timeout: 10000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-chat-stop-')), workspace = join(directory, 'workspace'), builtin = join(directory, 'builtin');
   await mkdir(workspace); await mkdir(builtin);
   const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), bus = new MessageBus<AgentRuntime>();
@@ -108,7 +108,7 @@ test('active client stop cancels once, rejects concurrent execution and listener
     a.send({ type: 'message', content: 'blocked', turn_id: 'blocked:1' }); await a.next('message_accepted'); await reached;
     b.send({ type: 'attach', chat_id: id }); await b.next('attached');
     b.send({ type: 'fork_chat', source_chat_id: id, before_user_index: 0, request_id: 'fork:busy' }); assert.equal((await b.next('error')).request_id, 'fork:busy');
-    b.send({ type: 'message', chat_id: id, content: 'duplicate execution' }); assert.equal((await b.next('error')).detail, 'chat already has an active turn'); assert.equal(calls, 1);
+    b.send({ type: 'message', chat_id: id, content: 'duplicate execution', turn_id: 'blocked:1' }); assert.equal((await b.next('error')).detail, 'turn_id is already being admitted'); assert.equal(calls, 1);
     b.send({ type: 'message', chat_id: id, content: '/stop', turn_id: [] }); assert.equal((await b.next('error')).detail, 'invalid turn_id'); assert.equal(a.frames.some(frame => frame.event === 'turn_end'), false);
     b.send({ type: 'message', chat_id: id, content: '/stop', webui: true, locale: 'zh-CN', turn_id: 'stop:1' }); assert.equal((await b.next('message_accepted')).starts_turn, false);
     assert.equal((await a.next('stream_end')).text, 'synthetic partial');
