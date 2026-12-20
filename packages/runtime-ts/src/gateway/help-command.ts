@@ -4,8 +4,8 @@ import { commandLocaleCode } from './command-locale.ts';
 import { namedCommandArguments } from './model-command.ts';
 import type { PreparedCommand } from './command-display.ts';
 import type { ConfigObject } from '../config/decoder.ts';
-export type GatewayCommandRequest = Readonly<{ kind: 'model'; args: string }> | Readonly<{ kind: 'help' }> | Readonly<{ kind: 'status' }> | Readonly<{ kind: 'new' }>;
-export function gatewayCommandRequest(content: string): GatewayCommandRequest | null { const args = namedCommandArguments(content, '/model'); return args !== null ? { kind: 'model', args } : namedCommandArguments(content, '/help') === '' ? { kind: 'help' } : namedCommandArguments(content, '/status') === '' ? { kind: 'status' } : namedCommandArguments(content, '/new') === '' ? { kind: 'new' } : null; }
+export type GatewayCommandRequest = Readonly<{ kind: 'model'; args: string }> | Readonly<{ kind: 'help' }> | Readonly<{ kind: 'status' }> | Readonly<{ kind: 'new' }> | Readonly<{ kind: 'compact' }>;
+export function gatewayCommandRequest(content: string): GatewayCommandRequest | null { const args = namedCommandArguments(content, '/model'); return args !== null ? { kind: 'model', args } : namedCommandArguments(content, '/help') === '' ? { kind: 'help' } : namedCommandArguments(content, '/status') === '' ? { kind: 'status' } : namedCommandArguments(content, '/new') === '' ? { kind: 'new' } : namedCommandArguments(content, '/compact') === '' ? { kind: 'compact' } : null; }
 /** Truthful catalog and read-only help; unsupported core commands remain separate owners. */
 export class GatewayHelpCommands {
   readonly #environment: Readonly<Record<string, string | undefined>>;

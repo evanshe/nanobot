@@ -11,6 +11,18 @@
     "vi": "🐈 Lệnh nanobot:",
     "id": "🐈 Perintah nanobot:"
   },
+  "palette.compact.description": {
+    "en": "Compact context and continue chatting.",
+    "zh-CN": "压缩上下文后继续对话",
+    "zh-TW": "壓縮上下文後繼續對話",
+    "fr": "Compactez le contexte et poursuivez la discussion.",
+    "ja": "コンテキストを圧縮し、会話を続けます。",
+    "ko": "컨텍스트를 압축하고 대화를 계속합니다.",
+    "es": "Compacta el contexto y sigue conversando.",
+    "pt-BR": "Compacte o contexto e continue a conversa.",
+    "vi": "Nén ngữ cảnh và tiếp tục trò chuyện.",
+    "id": "Ringkas konteks dan lanjutkan chat."
+  },
   "palette.help.description": {
     "en": "Show available slash commands.",
     "zh-CN": "查看可用的斜杠命令",

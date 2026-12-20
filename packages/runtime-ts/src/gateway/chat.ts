@@ -31,10 +31,12 @@ import type { WorkspaceDefaults, WorkspaceScope } from '../security/workspace.ts
 import type { ConfigObject } from '../config/decoder.ts';
 class GatewayWorkspaceError extends GatewayReadError {}
 type StreamTurn = { turn: string; generation: string; sequence: number; answer: string; reasoning: string; answerStart: number | null; reasoningStart: number | null; ended: boolean; segment: number; sources: GatewayResponseSources; error?: unknown };
+type QueuedCompact = { turn: string; controller: AbortController; task?: Promise<void> };
 type ChatPresentation = Readonly<{ authenticatedWebui: boolean; modelControl: boolean; sessionMentions: unknown; quotedContext: ReturnType<typeof webuiQuoteRuntimeContext> }>;
 export type ChatPeer = { send(frame: ConfigObject): void };
 /** Development client adapter; the supplied loop/bus must be dedicated to this listener. */
 export class GatewayChat {
+  readonly #compacts = new Map<string, QueuedCompact[]>();
   readonly #resetControllers = new Map<string, AbortController>(); readonly #sessionCommands?: GatewaySessionCommands;
   readonly #priority = new Map<string, { chat: string; peer: ChatPeer; controller: AbortController; task?: Promise<void> }>();
   readonly #statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; readonly #helpCommands?: GatewayHelpCommands; readonly #sessionAccess?: GatewaySessionAccess; readonly #modelCommands?: GatewayModelCommands; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
@@ -65,8 +67,8 @@ export class GatewayChat {
     const done = new Promise<void>(resolve => this.#barriers.set(id, resolve));
     await this.#bus.publishOutbound({ channel: 'gateway-barrier', chatId: id, content: '', metadata: {} }); await done;
   }
-  async #fact(chat: string, stream: StreamTurn, kind: 'answer_fragment' | 'answer_segment' | 'reasoning_fragment' | 'reasoning_segment' | 'progress' | 'tool_activity' | 'model_request', frame: ConfigObject): Promise<void> {
-    const phase = kind.startsWith('reasoning') ? 'reasoning' : ['progress', 'tool_activity', 'model_request'].includes(kind) ? 'activity' : 'answer';
+  async #fact(chat: string, stream: StreamTurn, kind: 'answer_fragment' | 'answer_segment' | 'reasoning_fragment' | 'reasoning_segment' | 'progress' | 'tool_activity' | 'model_request' | 'compaction' | 'answer', frame: ConfigObject): Promise<void> {
+    const phase = kind.startsWith('reasoning') ? 'reasoning' : ['progress', 'tool_activity', 'model_request', 'compaction'].includes(kind) ? 'activity' : 'answer';
     if (kind === 'answer_fragment' || kind === 'answer_segment') frame = { ...frame, stream_id: `${stream.turn}:${stream.segment}`, ...stream.sources.metadata() };
     const sequence = ++stream.sequence, created = Date.now();
     const { event: _event, ...content } = frame;
@@ -87,6 +89,7 @@ export class GatewayChat {
     if (!stream || stream.error || message.channel !== 'websocket' || message.metadata.webui_turn_id !== stream.turn || !event) return;
     try {
       if (event.kind === 'turn_model_updated') { const frame = turnModelFrame(event); if (frame) this.#broadcast(message.chatId, frame); }
+      else if (event.kind === 'context_compaction') { const frame = { event: 'context_compaction', compaction_id: event.compactionId, phase: event.phase, ...(event.reason == null ? {} : { reason: event.reason }) }; if (event.phase === 'started') this.#broadcast(message.chatId, frame); else await this.#fact(message.chatId, stream, 'compaction', frame); }
       else if (!this.#streaming) return;
       else if (event.kind === 'response_source') stream.sources.update(event.source, event.content);
       else if (event.kind === 'stream_delta') {
@@ -154,7 +157,7 @@ export class GatewayChat {
       if (typeof source !== 'string' || !websocketSessionKey(`websocket:${source}`)) throw new GatewayReadError(400, 'invalid source_chat_id');
       if (!Number.isSafeInteger(index) || Number(index) < 0) throw new GatewayReadError(400, 'invalid before_user_index');
       if (value.title !== undefined && typeof value.title !== 'string') throw new GatewayReadError(400, 'invalid fork title');
-      if (this.#active.has(source) || this.#controls.has(source)) throw new GatewayReadError(409, 'fork source has an active turn');
+      if (this.#active.has(source) || this.#compacts.has(source) || this.#controls.has(source)) throw new GatewayReadError(409, 'fork source has an active turn');
       this.#controls.add(source);
       try {
       const key = `websocket:${source}`, header = await this.#state.readHeader(key);
@@ -181,7 +184,7 @@ export class GatewayChat {
     if (type === 'set_workspace_scope') {
       if (!this.#workspaceDefaults) throw new GatewayWorkspaceError(501, 'chat workspace selection is not implemented');
       if (Object.keys(value).some(name => !['type', 'chat_id', 'workspace_scope'].includes(name))) throw new GatewayReadError(501, 'workspace update options are not implemented');
-      if (this.#active.has(chat) || this.#controls.has(chat)) throw new GatewayWorkspaceError(409, 'chat_running');
+      if (this.#active.has(chat) || this.#compacts.has(chat) || this.#controls.has(chat)) throw new GatewayWorkspaceError(409, 'chat_running');
       const release = this.#bus.admission.activity(); this.#controls.add(chat);
       try {
         const header = await this.#state.readHeader(key);
@@ -217,28 +220,71 @@ export class GatewayChat {
     const turn = value.turn_id ?? randomUUID();
     if (typeof turn !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(turn)) throw new GatewayReadError(400, 'invalid turn_id');
     if (value.content.trim() === '/stop') {
-      if (this.#resetControllers.has(chat)) { const header = await this.#state.readHeader(key); if (header?.metadata._webui_preset_draft && !authenticatedWebui) throw new GatewayReadError(404, 'session not found'); }
+      if (this.#resetControllers.has(chat) || this.#compacts.has(chat)) { const header = await this.#state.readHeader(key); if (header?.metadata._webui_preset_draft && !authenticatedWebui) throw new GatewayReadError(404, 'session not found'); }
+      const compacts = this.#cancelCompacts(chat, new AgentLoopCancellation('Session stopped', false));
       this.#resetControllers.get(chat)?.abort(new AgentLoopCancellation('Session stopped', false));
       const pending = this.#turnControllers.get(chat); pending?.abort(new AgentLoopCancellation('Session stopped', false));
-      const count = await this.#loop.stopSession(key);
+      const count = await this.#loop.stopSession(key); await Promise.allSettled(compacts);
       if (value.webui === true) peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false });
-      else peer.send({ event: 'message', chat_id: chat, text: count || pending ? 'Stopped.' : 'No active task.' }); return;
+      else peer.send({ event: 'message', chat_id: chat, text: count || pending || compacts.length ? 'Stopped.' : 'No active task.' }); return;
     }
-    if (this.#priority.has(`${chat}\0${turn}`) || this.#activeTurns.get(chat) === turn) throw new GatewayReadError(409, 'turn_id is already being admitted');
+    if (this.#compacts.get(chat)?.some(entry => entry.turn === turn) || this.#priority.has(`${chat}\0${turn}`) || this.#activeTurns.get(chat) === turn) throw new GatewayReadError(409, 'turn_id is already being admitted');
     const command = gatewayCommandRequest(value.content);
     if (command !== null) {
-      if (command.kind === 'new' ? !this.#sessionCommands : command.kind === 'status' ? !this.#statusCommands : command.kind === 'model' ? !this.#modelCommands : !this.#helpCommands) throw new GatewayReadError(501, 'command owner is not implemented');
+      if (command.kind === 'new' || command.kind === 'compact' ? !this.#sessionCommands : command.kind === 'status' ? !this.#statusCommands : command.kind === 'model' ? !this.#modelCommands : !this.#helpCommands) throw new GatewayReadError(501, 'command owner is not implemented');
       if (references.length) throw new GatewayReadError(501, 'command attachments are not implemented');
     } else if (value.content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'command is not implemented');
+    if (command?.kind === 'compact') { await this.#compact(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, structuredClone(value.session_mentions ?? null)); return; }
     if (command?.kind === 'new') { await this.#reset(peer, chat, key, turn, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui); return; }
     if (command?.kind === 'status') { await this.#status(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, structuredClone(value.session_mentions ?? null)); return; }
-    if (this.#active.has(chat) || this.#controls.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
+    if (this.#active.has(chat) || this.#compacts.has(chat) || this.#controls.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
     // Reserve before storage awaits so concurrent peers cannot admit two executions.
     const controller = new AbortController(); this.#turnControllers.set(chat, controller); this.#activeTurns.set(chat, turn);
     const presentation: ChatPresentation = { authenticatedWebui, modelControl: authenticatedWebui && value.webui === true && turn.startsWith('webui-system:'), sessionMentions: structuredClone(value.session_mentions ?? null), quotedContext: webuiQuoteRuntimeContext(value.quoted_context) };
     const task = command === null ? this.#execute(peer, client, chat, key, turn, value.content, references, controller.signal, requestedScope, presentation) : this.#executeCommand(peer, chat, key, turn, value.content, command, typeof value.locale === 'string' ? value.locale : undefined, controller.signal, requestedScope, presentation);
     this.#active.set(chat, task); void task.finally(() => { if (this.#active.get(chat) === task) this.#active.delete(chat); if (this.#turnControllers.get(chat) === controller) { this.#turnControllers.delete(chat); this.#activeTurns.delete(chat); } }).catch(() => {});
     await task;
+  }
+  #cancelCompacts(chat: string, reason: Error): Promise<void>[] { const entries = this.#compacts.get(chat) ?? []; for (const entry of entries) entry.controller.abort(reason); return entries.flatMap(entry => entry.task ? [entry.task] : []); }
+  async #waitCompact(previous: Promise<void> | undefined, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted(); if (!previous) return;
+    await new Promise<void>((resolve, reject) => { const abort = () => reject(signal.reason), done = () => { signal.removeEventListener('abort', abort); signal.aborted ? reject(signal.reason) : resolve(); }; signal.addEventListener('abort', abort, { once: true }); void previous.then(done, done); });
+  }
+  async #compact(peer: ChatPeer, chat: string, key: string, turn: string, content: string, locale: string | undefined, requestedScope: WorkspaceScope | null | undefined, authenticatedWebui: boolean, rawMentions: unknown): Promise<void> {
+    if (this.#controls.has(chat)) throw new GatewayReadError(409, 'session control is active');
+    const queue = this.#compacts.get(chat) ?? [];
+    if (queue.length >= 64 || [...this.#compacts.values()].reduce((count, entries) => count + entries.length, 0) >= 256) throw new GatewayReadError(503, 'compaction queue capacity exceeded');
+    const previous = queue.at(-1)?.task, initialActive = this.#active.get(chat), entry: QueuedCompact = { turn, controller: new AbortController() }; queue.push(entry); this.#compacts.set(chat, queue);
+    const signal = entry.controller.signal;
+    entry.task = (async () => {
+      let accepted = false, generation: string | null = null, stream: StreamTurn | undefined, outcome = 'completed';
+      try {
+        const header = await this.#state.readHeader(key, signal);
+        if (header && (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
+        const scope = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat));
+        if (requestedScope && scope && requestedScope.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
+        const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT 1 FROM history_entries WHERE session_key=? AND (json_extract(record,'$.turn_id')=? OR json_extract(record,'$.content.input_id')=?) LIMIT 1", [key, turn, `user:${turn}`]), signal); if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
+        const mentions = rawMentions === null ? [] : await this.#sessionAccess!.normalizeMentions(rawMentions, key, signal); signal.throwIfAborted();
+        // Once input admission starts its metadata/input write drains before cancellation returns.
+        const session = await this.#state.getWithInitialMetadata(key, scope ? { workspace_scope: scope.metadata() } : {}); generation = session.generation;
+        await this.#state.appendHistoryAndMutateMetadata(key, [new HistoryFact('input', { text: content, input_id: `user:${turn}`, ...(mentions.length ? { session_mentions: mentions } : {}) }, { turnId: turn, phase: 'user', sequence: 1, createdAtMs: Date.now() })], metadata => { delete metadata._webui_preset_draft; }, generation); accepted = true; this.#draftScopes.delete(chat); signal.throwIfAborted();
+        if (this.#connections.has(peer)) { this.attach(peer, chat); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false }); } this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false, ...(mentions.length ? { session_mentions: mentions } : {}) }, peer);
+        await this.#waitCompact(previous, signal); await this.#waitCompact(this.#active.get(chat), signal); signal.throwIfAborted();
+        if (!entry.task) throw new Error('compaction task was not registered'); this.#active.set(chat, entry.task); this.#activeTurns.set(chat, turn); this.#turnControllers.set(chat, entry.controller);
+        const current = await this.#state.read(key, signal); if (!current || current.generation !== generation) throw new GatewayReadError(409, 'compaction belongs to a replaced session');
+        stream = { turn, generation, sequence: 1, answer: '', reasoning: '', answerStart: null, reasoningStart: null, ended: false, segment: 0, sources: new GatewayResponseSources() }; this.#streams.set(chat, stream);
+        const reply = await this.#sessionCommands!.compact(current, turn, locale, signal); await this.#flush(); if (stream.error) throw stream.error;
+        if (reply !== null) await this.#fact(chat, stream, 'answer', { event: 'message', text: reply, side_channel: true, response_input_ids: [`user:${turn}`] });
+      } catch (error) { if (!accepted) throw error; outcome = signal.aborted ? 'cancelled' : 'failed'; await this.#flush(); }
+      finally {
+        try { if (accepted && generation) {
+          // Even cancellation terminals stay behind the preceding physical turn's final display.
+          await Promise.allSettled([previous, initialActive]);
+          const sequence = (stream?.sequence ?? 1) + 1; await this.#state.appendHistory(key, [new HistoryFact('completion', { outcome }, { turnId: turn, phase: 'complete', sequence, createdAtMs: Date.now() })], generation); this.#broadcast(chat, { event: 'turn_end', outcome, turn_id: turn, turn_phase: 'complete', turn_seq: sequence }); this.#broadcast(chat, { event: 'session_updated', scope: 'thread' });
+        } } finally { if (stream && this.#streams.get(chat) === stream) this.#streams.delete(chat); }
+      }
+    })();
+    try { await entry.task; } finally { const entries = this.#compacts.get(chat); if (entries) { const index = entries.indexOf(entry); if (index >= 0) entries.splice(index, 1); if (!entries.length) this.#compacts.delete(chat); } if (this.#active.get(chat) === entry.task) this.#active.delete(chat); if (this.#turnControllers.get(chat) === entry.controller) { this.#turnControllers.delete(chat); this.#activeTurns.delete(chat); } }
   }
   async #reset(peer: ChatPeer, chat: string, key: string, turn: string, locale: string | undefined, requestedScope: WorkspaceScope | null | undefined, authenticatedWebui: boolean): Promise<void> {
     if (this.#controls.has(chat)) throw new GatewayReadError(409, 'session control is active');
@@ -251,9 +297,10 @@ export class GatewayChat {
       const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT 1 FROM history_entries WHERE session_key=? AND json_extract(record,'$.turn_id')=? LIMIT 1", [key, turn]), signal);
       if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
       signal.throwIfAborted(); if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
+      const compacts = this.#cancelCompacts(chat, new AgentLoopCancellation('Session reset', false));
       this.#turnControllers.get(chat)?.abort(new AgentLoopCancellation('Session reset', false));
       const queries = [...this.#priority.values()].filter(query => query.chat === chat); for (const query of queries) query.controller.abort(new AgentLoopCancellation('Session reset', false));
-      await this.#loop.stopSession(key, header ? { expectedGeneration: header.generation } : {}); await Promise.allSettled([this.#active.get(chat), ...queries.map(query => query.task)]); signal.throwIfAborted();
+      await this.#loop.stopSession(key, header ? { expectedGeneration: header.generation } : {}); await Promise.allSettled([this.#active.get(chat), ...compacts, ...queries.map(query => query.task)]); signal.throwIfAborted();
       const session = await this.#state.read(key, signal) ?? newSession(key); if (scope) session.metadata.workspace_scope = scope.metadata();
       const display = await this.#sessionCommands!.reset(session, turn, locale, signal); this.#draftScopes.delete(chat);
       if (this.#closed || signal.aborted || !this.#connections.has(peer)) return;
@@ -287,7 +334,7 @@ export class GatewayChat {
     })();
     try { await query.task; } finally { this.#priority.delete(id); release(); }
   }
-  async #executeCommand(peer: ChatPeer, chat: string, key: string, turn: string, content: string, command: Exclude<GatewayCommandRequest, { kind: 'status' | 'new' }>, locale: string | undefined, signal: AbortSignal, requestedScope: WorkspaceScope | null | undefined, presentation: ChatPresentation): Promise<void> {
+  async #executeCommand(peer: ChatPeer, chat: string, key: string, turn: string, content: string, command: Exclude<GatewayCommandRequest, { kind: 'status' | 'new' | 'compact' }>, locale: string | undefined, signal: AbortSignal, requestedScope: WorkspaceScope | null | undefined, presentation: ChatPresentation): Promise<void> {
     const { authenticatedWebui } = presentation, hidden = command.kind === 'model' && presentation.modelControl;
     signal.throwIfAborted(); const existing = await this.#state.read(key, signal);
     if (existing && (!existing.policy.persist || existing.metadata.session_type !== undefined && existing.metadata.session_type !== 'conversation' || existing.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
@@ -366,15 +413,16 @@ export class GatewayChat {
     if (this.#controls.has(chat)) throw new GatewayReadError(409, 'session control is active');
     const release = this.#bus.admission.activity(); this.#controls.add(chat);
     try {
+      const compacts = this.#cancelCompacts(chat, new AgentLoopCancellation('Session deleted', false));
       this.#turnControllers.get(chat)?.abort(new AgentLoopCancellation('Session deleted', false));
       const queries = [...this.#priority.values()].filter(query => query.chat === chat); for (const query of queries) query.controller.abort(new AgentLoopCancellation('Session deleted', false)); await Promise.allSettled(queries.map(query => query.task));
       const header = await this.#state.readHeader(key);
       if (!header) { this.#draftScopes.delete(chat); return { deleted: false }; }
       if (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
       await this.#loop.stopSession(key, { expectedGeneration: header.generation });
-      await this.#active.get(chat);
+      await Promise.allSettled([this.#active.get(chat), ...compacts]);
       const deleted = await this.#state.delete(key, { expectedGeneration: header.generation }); this.#draftScopes.delete(chat); return { deleted };
     } finally { this.#controls.delete(chat); release(); }
   }
-  async close(): Promise<void> { this.#closed = true; for (const controller of this.#resetControllers.values()) controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); for (const query of this.#priority.values()) query.controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); for (const controller of this.#turnControllers.values()) controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); await Promise.allSettled([...this.#active.keys()].map(chat => this.#loop.stopSession(`websocket:${chat}`))); await Promise.allSettled([...this.#operations]); this.#detachModelEvents(); this.#controller.abort(); await this.#pump; this.#connections.clear(); this.#subscribers.clear(); this.#draftScopes.clear(); this.#detachPendingWork(); }
+  async close(): Promise<void> { this.#closed = true; for (const chat of this.#compacts.keys()) this.#cancelCompacts(chat, new AgentLoopCancellation('Gateway shutdown', false)); for (const controller of this.#resetControllers.values()) controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); for (const query of this.#priority.values()) query.controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); for (const controller of this.#turnControllers.values()) controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); await Promise.allSettled([...this.#active.keys()].map(chat => this.#loop.stopSession(`websocket:${chat}`))); await Promise.allSettled([...this.#operations]); this.#detachModelEvents(); this.#controller.abort(); await this.#pump; this.#connections.clear(); this.#subscribers.clear(); this.#draftScopes.clear(); this.#detachPendingWork(); }
 }

@@ -98,6 +98,12 @@ def run(chat=None, reference=None, replay_reference=False):
                 wait_for("completed new input", predicate=lambda: any(row.strip() == "│ /new" for row in screen.display))
                 os.write(master, b"\r")
                 wait_for("New session started.")
+                os.write(master, b"/c")
+                wait_for("actual compact menu", predicate=lambda: any("│ › /compact" in row for row in screen.display))
+                os.write(master, b"\t")
+                wait_for("completed compact input", predicate=lambda: any(row.strip() == "│ /compact" for row in screen.display))
+                os.write(master, b"\r")
+                wait_for("Nothing to compact.")
                 os.write(master, b"/h")
                 wait_for("Show available slash commands.")
                 os.write(master, b"\t")
@@ -136,6 +142,7 @@ def run(chat=None, reference=None, replay_reference=False):
         wait_for("synthetic installed TUI reference answer" if reference or replay_reference else "synthetic installed TUI answer")
         if chat and args.get("helpSelection"):
             wait_for("New session started.")
+            wait_for("Nothing to compact.")
             wait_for("Usage tracking: not available for this provider")
             wait_for("Tasks: 0 active")
         if reference or replay_reference:
