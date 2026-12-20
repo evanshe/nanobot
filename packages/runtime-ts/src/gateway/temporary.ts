@@ -45,8 +45,8 @@ export class GatewayTemporaryChats {
   }
   isTemporary(chat: string): boolean { return this.#known.has(chat); }
   authorize(owner: object, chat: string): void { if (this.#closed || this.#retired.has(owner) || this.#owners.get(chat) !== owner) throw new GatewayReadError(404, 'temporary_chat_unavailable'); }
-  async scope(owner: object, chat: string): Promise<WorkspaceScope> {
-    this.authorize(owner, chat); const header = await this.#state.readHeader(`websocket:${chat}`); this.authorize(owner, chat);
+  async scope(owner: object, chat: string, signal?: AbortSignal): Promise<WorkspaceScope> {
+    this.authorize(owner, chat); const header = await this.#state.readHeader(`websocket:${chat}`, signal); this.authorize(owner, chat);
     if (!header || header.policy.persist) throw new GatewayReadError(404, 'temporary_chat_unavailable');
     const scope = await defaultWorkspaceScope(this.#workspace, true, { environment: {} }); this.authorize(owner, chat); return scope;
   }

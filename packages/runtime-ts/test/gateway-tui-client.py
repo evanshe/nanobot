@@ -118,6 +118,11 @@ def run(chat=None, reference=None, replay_reference=False):
                 os.write(master, b"\r")
                 wait_for("Usage tracking: not available for this provider")
                 wait_for("Tasks: 0 active")
+            if args.get("localAttachmentPath"):
+                os.write(master, b"\x1b[200~" + args["localAttachmentPath"].encode() + b"\x1b[201~")
+                wait_for("Attached synthetic-installed-local.md. Review before sending.")
+                os.write(master, b"\x03")
+                wait_for("cleared local attachment", predicate=lambda: "synthetic-installed-local.md" not in visible())
             if args.get("runtimeModelChange"):
                 print(json.dumps({"stage5Phase": "runtime-model"}), flush=True)
                 wait_for(json.loads(sys.stdin.readline())["preset"])
@@ -178,4 +183,4 @@ if args.get("restart"):
     print(json.dumps({"stage5Phase": "restart", "chat_id": chat_id}), flush=True)
     args["url"] = json.loads(sys.stdin.readline())["url"]
 assert run(chat_id, replay_reference=bool(args.get("sessionReferenceSelection"))) == chat_id
-print(json.dumps({"chat_id": chat_id, "firstRendered": True, "newRendered": bool(args.get("helpSelection")), "helpRendered": bool(args.get("helpSelection")), "statusRendered": bool(args.get("helpSelection")), "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart"))}))
+print(json.dumps({"chat_id": chat_id, "localAttachmentRecognized": bool(args.get("localAttachmentPath")), "firstRendered": True, "newRendered": bool(args.get("helpSelection")), "helpRendered": bool(args.get("helpSelection")), "statusRendered": bool(args.get("helpSelection")), "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart"))}))

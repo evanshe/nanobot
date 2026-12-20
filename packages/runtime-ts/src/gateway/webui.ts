@@ -1,3 +1,4 @@
+import type { GatewayLocalAttachments, AttachmentScopeReader } from './local-attachments.ts';
 import { object } from '../config/decoder.ts';
 import type { GatewayFilePreviews } from './file-preview.ts';
 import type { GatewayChat, ChatPeer } from './chat.ts';
@@ -7,9 +8,9 @@ import type { ConfigObject } from '../config/decoder.ts';
 import { GatewayReadError } from './reads.ts';
 /** Internal authenticated composition only; deliberately absent from public socket admission. */
 export class GatewayWebUI {
-  readonly #previews?: GatewayFilePreviews; readonly #chat: GatewayChat; readonly #temporary: GatewayTemporaryChats; readonly #mutations: GatewayMutations;
+  readonly #localAttachments?: GatewayLocalAttachments; readonly #previews?: GatewayFilePreviews; readonly #chat: GatewayChat; readonly #temporary: GatewayTemporaryChats; readonly #mutations: GatewayMutations;
   readonly #retired = new WeakSet<ChatPeer>(); readonly #pending = new Set<Promise<void>>(); #closing: Promise<void> | undefined;
-  constructor(owners: { chat: GatewayChat; temporary: GatewayTemporaryChats; mutations: GatewayMutations; previews?: GatewayFilePreviews }) { this.#previews = owners.previews; this.#chat = owners.chat; this.#temporary = owners.temporary; this.#mutations = owners.mutations; }
+  constructor(owners: { chat: GatewayChat; temporary: GatewayTemporaryChats; mutations: GatewayMutations; previews?: GatewayFilePreviews; localAttachments?: GatewayLocalAttachments }) { this.#localAttachments = owners.localAttachments; this.#previews = owners.previews; this.#chat = owners.chat; this.#temporary = owners.temporary; this.#mutations = owners.mutations; }
   connect(authenticated: boolean, peer: ChatPeer): void { if (!authenticated) throw new GatewayReadError(403, 'access_denied'); if (this.#closing || this.#retired.has(peer)) throw new GatewayReadError(503, 'WebUI owner is closing'); this.#chat.connect(peer); }
   dispatch(authenticatedWebui: boolean, peer: ChatPeer, client: string, fallback: string, frame: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<void> {
     const task = this.#dispatch(authenticatedWebui, peer, client, fallback, frame, authority); this.#pending.add(task); void task.finally(() => this.#pending.delete(task)).catch(() => {}); return task;
@@ -18,10 +19,26 @@ export class GatewayWebUI {
     if (!authenticated) throw new GatewayReadError(403, 'access_denied');
     if (this.#closing || this.#retired.has(peer)) throw new GatewayReadError(503, 'WebUI owner is closing');
     this.#chat.connect(peer);
+    if (frame.type === 'webui_request' && frame.action === 'attachment.inspect') { await this.#inspect(peer, frame); return; }
     if (frame.type === 'webui_request' && frame.action === 'temporary_chat.file_preview') { await this.#preview(peer, frame); return; }
     if (frame.type === 'webui_request') { peer.send(await this.#mutations.request(true, frame, { ...authority, peer })); return; }
+    if (frame.type === 'discard_temporary_chat' && typeof frame.chat_id === 'string') { this.#temporary.authorize(peer, frame.chat_id); await this.#localAttachments?.revokeSession(`websocket:${frame.chat_id}`); }
     if (['new_temporary_chat', 'discard_temporary_chat'].includes(String(frame.type)) || typeof frame.chat_id === 'string' && this.#temporary.isTemporary(frame.chat_id)) { await this.#temporary.dispatch(peer, true, frame); return; }
     await this.#chat.dispatch(peer, client, fallback, frame, true);
+  }
+  async #inspect(peer: ChatPeer, frame: ConfigObject): Promise<void> {
+    const id = frame.request_id; if (typeof id !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(id)) { peer.send({ event: 'error', detail: 'invalid webui request_id' }); return; }
+    try {
+      const payload = frame.payload; if (!object(payload) || Object.keys(payload).some(key => !['chat_id', 'path', 'workspace_scope'].includes(key)) || payload.chat_id != null && typeof payload.chat_id !== 'string' || typeof payload.path !== 'string') throw new GatewayReadError(400, 'invalid attachment request');
+      if (!this.#localAttachments) throw new GatewayReadError(503, 'local attachment owner unavailable');
+      const chat = typeof payload.chat_id === 'string' ? payload.chat_id : null;
+      const readScope: AttachmentScopeReader = async signal => {
+        if (this.#closing || this.#retired.has(peer)) throw new GatewayReadError(404, 'attachment scope unavailable');
+        if (chat !== null && this.#temporary.isTemporary(chat)) return { scope: await this.#temporary.scope(peer, chat, signal), generation: null };
+        return this.#chat.attachmentScope(chat, payload.workspace_scope, signal);
+      };
+      const result = await this.#localAttachments.inspect(peer, chat === null ? null : `websocket:${chat}`, payload.path, readScope); if (!this.#closing && !this.#retired.has(peer)) peer.send({ event: 'webui_response', request_id: id, ok: true, result });
+    } catch (error) { if (!this.#closing && !this.#retired.has(peer)) peer.send({ event: 'webui_response', request_id: id, ok: false, error: { status: error instanceof GatewayReadError ? error.status : 500, message: error instanceof GatewayReadError ? error.message : 'local attachment inspection failed' } }); }
   }
   async #preview(peer: ChatPeer, frame: ConfigObject): Promise<void> {
     const id = frame.request_id;
@@ -34,8 +51,8 @@ export class GatewayWebUI {
       this.#temporary.authorize(peer, payload.chat_id); if (!this.#closing && !this.#retired.has(peer)) peer.send({ event: 'webui_response', request_id: id, ok: true, result });
     } catch (error) { if (!this.#closing && !this.#retired.has(peer)) peer.send({ event: 'webui_response', request_id: id, ok: false, error: { status: error instanceof GatewayReadError ? error.status : 500, message: error instanceof GatewayReadError ? error.message : 'file preview failed' } }); }
   }
-  async disconnect(peer: ChatPeer): Promise<void> { this.#retired.add(peer); this.#chat.detach(peer); await this.#temporary.disconnect(peer); }
+  async disconnect(peer: ChatPeer): Promise<void> { this.#retired.add(peer); this.#chat.detach(peer); await Promise.all([this.#temporary.disconnect(peer), this.#localAttachments?.revokeOwner(peer)]); }
   close(): Promise<void> {
-    this.#closing ??= (async () => { const results = await Promise.allSettled([this.#chat.close(), this.#temporary.close()]); await Promise.allSettled([...this.#pending]); await this.#mutations.drain(); for (const result of results) if (result.status === 'rejected') throw result.reason; })(); return this.#closing;
+    this.#closing ??= (async () => { const results = await Promise.allSettled([this.#chat.close(), this.#temporary.close(), this.#localAttachments?.close()]); await Promise.allSettled([...this.#pending]); await this.#mutations.drain(); for (const result of results) if (result.status === 'rejected') throw result.reason; })(); return this.#closing;
   }
 }
