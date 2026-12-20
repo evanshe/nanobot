@@ -13,3 +13,6 @@ export function goalState(metadata: ConfigObject | null): ConfigObject {
   for (const name of ['ui_summary', 'objective', 'recap']) if (typeof goal[name] === 'string' && goal[name].trim()) result[name] = goal[name].trim();
   return result;
 }
+
+export type GatewayRunningTurn = Readonly<{ generation: string; turn: string; startedAt: number }>;
+export type GatewayRunningTurnReader = (key: string, generation: string) => GatewayRunningTurn | null;

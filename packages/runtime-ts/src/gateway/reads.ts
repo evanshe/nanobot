@@ -1,3 +1,4 @@
+import type { GatewayRunningTurnReader } from './lifecycle-events.ts';
 import { normalizeSessionMentionsMetadata } from '../session/mentions.ts';
 import type { GatewayMedia } from './media.ts';
 import { projectTraces } from './trace.ts';
@@ -80,8 +81,8 @@ function compactCompletedStreams(events: ConfigObject[]): ConfigObject[] {
 }
 /** Read adapter supports bounded complete-turn text history; other projections fail explicitly. */
 export class GatewayReads {
-  readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #media?: GatewayMedia;
-  constructor(state: SessionState, defaults: WorkspaceDefaults, media?: GatewayMedia) { this.#state = state; this.#defaults = defaults; this.#media = media; }
+  readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #media?: GatewayMedia; readonly #running?: GatewayRunningTurnReader;
+  constructor(state: SessionState, defaults: WorkspaceDefaults, media?: GatewayMedia, running?: GatewayRunningTurnReader) { this.#state = state; this.#defaults = defaults; this.#media = media; this.#running = running; }
   async #project(key: string, ordinal: number, entries: readonly [number, HistoryFact][], metadata: ConfigObject, generation: string, enrich: boolean): Promise<ConfigObject[]> {
     const result: ConfigObject[] = [];
     for (const [position, fact] of entries) {
@@ -169,9 +170,10 @@ export class GatewayReads {
       const visible = allEvents.filter(event => query.get('include_model_requests') === '1' || event.event !== 'model_request');
       const boundary = visible.findIndex(event => event.event === 'fork_marker');
       const events = visible.filter(event => event.event !== 'fork_marker');
+      const generation = (await reader.revision())![0], running = this.#running?.(key, generation);
       const tail = [...allEvents].reverse().find(event => ['turn_end', 'user_message', 'message', 'delta', 'stream_end', 'reasoning_delta', 'reasoning_end', 'file_edit'].includes(String(event.event)));
-      const pending = tail ? tail.event === 'message' ? ['tool_hint', 'progress', 'reasoning'].includes(String(tail.kind)) : !['turn_end', 'user_message'].includes(String(tail.event)) : false;
-      return { ...(boundary < 0 ? {} : { fork_boundary_event_index: boundary }), schemaVersion: 3, sessionKey: key, completed_turn_ids: completed, has_pending_tool_calls: pending, active_turn_id: null, projection: 'events', events, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), page: { history_generation: (await reader.revision())![0], before_cursor: first > 0 ? cursor(first) : null, has_more_before: first > 0, after_cursor: last + 1 < total ? cursor(last + 1) : null, has_more_after: last + 1 < total, loaded_event_count: events.length, user_message_offset: await reader.userCountBefore(first) } };
+      const pending = running ? !allEvents.some(event => event.event === 'turn_end' && event.turn_id === running.turn) : tail ? tail.event === 'message' ? ['tool_hint', 'progress', 'reasoning'].includes(String(tail.kind)) : !['turn_end', 'user_message'].includes(String(tail.event)) : false;
+      return { ...(boundary < 0 ? {} : { fork_boundary_event_index: boundary }), schemaVersion: 3, sessionKey: key, completed_turn_ids: completed, has_pending_tool_calls: pending, active_turn_id: running?.turn ?? null, projection: 'events', events, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), page: { history_generation: (await reader.revision())![0], before_cursor: first > 0 ? cursor(first) : null, has_more_before: first > 0, after_cursor: last + 1 < total ? cursor(last + 1) : null, has_more_after: last + 1 < total, loaded_event_count: events.length, user_message_offset: await reader.userCountBefore(first) } };
     }, signal);
   }
 }
