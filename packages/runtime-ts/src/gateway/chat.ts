@@ -1,3 +1,4 @@
+import { goalState, retryStatusFrame } from './lifecycle-events.ts';
 import type { GatewaySessionCommands } from './session-commands.ts';
 import { gatewayCommandRequest } from './help-command.ts';
 import type { GatewayCommandRequest, GatewayHelpCommands } from './help-command.ts';
@@ -58,8 +59,9 @@ export class GatewayChat {
       if (event.context.channel !== 'websocket') return;
       return bus.publishEvent({ kind: 'turn_model_updated', model: event.runtime.modelName, modelPreset: event.runtime.modelPreset, contextWindowTokens: event.runtime.contextWindowTokens }, event.context.channel, event.context.chatId, event.context.metadata);
     });
+    const detachStatus = bus.on('turn_run_status_changed', event => { if (event.context.channel === 'websocket') return bus.publishEvent({ kind: 'goal_status', status: event.status, startedAt: event.startedAt }, event.context.channel, event.context.chatId, event.context.metadata); });
     const detachRuntime = bus.on('runtime_model_changed', event => bus.publishEvent({ kind: 'runtime_model_updated', model: event.model, modelPreset: event.modelPreset }, 'websocket', '*'));
-    this.#detachModelEvents = () => { detachAdmission(); detachRuntime(); };
+    this.#detachModelEvents = () => { detachAdmission(); detachStatus(); detachRuntime(); };
     this.#pump = (async () => { while (!this.#controller.signal.aborted) { try { await this.#deliver(await bus.consumeOutbound(this.#controller.signal)); } catch (error) { if (!this.#controller.signal.aborted) throw error; } } })();
   }
   async #flush(): Promise<void> {
@@ -89,7 +91,10 @@ export class GatewayChat {
     if (!stream || stream.error || message.channel !== 'websocket' || message.metadata.webui_turn_id !== stream.turn || !event) return;
     try {
       if (event.kind === 'turn_model_updated') { const frame = turnModelFrame(event); if (frame) this.#broadcast(message.chatId, frame); }
+      else if (event.kind === 'goal_status') { if (['running', 'idle'].includes(event.status)) this.#broadcast(message.chatId, { event: 'goal_status', status: event.status, turn_id: stream.turn, ...(event.status === 'running' && event.startedAt != null ? { started_at: event.startedAt } : {}) }); }
+      else if (event.kind === 'retry_status') this.#broadcast(message.chatId, retryStatusFrame(event, stream.turn));
       else if (event.kind === 'context_compaction') { const frame = { event: 'context_compaction', compaction_id: event.compactionId, phase: event.phase, ...(event.reason == null ? {} : { reason: event.reason }) }; if (event.phase === 'started') this.#broadcast(message.chatId, frame); else await this.#fact(message.chatId, stream, 'compaction', frame); }
+      else if (event.kind === 'model_request' && !this.#streaming) { if (event.phase === 'started') this.#broadcast(message.chatId, { event: 'retry_status', turn_id: stream.turn, state: 'cleared', attempt: 1, error_kind: 'unknown' }); }
       else if (!this.#streaming) return;
       else if (event.kind === 'response_source') stream.sources.update(event.source, event.content);
       else if (event.kind === 'stream_delta') {
@@ -108,6 +113,7 @@ export class GatewayChat {
       } else if (event.kind === 'model_request') {
         if (event.phase !== 'started') await this.#endReasoning(message.chatId, stream);
         await this.#fact(message.chatId, stream, 'model_request', { event: 'model_request', request_id: event.requestId, run_id: event.runId, sequence: event.sequence, phase: event.phase, request_usage: gatewayUsage(event.requestUsage), ...(event.phase === 'started' ? { response_input_ids: [...event.responseInputIds ?? []] } : {}), ...(event.usage ? { usage: gatewayUsage(event.usage) } : {}), round_usages: (event.roundUsages ?? []).map(value => gatewayUsage(value)), ...(event.contextWindowTokens === undefined ? {} : { context_window_tokens: event.contextWindowTokens }) });
+        if (event.phase === 'started') this.#broadcast(message.chatId, { event: 'retry_status', turn_id: stream.turn, state: 'cleared', attempt: 1, error_kind: 'unknown' });
       }
       else if (event.kind === 'progress' && event.toolEvents?.length) await this.#fact(message.chatId, stream, event.toolHint ? 'tool_activity' : 'progress', { event: 'message', text: event.content, kind: event.toolHint ? 'tool_hint' : 'progress', tool_events: projectToolValue(event.toolEvents) });
       else if (event.kind === 'progress' && event.content && !event.reasoning) await this.#fact(message.chatId, stream, 'progress', { event: 'message', text: event.content, kind: 'progress' });
@@ -399,10 +405,11 @@ export class GatewayChat {
         if (stream.answerStart !== null) { await this.#fact(chat, stream, 'answer_segment', { event: 'stream_end', text: stream.answer, text_from_seq: stream.answerStart }); stream.ended = true; }
       }
       const facts = stream.ended ? [] : [new HistoryFact('answer', { text: answer, ...stream.sources.final(answer) }, { turnId: turn, phase: 'answer', sequence: ++stream.sequence, createdAtMs: Date.now() })];
-      facts.push(new HistoryFact('completion', { outcome }, { turnId: turn, phase: 'complete', sequence: ++stream.sequence, createdAtMs: Date.now() }));
+      const goal = goalState(await this.#state.readMetadata(key));
+      facts.push(new HistoryFact('completion', { outcome, goal_state: goal }, { turnId: turn, phase: 'complete', sequence: ++stream.sequence, createdAtMs: Date.now() }));
       await this.#state.appendHistory(key, facts, session.generation);
       if (!stream.ended) this.#broadcast(chat, { event: 'message', text: answer, turn_id: turn, ...stream.sources.final(answer) });
-      this.#broadcast(chat, { event: 'turn_end', outcome, turn_id: turn, turn_seq: stream.sequence, turn_phase: 'complete' });
+      this.#broadcast(chat, { event: 'turn_end', outcome, goal_state: goal, turn_id: turn, turn_seq: stream.sequence, turn_phase: 'complete' });
     } finally { this.#streams.delete(chat); }
   }
   /** Internal mutation composition only; no public WebUI admission is enabled. */

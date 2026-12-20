@@ -73,6 +73,7 @@ try {
     const privateState = await call('Runtime.evaluate', { expression: `JSON.stringify({ page: document.getElementById('root')?.innerText, storage: {...localStorage} })`, returnByValue: true }); assert.doesNotMatch(privateState.result.value, /synthetic browser (input|answer)|SYNTHETIC_RENDERED_PREVIEW/); assert.equal(outbound.some(frame => frame.type === 'attach' && frame.chat_id === temporaryId), false);
   } else if (args.internal) {
     await until(async () => (await call('Runtime.evaluate', { expression: `document.getElementById('root')?.innerText.includes('synthetic browser ans')`, returnByValue: true })).result.value);
+    assert.deepEqual(inbound.filter(frame => frame.event === 'retry_status').map(frame => frame.state), ['cleared', 'waiting']); assert.ok(inbound.some(frame => frame.event === 'goal_status' && frame.status === 'running' && frame.started_at > 0));
     const initialReady = inbound.filter(frame => frame.event === 'ready').length; console.log(JSON.stringify({ stage5Phase: 'disconnect' }));
     await until(() => inbound.filter(frame => frame.event === 'ready').length > initialReady);
     await until(async () => (await call('Runtime.evaluate', { expression: `document.getElementById('root')?.innerText.includes('synthetic browser answer')`, returnByValue: true })).result.value);

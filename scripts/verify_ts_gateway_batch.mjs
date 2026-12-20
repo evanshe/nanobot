@@ -18,6 +18,7 @@ for (let index = 2; index < process.argv.length; index++) {
   else if (argument === '--report') { reportPath = process.argv[++index]; if (!reportPath || !reportPath.startsWith('/tmp/')) throw new Error('verification reports must use an explicit /tmp path'); }
   else throw new Error('unknown verification argument: ' + argument);
 }
+for (const fixture of fixtures) if (!existsSync(join(runtime, fixture))) throw new Error('explicit runtime test file does not exist: ' + fixture);
 const checks = [];
 function run(name, executable, args, cwd = root, capture = false, environment) {
   const result = spawnSync(executable, args, { cwd, stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8', env: environment, maxBuffer: 16 * 1024 * 1024 });
