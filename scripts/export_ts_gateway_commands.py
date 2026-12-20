@@ -10,10 +10,10 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--check", action="store_true")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1] / "packages/runtime-ts/src/gateway"
-supported = {"/stop", "/status", "/model", "/help"}
+supported = {"/new", "/stop", "/status", "/model", "/help"}
 metadata = [row for row in builtin_command_palette() if row["command"] in supported]
 keys = {"help.title", *(f"palette.{name.removeprefix('/')}.description" for name in supported)}
-outputs = {"status-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key.startswith(("status.", "search."))}, "command-catalog.json": metadata, "help-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key in keys}}
+outputs = {"session-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key in {"new.done", "compact.empty"}}, "status-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key.startswith(("status.", "search."))}, "command-catalog.json": metadata, "help-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key in keys}}
 for name, value in outputs.items():
     path = root / name
     encoded = json.dumps(value, ensure_ascii=False, indent=2) + "\n"

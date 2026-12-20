@@ -54,6 +54,12 @@ export class MemoryJournal {
     try { await lstat(join(directory, 'HISTORY.md')); const info = await stat(history).catch(error => { if (!missing(error)) throw error; return null; }); if (!info?.size) throw new Error('legacy memory journal import is not implemented'); } catch (error) { if (!missing(error)) throw error; }
     return { history, cursor };
   }
+  /** Validate an ordinary archive before a destructive command; never append a journal record. */
+  prepareWrite(callerSignal?: AbortSignal): Promise<void> {
+    if (this.#closed) throw new Error('memory journal is closed');
+    const signal = callerSignal ? AbortSignal.any([callerSignal, this.#controller.signal]) : this.#controller.signal; signal.throwIfAborted();
+    const task = this.#append([], undefined, signal); this.#operations.add(task); void task.finally(() => this.#operations.delete(task)).catch(() => {}); return task.then(() => {});
+  }
   append(entry: string, options: { sessionKey?: string; maxChars?: number; signal?: AbortSignal } = {}): Promise<number> {
     if (this.#closed) throw new Error('memory journal is closed'); if (options.sessionKey !== undefined && (typeof options.sessionKey !== 'string' || options.sessionKey.length > 4096)) throw new TypeError('invalid memory journal session key');
     if (options.maxChars !== undefined && (!Number.isSafeInteger(options.maxChars) || options.maxChars < 1 || options.maxChars > 64000)) throw new RangeError('memory journal entry limit must be within 1..64000');
@@ -85,7 +91,7 @@ export class MemoryJournal {
           while (true) { signal.throwIfAborted(); const buffer = Buffer.allocUnsafe(65536), { bytesRead } = await history.read(buffer, 0, buffer.length, position); if (!bytesRead) break; position += bytesRead; pending = Buffer.concat([pending, buffer.subarray(0, bytesRead)]); let newline: number; while ((newline = pending.indexOf(10)) >= 0) { if (newline > 1024 * 1024) throw new Error('memory journal record exceeds the supported scan bound'); inspect(pending.subarray(0, newline)); pending = pending.subarray(newline + 1); } if (pending.length > 1024 * 1024) throw new Error('memory journal record exceeds the supported scan bound'); } if (pending.length) inspect(pending);
         }
       } finally { await history.close(); }
-      const first = Math.max(counter ?? 0, last ?? maximum) + 1, cursor = first + contents.length - 1; if (!validCursor(first) || !validCursor(cursor)) throw new RangeError('memory journal cursor capacity exceeded'); signal.throwIfAborted();
+      const first = Math.max(counter ?? 0, last ?? maximum) + 1, cursor = first + contents.length - 1; if (!validCursor(first) || !validCursor(cursor)) throw new RangeError('memory journal cursor capacity exceeded'); signal.throwIfAborted(); if (!contents.length) return first;
       // Admission starts here: journal append/sync and cursor replacement drain together before cancellation returns.
       const file = await open(paths.history, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
       try { const info = await file.stat(); if (!info.isFile() || info.nlink !== 1) throw new WorkspaceBoundaryError('memory journal append target is not a regular file without aliases'); for (const [index, content] of contents.entries()) { const date = this.#clock(), pad = (value: number) => String(value).padStart(2, '0'), timestamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`, record: MemoryHistoryEntry = { cursor: first + index, timestamp, content, ...(sessionKey ? { session_key: sessionKey } : {}) }; await file.writeFile((index === 0 ? separator : '') + JSON.stringify(record) + '\n'); } await file.sync(); } finally { await file.close(); }

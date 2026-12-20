@@ -153,8 +153,9 @@ export class GatewayReads {
       let count = 0, bytes = 0, records = 0;
       for (const turn of await reader.turns({ before: before === undefined ? total : Math.min(before, total), after: after ?? 0, reverse: after === undefined })) {
         if (records + turn.recordCount > 4000 || bytes + turn.byteCount > 20 * 1024 * 1024) throw new GatewayReadError(501, 'fragmented history paging is not implemented');
-        if (await reader.hasMissingInputReferences(turn.ordinal) || turn.userCount === 0 && await reader.hasNavigationAnswer(turn.ordinal)) throw new GatewayReadError(501, 'canonical history backfill is not implemented');
-        const entries = await reader.readEntries(turn.ordinal), events = projectTraces(compactCompletedStreams(await this.#project(key, turn.ordinal, entries, metadata, (await reader.revision())![0], true)), turn.ordinal).events;
+        const entries = await reader.readEntries(turn.ordinal), standaloneSideChannel = turn.userCount === 0 && entries.some(([, fact]) => fact.kind === 'answer') && entries.every(([, fact]) => fact.kind === 'completion' || fact.kind === 'answer' && fact.content.side_channel === true);
+        if (!standaloneSideChannel && (await reader.hasMissingInputReferences(turn.ordinal) || turn.userCount === 0 && await reader.hasNavigationAnswer(turn.ordinal))) throw new GatewayReadError(501, 'canonical history backfill is not implemented');
+        const events = projectTraces(compactCompletedStreams(await this.#project(key, turn.ordinal, entries, metadata, (await reader.revision())![0], true)), turn.ordinal).events;
         selected.push({ turn, events }); records += turn.recordCount; bytes += turn.byteCount; count += Math.max(1, events.length);
         if (count >= limit) break;
       }

@@ -92,6 +92,12 @@ def run(chat=None, reference=None, replay_reference=False):
         wait_for(args["version"])
         if not chat:
             if args.get("helpSelection"):
+                os.write(master, b"/n")
+                wait_for("actual new menu", predicate=lambda: any("│ › /new" in row and "Reset this topic and start a new one." in row for row in screen.display))
+                os.write(master, b"\t")
+                wait_for("completed new input", predicate=lambda: any(row.strip() == "│ /new" for row in screen.display))
+                os.write(master, b"\r")
+                wait_for("New session started.")
                 os.write(master, b"/h")
                 wait_for("Show available slash commands.")
                 os.write(master, b"\t")
@@ -129,6 +135,7 @@ def run(chat=None, reference=None, replay_reference=False):
                 os.write(master, b"synthetic installed TUI input\r")
         wait_for("synthetic installed TUI reference answer" if reference or replay_reference else "synthetic installed TUI answer")
         if chat and args.get("helpSelection"):
+            wait_for("New session started.")
             wait_for("Usage tracking: not available for this provider")
             wait_for("Tasks: 0 active")
         if reference or replay_reference:
@@ -164,4 +171,4 @@ if args.get("restart"):
     print(json.dumps({"stage5Phase": "restart", "chat_id": chat_id}), flush=True)
     args["url"] = json.loads(sys.stdin.readline())["url"]
 assert run(chat_id, replay_reference=bool(args.get("sessionReferenceSelection"))) == chat_id
-print(json.dumps({"chat_id": chat_id, "firstRendered": True, "helpRendered": bool(args.get("helpSelection")), "statusRendered": bool(args.get("helpSelection")), "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart"))}))
+print(json.dumps({"chat_id": chat_id, "firstRendered": True, "newRendered": bool(args.get("helpSelection")), "helpRendered": bool(args.get("helpSelection")), "statusRendered": bool(args.get("helpSelection")), "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart"))}))

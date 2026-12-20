@@ -1,5 +1,14 @@
 [
   {
+    "command": "/new",
+    "title": "New chat",
+    "description": "Reset this topic and start a new one.",
+    "icon": "square-pen",
+    "arg_hint": "",
+    "lifecycle": "finalize_active_turn",
+    "accepts_args": false
+  },
+  {
     "command": "/stop",
     "title": "Stop task",
     "description": "Stop the active task in this chat.",

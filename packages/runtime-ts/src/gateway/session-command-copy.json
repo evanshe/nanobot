@@ -1,0 +1,26 @@
+{
+  "compact.empty": {
+    "en": "Nothing to compact.",
+    "zh-CN": "没有需要压缩的上下文。",
+    "zh-TW": "沒有需要壓縮的上下文。",
+    "fr": "Aucun contexte à compresser.",
+    "ja": "圧縮するコンテキストはありません。",
+    "ko": "압축할 컨텍스트가 없습니다.",
+    "es": "No hay contexto que comprimir.",
+    "pt-BR": "Não há contexto para compactar.",
+    "vi": "Không có ngữ cảnh nào cần nén.",
+    "id": "Tidak ada konteks yang perlu dipadatkan."
+  },
+  "new.done": {
+    "en": "New session started.",
+    "zh-CN": "已开始新会话。",
+    "zh-TW": "已開始新對話。",
+    "fr": "Nouvelle conversation démarrée.",
+    "ja": "新しいセッションを開始しました。",
+    "ko": "새 대화를 시작했습니다.",
+    "es": "Nueva conversación iniciada.",
+    "pt-BR": "Nova conversa iniciada.",
+    "vi": "Đã bắt đầu phiên mới.",
+    "id": "Sesi baru dimulai."
+  }
+}

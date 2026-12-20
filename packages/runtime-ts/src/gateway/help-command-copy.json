@@ -35,6 +35,18 @@
     "vi": "Xem hoặc đổi bộ thiết lập mô hình hiện tại.",
     "id": "Lihat atau ganti preset model saat ini."
   },
+  "palette.new.description": {
+    "en": "Reset this topic and start a new one.",
+    "zh-CN": "重置当前话题，开始新话题",
+    "zh-TW": "重置當前話題，開始新話題",
+    "fr": "Réinitialisez ce sujet et commencez-en un nouveau.",
+    "ja": "現在のトピックをリセットして、新しく始めます。",
+    "ko": "이 주제를 초기화하고 새 주제를 시작합니다.",
+    "es": "Reinicia este tema y empieza otro.",
+    "pt-BR": "Reinicie este tópico e comece um novo.",
+    "vi": "Đặt lại chủ đề này và bắt đầu chủ đề mới.",
+    "id": "Reset topik ini dan mulai yang baru."
+  },
   "palette.status.description": {
     "en": "Check runtime, provider, and channel status.",
     "zh-CN": "查看运行、提供商和聊天平台状态",
