@@ -21,13 +21,14 @@ export class GatewayReadError extends Error {
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 export function websocketSessionKey(key: string): boolean { return /^websocket:[A-Za-z0-9_:-]{1,64}$/.test(key); }
-const cursor = (turn: number) => Buffer.from(JSON.stringify({ before_turn: turn })).toString('base64url');
-function decodeCursor(value: string): number {
+type PageCursor = { turn: number; position: number };
+const cursor = (turn: number, position = 0) => Buffer.from(JSON.stringify({ before_turn: turn, ...(position ? { position } : {}) })).toString('base64url');
+function decodeCursor(value: string): PageCursor {
   try {
     if (!/^[A-Za-z0-9_-]{1,512}$/.test(value)) throw new Error();
     const decoded: unknown = JSON.parse(Buffer.from(value, 'base64url').toString());
-    if (!object(decoded) || !Number.isSafeInteger(decoded.before_turn) || Number(decoded.before_turn) < 0 || decoded.position !== undefined && decoded.position !== 0) throw new Error();
-    return Number(decoded.before_turn);
+    if (!object(decoded) || !Number.isSafeInteger(decoded.before_turn) || Number(decoded.before_turn) < 0 || decoded.position !== undefined && (!Number.isSafeInteger(decoded.position) || Number(decoded.position) < 0)) throw new Error();
+    return { turn: Number(decoded.before_turn), position: Number(decoded.position ?? 0) };
   } catch { throw new GatewayReadError(400, 'invalid navigation cursor'); }
 }
 const eventForKind: Record<string, string> = { compaction: 'context_compaction', fork_boundary: 'fork_marker', input: 'user_message', answer: 'message', answer_segment: 'stream_end', reasoning: 'message', reasoning_segment: 'reasoning_end', progress: 'message', tool_activity: 'message', file_activity: 'file_edit', completion: 'turn_end', model_request: 'model_request', answer_fragment: 'delta', reasoning_fragment: 'reasoning_delta' };
@@ -79,7 +80,7 @@ function compactCompletedStreams(events: ConfigObject[]): ConfigObject[] {
   }
   return events.filter((_event, index) => !removed.has(index));
 }
-/** Read adapter supports bounded complete-turn text history; other projections fail explicitly. */
+/** Snapshot-scoped history projection with bounded complete and fragmented pages. */
 export class GatewayReads {
   readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #media?: GatewayMedia; readonly #running?: GatewayRunningTurnReader;
   constructor(state: SessionState, defaults: WorkspaceDefaults, media?: GatewayMedia, running?: GatewayRunningTurnReader) { this.#state = state; this.#defaults = defaults; this.#media = media; this.#running = running; }
@@ -153,19 +154,31 @@ export class GatewayReads {
       if (!row) throw new GatewayReadError(404, 'webui thread not found');
       const metadata = parseObject(row.metadata);
       if (metadata.session_type !== undefined && metadata.session_type !== 'conversation' || metadata._webui_preset_draft) throw new GatewayReadError(404, 'webui thread not found');
-      const reader = new HistoryReader(snapshot, key), total = await reader.turnCount(), selected: { turn: HistoryTurn; events: ConfigObject[] }[] = [];
+      const reader = new HistoryReader(snapshot, key), total = await reader.turnCount(), selected: { turn: HistoryTurn; events: ConfigObject[]; start: number; end: number }[] = [];
       let count = 0, bytes = 0, records = 0;
-      for (const turn of await reader.turns({ before: before === undefined ? total : Math.min(before, total), after: after ?? 0, reverse: after === undefined })) {
-        if (records + turn.recordCount > 4000 || bytes + turn.byteCount > 20 * 1024 * 1024) throw new GatewayReadError(501, 'fragmented history paging is not implemented');
-        const entries = await reader.readEntries(turn.ordinal), standaloneSideChannel = turn.userCount === 0 && entries.some(([, fact]) => fact.kind === 'answer') && entries.every(([, fact]) => fact.kind === 'completion' || fact.kind === 'answer' && fact.content.side_channel === true);
+      const upper = before ? Math.min(before.turn + Number(before.position > 0), total) : total;
+      for (const turn of await reader.turns({ before: upper, after: after?.turn ?? 0, reverse: after === undefined })) {
+        const start = after?.turn === turn.ordinal ? Math.min(after.position, turn.recordCount) : 0;
+        const end = before?.turn === turn.ordinal ? Math.min(before.position, turn.recordCount) : turn.recordCount;
+        if (start >= end) continue;
+        if (selected.length && (start > 0 || end < turn.recordCount || records + end - start > 4000 || bytes + turn.byteCount > 20 * 1024 * 1024)) break;
+        const page = await reader.readEntryPage(turn.ordinal, { start, end, reverse: after === undefined, maxRecords: 4000 - records, maxBytes: 20 * 1024 * 1024 - bytes, allowOversized: !selected.length });
+        const entries = page.entries; if (!entries.length) break;
+        const firstPosition = entries[0][0], endPosition = entries.at(-1)![0] + 1;
+        const partial = firstPosition > 0 || endPosition < turn.recordCount;
+        if (selected.length && partial) break;
+        const standaloneSideChannel = turn.userCount === 0 && entries.some(([, fact]) => fact.kind === 'answer') && entries.every(([, fact]) => fact.kind === 'completion' || fact.kind === 'answer' && fact.content.side_channel === true);
         if (!standaloneSideChannel && (await reader.hasMissingInputReferences(turn.ordinal) || turn.userCount === 0 && await reader.hasNavigationAnswer(turn.ordinal))) throw new GatewayReadError(501, 'canonical history backfill is not implemented');
-        const events = projectTraces(compactCompletedStreams(await this.#project(key, turn.ordinal, entries, metadata, (await reader.revision())![0], true)), turn.ordinal).events;
-        selected.push({ turn, events }); records += turn.recordCount; bytes += turn.byteCount; count += Math.max(1, events.length);
-        if (count >= limit) break;
+        const projected = await this.#project(key, turn.ordinal, entries, metadata, (await reader.revision())![0], true);
+        const events = partial ? projected : projectTraces(compactCompletedStreams(projected), turn.ordinal).events;
+        selected.push({ turn, events, start: firstPosition, end: endPosition }); records += entries.length; bytes += page.sourceBytes; count += Math.max(1, partial ? projected.length : compactCompletedStreams(projected).filter(event => event.event !== 'fork_marker').length);
+        if (partial || count >= limit) break;
       }
       if (!selected.length) throw new GatewayReadError(404, 'webui thread not found');
       if (after === undefined) selected.reverse();
-      const first = selected[0].turn.ordinal, last = selected.at(-1)!.turn.ordinal;
+      const firstRef = selected[0], lastRef = selected.at(-1)!, first = firstRef.turn.ordinal, last = lastRef.turn.ordinal;
+      const moreBefore = firstRef.start > 0 || first > 0, moreAfter = lastRef.end < lastRef.turn.recordCount || last + 1 < total;
+      const partial = firstRef.start > 0 || firstRef.end < firstRef.turn.recordCount;
       const allEvents = selected.flatMap(item => item.events), completed = [...new Set(allEvents.filter(event => event.event === 'turn_end' && typeof event.turn_id === 'string').map(event => event.turn_id))];
       const visible = allEvents.filter(event => query.get('include_model_requests') === '1' || event.event !== 'model_request');
       const boundary = visible.findIndex(event => event.event === 'fork_marker');
@@ -173,7 +186,7 @@ export class GatewayReads {
       const generation = (await reader.revision())![0], running = this.#running?.(key, generation);
       const tail = [...allEvents].reverse().find(event => ['turn_end', 'user_message', 'message', 'delta', 'stream_end', 'reasoning_delta', 'reasoning_end', 'file_edit'].includes(String(event.event)));
       const pending = running ? !allEvents.some(event => event.event === 'turn_end' && event.turn_id === running.turn) : tail ? tail.event === 'message' ? ['tool_hint', 'progress', 'reasoning'].includes(String(tail.kind)) : !['turn_end', 'user_message'].includes(String(tail.event)) : false;
-      return { ...(boundary < 0 ? {} : { fork_boundary_event_index: boundary }), schemaVersion: 3, sessionKey: key, completed_turn_ids: completed, has_pending_tool_calls: pending, active_turn_id: running?.turn ?? null, projection: 'events', events, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), page: { history_generation: (await reader.revision())![0], before_cursor: first > 0 ? cursor(first) : null, has_more_before: first > 0, after_cursor: last + 1 < total ? cursor(last + 1) : null, has_more_after: last + 1 < total, loaded_event_count: events.length, user_message_offset: await reader.userCountBefore(first) } };
+      return { ...(boundary < 0 ? {} : { fork_boundary_event_index: boundary }), schemaVersion: 3, sessionKey: key, completed_turn_ids: completed, has_pending_tool_calls: pending, active_turn_id: running?.turn ?? null, projection: 'events', events, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), page: { history_generation: (await reader.revision())![0], before_cursor: moreBefore ? cursor(first, firstRef.start) : null, has_more_before: moreBefore, after_cursor: moreAfter ? lastRef.end < lastRef.turn.recordCount ? cursor(last, lastRef.end) : cursor(last + 1) : null, has_more_after: moreAfter, loaded_event_count: events.length, user_message_offset: await reader.userCountBefore(first, firstRef.start), ...(partial ? { truncated_oversized_turn: true, record_range: { turn: first, start: firstRef.start, end: firstRef.end } } : {}) } };
     }, signal);
   }
 }
