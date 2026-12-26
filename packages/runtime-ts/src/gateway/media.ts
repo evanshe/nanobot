@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
+import type { SessionRecord } from '../session/records.ts';
 import type { SessionState } from '../session/state.ts';
 import { atomicPrivateWrite, fsyncDirectory } from '../session/files.ts';
 import { workspaceScopeFromMetadata } from '../security/workspace.ts';
@@ -88,6 +89,25 @@ export class GatewayMedia {
       await Promise.allSettled(prepared.map(item => remove(item.marker)));
       return adopted;
     } finally { if (!committed) for (const item of prepared) { await remove(item.target); await remove(item.marker); } }
+  }
+  /** Immutable backing bytes can be shared; each fork gets its own generation-bound authority. */
+  forkMetadata(source: SessionRecord, target: SessionRecord): ConfigObject {
+    const metadata = { ...target.metadata }; delete metadata._ts_gateway_media;
+    const sourceRecords = this.#records(source.metadata); if (!Object.keys(sourceRecords).length) return metadata;
+    const paths = new Set<string>();
+    for (const message of target.messages) {
+      if (message.role !== 'user') continue;
+      if (Array.isArray(message.media)) for (const path of message.media) if (typeof path === 'string') paths.add(path);
+      const text = typeof message.content === 'string' ? [message.content] : Array.isArray(message.content) ? message.content.flatMap(block => object(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : []) : [];
+      for (const part of text) for (const line of part.split('\n')) if (line.startsWith('[Attachment: ') && line.endsWith(']')) paths.add(line.slice(13, -1));
+    }
+    const records: ConfigObject = {};
+    for (const [id, value] of Object.entries(sourceRecords)) if (idPattern.test(id) && paths.has(join(this.#root, id + '.bin'))) {
+      if (!entry(value) || value.generation !== source.generation) throw new GatewayReadError(403, 'fork media scope unavailable');
+      records[id] = { ...value, generation: target.generation };
+    }
+    if (Object.keys(records).length) metadata._ts_gateway_media = records;
+    return metadata;
   }
   async descriptors(key: string, generation: string, metadata: ConfigObject, paths: readonly string[], localPaths: readonly string[] = []): Promise<ConfigObject[]> {
     if (this.#closed || !websocketSessionKey(key)) throw new GatewayReadError(403, 'media scope unavailable');

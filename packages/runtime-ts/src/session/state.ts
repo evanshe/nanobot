@@ -365,7 +365,7 @@ export class SessionState {
       return result.deleted;
     }, { signal: options.signal });
   }
-  fork(sourceKey: string, targetKey: string, beforeUserIndex: number, options: { title?: string; historyProjection?: (target: SessionRecord) => readonly HistoryFact[]; signal?: AbortSignal } = {}): Promise<SessionRecord | null> {
+  fork(sourceKey: string, targetKey: string, beforeUserIndex: number, options: { title?: string; historyProjection?: (target: SessionRecord) => readonly HistoryFact[]; metadataProjection?: (source: SessionRecord, target: SessionRecord) => ConfigObject; signal?: AbortSignal } = {}): Promise<SessionRecord | null> {
     return this.#submit([sourceKey, targetKey], async () => {
       const target = await this.#repository.driver.write(async transaction => {
         const source = await this.#load(transaction, sourceKey); if (!source || beforeUserIndex < 0) return null;
@@ -377,6 +377,7 @@ export class SessionState {
         current.lastArchived = Math.min(source.lastArchived, copied.length);
         if (source.lastArchived > copied.length) { delete current.metadata._last_summary; current.lastArchived = 0; }
         if (options.title) current.metadata.title = options.title;
+        if (options.metadataProjection) current.metadata = structuredClone(options.metadataProjection(source, current));
         await this.#save(transaction, current);
         if (!await this.#repository.copyHistoryPrefixTo(transaction, sourceKey, current, beforeUserIndex) && options.historyProjection) {
           const facts = [...options.historyProjection(current), new HistoryFact('fork_boundary', {}, { createdAtMs: Date.parse(current.createdAt) })];

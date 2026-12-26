@@ -204,11 +204,11 @@ export class GatewayChat {
       try {
       const key = `websocket:${source}`, header = await this.#state.readHeader(key);
       if (!header || !header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
-      if (header.metadata._ts_gateway_media !== undefined) throw new GatewayReadError(501, 'media fork reference rebinding is not implemented');
+      if (header.metadata._ts_gateway_media !== undefined && !this.#media) throw new GatewayReadError(501, 'media fork owner is unavailable');
       let title = typeof value.title === 'string' ? value.title.trim().replace(/^(title|标题)\s*[:：]\s*/i, '').trim().replace(/^['"`“”‘’]+|['"`“”‘’]+$/g, '') : '';
       title = stripThink(title).replace(/\s+/gu, ' ').trim().replace(/[。.!！?？,，;；:]+$/u, '');
       const chars = [...title]; if (chars.length > 60) title = chars.slice(0, 59).join('').trimEnd() + '…';
-      const chat = randomUUID(), fork = await this.#state.fork(key, `websocket:${chat}`, Number(index), { title, historyProjection: target => canonicalDisplayFacts(target.key, target.messages) });
+      const chat = randomUUID(), fork = await this.#state.fork(key, `websocket:${chat}`, Number(index), { title, historyProjection: target => canonicalDisplayFacts(target.key, target.messages), ...(this.#media ? { metadataProjection: (source: SessionRecord, target: SessionRecord) => this.#media!.forkMetadata(source, target) } : {}) });
       if (!fork) throw new GatewayReadError(400, 'invalid fork source or index');
       this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat, ...(request === undefined ? {} : { request_id: request }) }); return;
       } finally { this.#controls.delete(source); }

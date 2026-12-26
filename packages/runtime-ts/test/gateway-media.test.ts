@@ -104,5 +104,11 @@ test('ordinary uploaded documents and one video retain lazy references, safe dow
     const oldURL = String(descriptors[0].url); await runtime.close(); runtime = await create(); assert.equal((await fetch(runtime.gateway.url + oldURL)).status, 403);
     const fresh = await connect(runtime.gateway.url, true), freshApi = await connect(runtime.gateway.url); fresh.send({ type: 'attach', chat_id: chat }); await fresh.next('attached'); const reopened = await (await fetch(runtime.gateway.url + historyPath, { headers: { Authorization: 'Bearer ' + freshApi.bootstrap.api_token } })).json(); assert.deepEqual(reopened.events[0].media_urls.map((item: ConfigObject) => item.mime), formats.map(([mime]) => mime));
     fresh.send({ type: 'message', chat_id: chat, turn_id: 'general:2', content: 'continue' }); await fresh.next('message_accepted'); await fresh.next('turn_end'); assert.equal(requests.length, 2); assert.match(JSON.stringify(requests[1]), /Attachment:/); assert.doesNotMatch(JSON.stringify(requests[1]), /synthetic opaque file bytes/);
+    for (const index of [0, 1]) {
+      fresh.send({ type: 'fork_chat', source_chat_id: chat, before_user_index: index, request_id: 'general:fork:' + index }); const attached = await fresh.next('attached'), forkKey = 'websocket:' + attached.chat_id; assert.equal(attached.request_id, 'general:fork:' + index);
+      const row = await runtime.store.state.read(forkKey); assert.ok(row); const records = row.metadata._ts_gateway_media as ConfigObject | undefined; assert.equal(Object.keys(records ?? {}).length, index ? 5 : 0); for (const value of Object.values(records ?? {})) assert.equal((value as ConfigObject).generation, row.generation);
+      const forkHistory = await (await fetch(runtime.gateway.url + '/api/sessions/' + encodeURIComponent(forkKey) + '/webui-thread', { headers: { Authorization: 'Bearer ' + freshApi.bootstrap.api_token } })).json(); assert.equal(forkHistory.events.filter((frame: ConfigObject) => frame.event === 'user_message').length, index); if (index) assert.equal(forkHistory.events[0].media_urls.length, 5);
+    }
+
   } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }); }
 });
