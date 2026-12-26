@@ -7,16 +7,15 @@ import { ReadableFile, NotRegularFileError, fileErrorCode } from '../execution/f
 import { resolveAllowedPath, WorkspaceBoundaryError } from '../security/paths.ts';
 import type { WorkspaceScope } from '../security/workspace.ts';
 import { stripPythonWhitespace } from '../python-text.ts';
-import type { ConfigObject } from '../config/decoder.ts';
 import { GatewayReadError } from './reads.ts';
 import catalog from './local-attachment-mimes.json' with { type: 'json' };
 export type AttachmentScopeGrant = Readonly<{ scope: WorkspaceScope; generation: string | null }>;
 export type AttachmentScopeReader = (signal: AbortSignal) => Promise<AttachmentScopeGrant>;
-type LocalAttachmentMetadata = { path: string; name: string; size: number; mime: string; kind: 'image' | 'video' | 'file'; url: string };
+export type LocalAttachmentMetadata = { path: string; name: string; size: number; mime: string; kind: 'image' | 'video' | 'file'; url: string };
 type Lease = { owner: object; session: string; path: string; name: string; mime: string; project: string; access: string; generation: string | null; scope: AttachmentScopeReader; expires: number };
 const types: Readonly<Record<string, string>> = catalog.types, overrides: Readonly<Record<string, string>> = catalog.overrides, suffixes: Readonly<Record<string, string>> = catalog.suffixes;
 const encodings = new Set(catalog.encodings);
-function fileMime(path: string): string | undefined {
+export function localAttachmentMime(path: string): string | undefined {
   path = basename(path); let suffix = extname(path); if (overrides[suffix.toLowerCase()]) return overrides[suffix.toLowerCase()];
   while (suffixes[suffix.toLowerCase()]) { path = path.slice(0, -suffix.length) + suffixes[suffix.toLowerCase()]; suffix = extname(path); }
   if (encodings.has(suffix)) suffix = extname(path.slice(0, -suffix.length)).toLowerCase();
@@ -40,12 +39,12 @@ export class GatewayLocalAttachments {
     const controller = new AbortController(), task = Promise.resolve().then(() => { controller.signal.throwIfAborted(); return work(controller.signal, () => controller.abort()); }).then(value => { controller.signal.throwIfAborted(); return value; }).finally(() => this.#pending.delete(task)); this.#pending.set(task, { owner, controller, session }); return task;
   }
   async #path(path: string, scope: WorkspaceScope): Promise<string> { return resolveAllowedPath(path, { workspace: scope.projectPath, allowedRoot: scope.restrictToWorkspace ? scope.projectPath : null, strict: true, home: this.#home }); }
-  inspect(owner: object, session: string | null, raw: string, readScope: AttachmentScopeReader): Promise<ConfigObject> {
+  inspect(owner: object, session: string | null, raw: string, readScope: AttachmentScopeReader): Promise<LocalAttachmentMetadata> {
     return this.#run(owner, async signal => {
       try {
         const path = stripPythonWhitespace(raw); if (!path) throw new GatewayReadError(400, 'missing path'); if ([...path].length > 4096) throw new GatewayReadError(400, 'path is too long'); if (path.includes('\0')) throw new GatewayReadError(400, 'invalid path');
         const grant = await readScope(signal), resolved = await this.#path(path, grant.scope), info = await stat(resolved); if (!info.isFile()) throw new GatewayReadError(404, 'file not found');
-        const result = await new ReadableFile(resolved, info).withOpen<LocalAttachmentMetadata>(async (_handle, size) => { signal.throwIfAborted(); if (!size) throw new GatewayReadError(400, 'Empty files cannot be attached'); const mime = fileMime(resolved); if (!mime) throw new GatewayReadError(400, 'Unsupported attachment MIME'); if (!Number.isSafeInteger(size)) throw new GatewayReadError(400, 'invalid attachment size'); return { path: resolved, name: basename(resolved), size, mime, kind: mime.startsWith('video/') ? 'video' : mime.startsWith('image/') ? 'image' : 'file', url: '' }; });
+        const result = await new ReadableFile(resolved, info).withOpen<LocalAttachmentMetadata>(async (_handle, size) => { signal.throwIfAborted(); if (!size) throw new GatewayReadError(400, 'Empty files cannot be attached'); const mime = localAttachmentMime(resolved); if (!mime) throw new GatewayReadError(400, 'Unsupported attachment MIME'); if (!Number.isSafeInteger(size)) throw new GatewayReadError(400, 'invalid attachment size'); return { path: resolved, name: basename(resolved), size, mime, kind: mime.startsWith('video/') ? 'video' : mime.startsWith('image/') ? 'image' : 'file', url: '' }; });
         const current = await readScope(signal); signal.throwIfAborted(); if (current.scope.projectPath !== grant.scope.projectPath || current.scope.accessMode !== grant.scope.accessMode || current.generation !== grant.generation) throw new GatewayReadError(409, 'attachment scope changed during inspection');
         if (session) {
           for (const [token, lease] of this.#leases) if (this.#now() > lease.expires) this.#leases.delete(token);

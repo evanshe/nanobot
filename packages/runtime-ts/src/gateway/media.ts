@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { constants } from 'node:fs';
 import { copyFile, mkdir, open, opendir, realpath, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { HistoryFact } from '../session/history.ts';
 import { once } from 'node:events';
@@ -12,11 +12,13 @@ import type { SessionState } from '../session/state.ts';
 import { atomicPrivateWrite, fsyncDirectory } from '../session/files.ts';
 import { workspaceScopeFromMetadata } from '../security/workspace.ts';
 import type { WorkspaceDefaults } from '../security/workspace.ts';
+import { localAttachmentMime } from './local-attachments.ts';
+import type { GatewayLocalAttachments } from './local-attachments.ts';
 import { images, videos, documents } from './attachments.ts';
 import type { GatewayAttachments, StagedAttachment } from './attachments.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 const imageMimes = new Set(images), allowedMimes = new Set([...images, ...videos, ...documents]);
-function validateBatch(entries: readonly StagedAttachment[]): void {
+export function validateGatewayAttachmentBatch(entries: readonly StagedAttachment[]): void {
   const videoCount = entries.filter(item => videos.includes(item.mime)).length;
   if (videoCount > 1 || entries.length - videoCount > 4 || entries.some(item => !allowedMimes.has(item.mime))) throw new GatewayReadError(400, 'invalid attachment batch');
 }
@@ -28,12 +30,12 @@ const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}
 const remove = async (path: string) => unlink(path).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; });
 /** Durable uploaded media: opaque signed URLs bind session generation and accepted scope. */
 export class GatewayMedia {
-  readonly #root: string; readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #secret = randomBytes(32);
+  readonly #localAttachments?: GatewayLocalAttachments; readonly #root: string; readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #secret = randomBytes(32);
   readonly #issued = new Map<string, number>(); readonly #now: () => number; readonly #ttl: number; readonly #controllers = new Set<AbortController>();
   readonly #tasks = new Set<Promise<unknown>>(); #closed = false;
   #track<T>(task: Promise<T>): Promise<T> { this.#tasks.add(task); void task.finally(() => this.#tasks.delete(task)).catch(() => {}); return task; }
-  private constructor(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { now?: () => number; ttlSeconds?: number }) { this.#root = root; this.#state = state; this.#defaults = { ...defaults }; this.#now = options.now ?? (() => performance.now() / 1000); this.#ttl = options.ttlSeconds ?? 300; if (!Number.isFinite(this.#ttl) || this.#ttl <= 0) throw new RangeError('invalid media URL lifetime'); }
-  static async create(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { now?: () => number; ttlSeconds?: number } = {}): Promise<GatewayMedia> {
+  private constructor(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { now?: () => number; ttlSeconds?: number; localAttachments?: GatewayLocalAttachments }) { this.#localAttachments = options.localAttachments; this.#root = root; this.#state = state; this.#defaults = { ...defaults }; this.#now = options.now ?? (() => performance.now() / 1000); this.#ttl = options.ttlSeconds ?? 300; if (!Number.isFinite(this.#ttl) || this.#ttl <= 0) throw new RangeError('invalid media URL lifetime'); }
+  static async create(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { now?: () => number; ttlSeconds?: number; localAttachments?: GatewayLocalAttachments } = {}): Promise<GatewayMedia> {
     await mkdir(root, { recursive: true, mode: 0o700 }); const path = await realpath(root), journal = join(path, '.pending-media'); await mkdir(journal, { recursive: true, mode: 0o700 });
     let scanned = 0; for await (const marker of await opendir(journal)) {
       if (++scanned > 4096) throw new Error('media journal exceeds capacity'); if (!marker.isFile() || !marker.name.endsWith('.json') || !idPattern.test(marker.name.slice(0, -5))) continue;
@@ -52,7 +54,7 @@ export class GatewayMedia {
   }
   adopt(uploads: GatewayAttachments, owner: object, references: readonly string[], key: string, generation: string, input: (media: readonly StagedAttachment[]) => readonly HistoryFact[]): Promise<readonly StagedAttachment[]> { return this.#track(uploads.claim(owner, references, entries => this.#adopt(entries, key, generation, input))); }
   async validateUploaded(uploads: GatewayAttachments, owner: object, references: readonly string[]): Promise<readonly StagedAttachment[]> {
-    const entries = uploads.inspect(owner, references); validateBatch(entries);
+    const entries = uploads.inspect(owner, references); validateGatewayAttachmentBatch(entries);
     for (const source of entries) await this.#validateSource(source); return entries;
   }
   async #validateSource(source: StagedAttachment): Promise<void> {
@@ -65,7 +67,7 @@ export class GatewayMedia {
   }
   async #adopt(entries: readonly StagedAttachment[], key: string, generation: string, input?: (media: readonly StagedAttachment[]) => readonly HistoryFact[]): Promise<readonly StagedAttachment[]> {
     if (this.#closed || !websocketSessionKey(key)) throw new GatewayReadError(403, 'media scope unavailable');
-    validateBatch(entries);
+    validateGatewayAttachmentBatch(entries);
     const header = await this.#state.readHeader(key); if (!header || !header.policy.persist || header.generation !== generation || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(403, 'media scope unavailable');
     const scope = await workspaceScopeFromMetadata(header.metadata, this.#defaults), prepared: { id: string; target: string; marker: string; source: StagedAttachment }[] = []; let committed = false;
     try {
@@ -87,11 +89,26 @@ export class GatewayMedia {
       return adopted;
     } finally { if (!committed) for (const item of prepared) { await remove(item.target); await remove(item.marker); } }
   }
-  async descriptors(key: string, generation: string, metadata: ConfigObject, paths: readonly string[]): Promise<ConfigObject[]> {
+  async descriptors(key: string, generation: string, metadata: ConfigObject, paths: readonly string[], localPaths: readonly string[] = []): Promise<ConfigObject[]> {
     if (this.#closed || !websocketSessionKey(key)) throw new GatewayReadError(403, 'media scope unavailable');
     const scope = await workspaceScopeFromMetadata(metadata, this.#defaults), records = this.#records(metadata), result: ConfigObject[] = [];
     for (const path of paths) {
       const found = Object.entries(records).find(([id]) => idPattern.test(id) && join(this.#root, id + '.bin') === path);
+      if (!found && localPaths.includes(path) && this.#localAttachments) {
+        try {
+          const local = await this.#localAttachments.inspect(this, key, path, async signal => {
+            const current = await this.#state.readHeader(key, signal);
+            if (this.#closed || !current?.policy.persist || current.generation !== generation) throw new GatewayReadError(403, 'media scope unavailable');
+            return { scope: await workspaceScopeFromMetadata(current.metadata, this.#defaults), generation };
+          });
+          result.push({ url: local.url, mime: local.mime, name: local.name, kind: local.kind });
+        } catch (error) {
+          if (!(error instanceof GatewayReadError) || ![400, 403, 404].includes(error.status)) throw error;
+          const mime = localAttachmentMime(path) ?? 'application/octet-stream';
+          result.push({ url: '', mime, name: basename(path), kind: mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : 'file' });
+        }
+        continue;
+      }
       if (!found || !entry(found[1]) || found[1].generation !== generation || found[1].scope.project_path !== scope.projectPath || found[1].scope.access_mode !== scope.accessMode) throw new GatewayReadError(403, 'media scope unavailable');
       const [id, value] = found;
       for (const [payload, expires] of this.#issued) if (this.#now() > expires) this.#issued.delete(payload);
@@ -119,5 +136,5 @@ export class GatewayMedia {
     } catch (error) { if (!response.headersSent && !response.destroyed) throw error instanceof GatewayReadError ? error : denied(); response.destroy(); }
     finally { response.off('close', abort); this.#controllers.delete(controller); if (file) await file.close(); }
   }
-  async close(): Promise<void> { this.#closed = true; this.#issued.clear(); for (const controller of this.#controllers) controller.abort(); await Promise.allSettled([...this.#tasks]); }
+  async close(): Promise<void> { this.#closed = true; this.#issued.clear(); for (const controller of this.#controllers) controller.abort(); await Promise.allSettled([...this.#tasks, this.#localAttachments?.revokeOwner(this)]); }
 }

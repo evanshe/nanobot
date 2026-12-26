@@ -111,16 +111,16 @@ export class GatewayReads {
   async #project(key: string, ordinal: number, entries: readonly [number, HistoryFact][], metadata: ConfigObject, generation: string, enrich: boolean): Promise<ConfigObject[]> {
     const result: ConfigObject[] = [];
     for (const [position, fact] of entries) {
-      let normalized = fact, paths: string[] | undefined;
+      let normalized = fact, paths: string[] | undefined, localPaths: string[] = [];
       if (fact.content.media_paths !== undefined) {
         if (!this.#media) throw new GatewayReadError(501, 'media projection is not implemented');
         if (!Array.isArray(fact.content.media_paths) || fact.content.media_paths.length > 5 || fact.content.media_paths.some(path => typeof path !== 'string')) throw new GatewayReadError(501, 'unsupported media projection');
-        paths = fact.content.media_paths.filter((path): path is string => typeof path === 'string'); const { media_paths: _paths, ...content } = fact.content;
+        paths = fact.content.media_paths.filter((path): path is string => typeof path === 'string'); localPaths = Array.isArray(fact.content._local_media) ? fact.content._local_media.filter((path): path is string => typeof path === 'string' && paths!.includes(path)) : []; const { media_paths: _paths, _local_media: _local, ...content } = fact.content;
         normalized = new HistoryFact(fact.kind, content, { turnId: fact.turnId, phase: fact.phase, sequence: fact.sequence, createdAtMs: fact.createdAtMs });
       }
       const event = projectFact(key, ordinal, position, normalized); if (!event) continue;
 
-      if (paths && enrich) event.media_urls = await this.#media!.descriptors(key, generation, metadata, paths);
+      if (paths && enrich) event.media_urls = await this.#media!.descriptors(key, generation, metadata, paths, localPaths);
       result.push(event);
     }
     return result;
