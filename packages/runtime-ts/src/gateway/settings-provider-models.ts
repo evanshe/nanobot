@@ -1,4 +1,4 @@
-import { request } from 'node:http';
+import { ScopedHttpClient } from '../execution/http.ts';
 import type { Configuration } from '../config/index.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import { object } from '../config/decoder.ts';
@@ -44,22 +44,21 @@ function rows(body: Json, spec: SettingsProviderSpec): ConfigObject[] {
   }
   return result;
 }
-function fixtureBase(raw: string): string { const url = new URL(raw); if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password || url.search || url.hash) throw new TypeError('model catalog authority requires an explicit HTTP loopback fixture'); return url.href.replace(/\/+$/, ''); }
-async function load(url: URL, headers: Record<string, string>, signal: AbortSignal): Promise<{ status: number; body: Json }> {
-  signal.throwIfAborted();
-  const req = request(url, { method: 'GET', headers, agent: false, signal }), closed = new Promise<void>(resolve => req.once('close', resolve)), timer = setTimeout(() => req.destroy(new Error('model catalog timeout')), 10000);
-  try {
-    return await new Promise((resolve, reject) => {
-      req.once('error', reject);
-      req.once('response', response => { const status = response.statusCode ?? 500; if (status < 200 || status >= 300) { response.destroy(); resolve({ status, body: null }); return; } const parts: Buffer[] = []; let count = 0; response.on('data', (part: Buffer) => { count += part.length; if (count > 1024 * 1024) { req.destroy(new GatewayReadError(413, 'model catalog response is too large')); return; } parts.push(part); }); response.once('error', reject); response.once('end', () => { try { resolve({ status, body: JSON.parse(Buffer.concat(parts).toString('utf8')) }); } catch { reject(new Error('invalid model catalog JSON')); } }); });
-      req.end();
-    });
-  } finally { clearTimeout(timer); req.destroy(); await closed; }
+function approvedBase(raw: string): string {
+  const url = new URL(raw), loopback = url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname);
+  if ((!loopback && url.protocol !== 'https:') || url.username || url.password || url.search || url.hash || /[\x00-\x20\x7f]/.test(raw)) throw new TypeError('model catalog authority requires HTTPS or an explicit HTTP loopback endpoint');
+  return url.href.replace(/\/+$/, '');
 }
-/** Advisory catalogs; only constructor-issued fixture authority permits discovery requests. */
+async function load(client: ScopedHttpClient, url: URL, headers: Record<string, string>, signal: AbortSignal): Promise<{ status: number; body: Json }> {
+  try {
+    const response = await client.get(url.href, { headers, signal, timeoutMs: 10000, maxBytes: 1024 * 1024, allowLoopback: url.protocol === 'http:', followRedirects: false, skipBodyForStatus: [301, 302, 303, 307, 308, 401, 403, 429, 500, 502, 503] });
+    return { status: response.status, body: response.status >= 200 && response.status < 300 ? JSON.parse(response.body.toString('utf8')) : null };
+  } catch (error) { if (error instanceof RangeError) throw new GatewayReadError(413, 'model catalog response is too large'); throw error; }
+}
+/** Advisory catalogs; only constructor-issued endpoint authority permits direct discovery requests. */
 export class GatewayProviderModels {
-  readonly #bases: ReadonlySet<string>; readonly #environment: Readonly<Record<string, string | undefined>>; readonly #pending = new Map<Promise<ConfigObject>, AbortController>(); #closed = false;
-  constructor(options: { bases?: readonly string[]; environment: Readonly<Record<string, string | undefined>> }) { this.#bases = new Set((options.bases ?? []).map(fixtureBase)); this.#environment = Object.freeze({ ...options.environment }); }
+  readonly #client = new ScopedHttpClient(); readonly #bases: ReadonlySet<string>; readonly #environment: Readonly<Record<string, string | undefined>>; readonly #pending = new Map<Promise<ConfigObject>, AbortController>(); #closed = false;
+  constructor(options: { bases?: readonly string[]; environment: Readonly<Record<string, string | undefined>> }) { if ((options.bases?.length ?? 0) > 32) throw new TypeError('at most thirty-two approved model catalog endpoints are allowed'); this.#bases = new Set((options.bases ?? []).map(approvedBase)); this.#environment = Object.freeze({ ...options.environment }); }
   read(config: Configuration, query: URLSearchParams, external?: AbortSignal): Promise<ConfigObject> {
     if (this.#closed) return Promise.reject(new GatewayReadError(503, 'model catalog owner is closing')); if (this.#pending.size >= 4) return Promise.reject(new GatewayReadError(503, 'too many model catalog requests'));
     query = new URLSearchParams(query);
@@ -77,13 +76,13 @@ export class GatewayProviderModels {
     const expand = (value: string | null) => stripPythonWhitespace(String(resolveEnvRefs(value ?? '', { ...this.#environment }))) || null;
     const apiBase = expand(connection.apiBase) || spec.default_api_base || (spec.name === 'openai' ? 'https://api.openai.com/v1' : ''); if (!apiBase) return { ...base, status: 'missing_api_base', message: 'Configure an API base URL to load models.' };
     const apiKey = expand(connection.apiKey); if (!(spec.name === 'azure_openai' || spec.is_oauth || spec.is_local || spec.is_direct) && !apiKey) return { ...base, status: 'not_configured', message: 'Configure this provider before loading models.' };
-    let authorized: string; try { authorized = fixtureBase(apiBase); } catch { throw new GatewayReadError(501, 'model catalog endpoint is outside development fixture authority'); }
-    if (!this.#bases.has(authorized)) throw new GatewayReadError(501, 'model catalog endpoint is outside development fixture authority');
+    let authorized: string; try { authorized = approvedBase(apiBase); } catch { throw new GatewayReadError(501, 'model catalog endpoint is outside approved endpoint authority'); }
+    if (!this.#bases.has(authorized)) throw new GatewayReadError(501, 'model catalog endpoint is outside approved endpoint authority');
     if (connection.useProxy) throw new GatewayReadError(501, 'model catalog proxy transport is not implemented');
     const headers: Record<string, string> = { Accept: 'application/json' }; if (apiKey) headers[spec.name === 'minimax_anthropic' ? 'X-Api-Key' : 'Authorization'] = spec.name === 'minimax_anthropic' ? apiKey : `Bearer ${apiKey}`;
     const url = new URL(authorized + (spec.name === 'minimax_anthropic' && !authorized.endsWith('/v1') ? '/v1/models' : '/models'));
-    try { const result = await load(url, headers, signal); signal.throwIfAborted(); if ([401, 403].includes(result.status)) return { ...base, status: 'not_configured', message: 'The provider rejected the configured credential.' }; if (result.status < 200 || result.status >= 300) return { ...base, status: 'error', message: `Model list request failed with HTTP ${result.status}.` }; const models = rows(result.body, spec); return { ...base, status: 'available', models, model_count: models.length }; }
+    try { const result = await load(this.#client, url, headers, signal); signal.throwIfAborted(); if ([401, 403].includes(result.status)) return { ...base, status: 'not_configured', message: 'The provider rejected the configured credential.' }; if (result.status < 200 || result.status >= 300) return { ...base, status: 'error', message: `Model list request failed with HTTP ${result.status}.` }; const models = rows(result.body, spec); return { ...base, status: 'available', models, model_count: models.length }; }
     catch (error) { if (signal.aborted || error instanceof GatewayReadError) throw error; return { ...base, status: 'error', message: 'Could not load models: local catalog request failed.' }; }
   }
-  async close(): Promise<void> { this.#closed = true; for (const controller of this.#pending.values()) controller.abort(); await Promise.allSettled(this.#pending.keys()); }
+  async close(): Promise<void> { this.#closed = true; this.#client.close(); for (const controller of this.#pending.values()) controller.abort(); await Promise.allSettled(this.#pending.keys()); }
 }

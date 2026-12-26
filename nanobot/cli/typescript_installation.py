@@ -78,3 +78,11 @@ def inspect_typescript_installation(
         "feature_support": support,
         "update_channel": selection.model_dump(),
     }
+
+
+def inspect_typescript_oauth_backends() -> list[str]:
+    """Observe backend dependencies without loading a token store or provider."""
+    available = ["xai_grok"]
+    if importlib.util.find_spec("oauth_cli_kit") is not None:
+        available.extend(("openai_codex", "github_copilot"))
+    return available
