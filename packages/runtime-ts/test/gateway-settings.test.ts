@@ -46,7 +46,7 @@ test('restricted settings mutation projects inside the config FIFO and refuses u
   try {
     const baseline = await runtime.read(), before = await readFile(path, 'utf8');
     await assert.rejects((await GatewaySettings.create(configuration, { version: '0.4.2' })).updateRuntime({ values: {} }), /not enabled/);
-    const invalid: ConfigObject[] = [{ values: [] }, { values: {}, localBrowser: true }, { values: { 'agents.defaults.max_tool_iterations': 7, 'tools.exec.enable': true } }, { values: { 'tools.restrict_to_workspace': false } }, { values: { 'agents.defaults.dream.enabled': false } }, { values: { 'gateway.host': '0.0.0.0' } }, { values: { 'tools.webui_allow_remote_package_install': true } }];
+    const invalid: ConfigObject[] = [{ values: [] }, { values: {}, localBrowser: true }, { values: { 'agents.defaults.max_tool_iterations': 7, 'tools.exec.enable': true } }, { values: { 'agents.defaults.dream.enabled': false } }, { values: { 'gateway.host': '0.0.0.0' } }, { values: { 'tools.webui_allow_remote_package_install': true } }];
     for (const payload of invalid) { await assert.rejects(settings.updateRuntime(payload)); assert.equal(await readFile(path, 'utf8'), before); }
     await assert.rejects(settings.updateRuntime({ values: { 'tools.webui_allow_remote_package_install': true } }, { localBrowser: true }), /development runtime change/); assert.equal(await readFile(path, 'utf8'), before);
     const [first, second] = await Promise.all([settings.updateRuntime({ values: { 'agents.defaults.max_tool_iterations': 7 } }), settings.updateRuntime({ values: { 'agents.defaults.max_tool_result_chars': 2048, 'agents.defaults.provider_retry_mode': 'persistent' } })]);

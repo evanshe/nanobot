@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { loadConfig, saveConfig, GatewayReadError } from '@nanobot/runtime';
 import type { ConfigObject } from '@nanobot/runtime';
 import { GatewayRuntimeSettings } from '../src/gateway/runtime-settings.ts';
-test('internal runtime settings persist strict complete patches with Python allowlist parity and no partial writes', { timeout: 10000 }, async () => {
+test('internal runtime settings persist strict complete patches with Python allowlist parity and no partial writes', { timeout: 30000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-runtime-settings-')), nodePath = join(directory, 'node.json'), pythonPath = join(directory, 'python.json'), options = { home: directory, userHome: directory, env: {}, timezone: 'UTC' }, root = fileURLToPath(new URL('../../../', import.meta.url));
   const config = await loadConfig(nodePath, options); config.data.agents.defaults.timezone = 'UTC'; config.data.agents.defaults.timezoneMode = 'manual'; config.data.providers.openai.apiKey = 'synthetic-credential'; await saveConfig(config); await writeFile(pythonPath, await readFile(nodePath));
   const settings = new GatewayRuntimeSettings(nodePath, options);
@@ -26,8 +26,10 @@ test('internal runtime settings persist strict complete patches with Python allo
     for (const invalid of invalids) {
       const python = await expected(invalid); assert.ok(python.status >= 400); await assert.rejects(settings.update(invalid), error => error instanceof GatewayReadError && error.status === python.status); assert.equal(await readFile(nodePath, 'utf8'), saved);
     }
-    await assert.rejects(settings.update({ 'tools.exec.allow_patterns': ['.*'] }), error => error instanceof GatewayReadError && error.status === 501); assert.equal(await readFile(nodePath, 'utf8'), saved);
-    const reopened = new GatewayRuntimeSettings(nodePath, options); assert.deepEqual(await reopened.read(), changed.runtimeConfig);
+    for (const values of [{ 'tools.exec.allow_patterns': ['^echo .*$', 'git status'] }, { 'tools.exec.deny_patterns': ['rm\\s+-rf'] }, { 'tools.exec.sandbox_launcher': '', 'tools.exec.sandbox_rw_binds': [] }, { 'tools.exec.sandbox': 'bwrap', 'tools.exec.sandbox_launcher': '/usr/bin/true' }] as ConfigObject[]) assert.deepEqual(await settings.update(values), await expected(values));
+    const configured = await settings.read(), savedPatterns = await readFile(nodePath, 'utf8');
+    for (const values of [{ 'tools.exec.allow_patterns': ['['] }, { 'tools.exec.sandbox_launcher': '/synthetic/nonexistent-launcher' }, { 'tools.exec.sandbox_launcher': 'relative-launcher' }, { 'tools.exec.sandbox_launcher': '${SYNTH_MISSING_LAUNCHER}' }, { 'tools.exec.sandbox_rw_binds': ['/usr/bin'] }] as ConfigObject[]) { const python = await expected(values); assert.equal(python.status, 400); await assert.rejects(settings.update(values), error => error instanceof GatewayReadError && error.status === 400); assert.equal(await readFile(nodePath, 'utf8'), savedPatterns); }
+    const reopened = new GatewayRuntimeSettings(nodePath, options); assert.deepEqual(await reopened.read(), configured);
   } finally { await settings.drain().catch(() => {}); await rm(directory, { recursive: true, force: true }); }
 });
 

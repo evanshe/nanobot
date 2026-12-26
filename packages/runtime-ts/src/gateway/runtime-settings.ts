@@ -1,3 +1,4 @@
+import { resolveSandboxLauncher, SandboxLauncherError } from '../execution/sandbox.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { isIP } from 'node:net';
 import { win32 } from 'node:path';
@@ -43,7 +44,6 @@ export class GatewayRuntimeSettings {
     const before = payload(current.data), candidate = raw;
     for (const [path, value] of Object.entries(values)) {
       if (path === 'tools.webui_allow_remote_package_install' && !options.localBrowser && !isDeepStrictEqual(value, before[path])) throw new GatewayReadError(403, 'Change remote installation access from a browser on the gateway host.');
-      if (['tools.exec.allow_patterns', 'tools.exec.deny_patterns', 'tools.exec.sandbox_launcher', 'tools.exec.sandbox_rw_binds'].includes(path) && !isDeepStrictEqual(value, before[path])) throw new GatewayReadError(501, `${path}: runtime settings validation is not implemented`);
       const item = leaf(candidate, path), parsed = strict(value, item.shape, path); item.parent[item.key] = path === 'network.proxy' ? normalizeProxy(parsed) : parsed;
     }
     const decoded = decode(candidate); if (!object(decoded)) throw new Error('configuration decoding failed'); validateConfig(decoded);
@@ -54,6 +54,11 @@ export class GatewayRuntimeSettings {
     for (const path of ['gateway.host', 'tools.image_generation.save_dir']) if (Object.hasOwn(values, path) && !String(after[path]).trim()) throw new GatewayReadError(400, `${path}: must not be empty`);
     if (Object.hasOwn(values, 'tools.image_generation.save_dir')) { const directory = String(after['tools.image_generation.save_dir']); if (win32.parse(directory).root || directory.startsWith('/') || directory.replaceAll('\\', '/').split('/').includes('..')) throw new GatewayReadError(400, 'tools.image_generation.save_dir: use a relative path inside the media directory'); }
     if (Object.hasOwn(values, 'tools.exec.sandbox') && !['', 'bwrap', 'seatbelt'].includes(String(after['tools.exec.sandbox']))) throw new GatewayReadError(400, 'tools.exec.sandbox: choose no sandbox, bwrap, or seatbelt');
+    for (const path of ['tools.exec.allow_patterns', 'tools.exec.deny_patterns']) if (Object.hasOwn(values, path)) for (const pattern of after[path] as string[]) { try { new RegExp(pattern); } catch { throw new GatewayReadError(400, `${path}: invalid regular expression`); } }
+    if ((Object.hasOwn(values, 'tools.exec.sandbox_launcher') || Object.hasOwn(values, 'tools.exec.sandbox_rw_binds')) && after['tools.exec.sandbox_launcher']) {
+      const expand = (raw: string) => raw.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => { const value = this.#configuration.environment[name]; if (value === undefined) throw new GatewayReadError(400, 'sandbox_launcher_path_unavailable'); return value; });
+      try { await resolveSandboxLauncher(String(after['tools.exec.sandbox']) as 'bwrap' | 'seatbelt', expand(String(after['tools.exec.sandbox_launcher'])), [current.workspacePath, ...(after['tools.exec.sandbox_rw_binds'] as string[]).map(expand)]); } catch (error) { if (error instanceof SandboxLauncherError) throw new GatewayReadError(400, `sandbox_launcher_${error.reason}`); throw error; }
+    }
     if (Object.hasOwn(values, 'tools.ssrf_whitelist')) for (const raw of Array.isArray(after['tools.ssrf_whitelist']) ? after['tools.ssrf_whitelist'] : []) { const [address, bits, ...rest] = String(raw).split('/'), family = isIP(address), prefix = bits === undefined ? family === 4 ? 32 : 128 : Number(bits); if (!family || rest.length || bits !== undefined && !/^\d+$/.test(bits) || !Number.isInteger(prefix) || prefix < 0 || prefix > (family === 4 ? 32 : 128)) throw new GatewayReadError(400, 'tools.ssrf_whitelist: enter valid IP addresses or CIDR ranges'); }
     if (values['tools.web.use_proxy'] === true) { const proxy = after['network.proxy']; if (typeof proxy !== 'string' || !proxy) throw new GatewayReadError(400, 'network proxy is not configured'); const resolved = proxy.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_match, name: string) => { const value = this.#configuration.environment[name]; if (value === undefined) throw new GatewayReadError(400, 'proxy environment reference is unavailable'); return value; }); if (resolved.includes('${') || !normalizeProxy(resolved)) throw new GatewayReadError(400, 'proxy environment reference is unavailable'); }
     options.validateChange?.(before, after);

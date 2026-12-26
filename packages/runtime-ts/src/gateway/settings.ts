@@ -1,3 +1,4 @@
+import runtimePaths from './runtime-settings.json' with { type: 'json' };
 import { updateServiceSettings } from './settings-services.ts';
 import type { GatewayUsageLedger } from './usage-ledger.ts';
 import { updateNetworkSafetySettings } from './settings-network-safety.ts';
@@ -42,7 +43,8 @@ function activeSnapshot(config: Configuration, activeProviderKeys?: readonly str
   if (activeProviderKeys && object(value.providers)) { const providers = value.providers; value.providers = Object.fromEntries(activeProviderKeys.filter(key => Object.hasOwn(providers, key)).map(key => [key, providers[key]])); }
   return value;
 }
-const developmentRuntimeFields = new Set(['agents.defaults.timezone', 'agents.defaults.timezone_mode', 'agents.defaults.session_ttl_minutes', 'agents.defaults.max_concurrent_subagents', 'agents.defaults.tool_hint_max_length', 'agents.defaults.max_tool_iterations', 'agents.defaults.max_tool_result_chars', 'agents.defaults.provider_retry_mode']);
+const deferredRuntimeFields = new Set(['agents.defaults.langfuse_enabled', 'agents.defaults.dream.enabled', 'gateway.host', 'gateway.port', 'tools.exec.enable', 'tools.file.enable', 'tools.my.enable', 'tools.my.allow_set', 'tools.cli_apps.enable', 'tools.web.enable', 'tools.webui_allow_remote_package_install']);
+const developmentRuntimeFields = new Set(runtimePaths.filter(path => !deferredRuntimeFields.has(path)));
 const restartBehavior: ConfigObject = { appearance: 'none', models: 'none', providers: 'none', runtime: 'engineRestart', browser: 'engineRestart', image: 'engineRestart', apps: 'engineRestart', advanced: 'appRestart' };
 type SettingsOptions = { onPairingChanged?: () => void; usageLedger?: GatewayUsageLedger; transcriptionUpdates?: boolean; onRuntimeModelChanged?: (model: string, preset: string | null) => void; version: string; background?: GatewayBackground; commit?: string | null; workspaces?: GatewayWorkspaces; developmentRuntimeUpdates?: boolean; developmentProviderUpdates?: boolean; activeProviderKeys?: readonly string[]; modelCatalogBases?: readonly string[]; developmentModelBinding?: DevelopmentModelBinding; developmentModelRuntime?: DevelopmentModelRuntime; modelReferences?: Pick<SessionState, 'renameModelPresetReferences'>; onModelReferencesRenamed?: (keys: readonly string[]) => void | Promise<void> };
 /** Complete masked read composition; no unimplemented settings operation is advertised. */
