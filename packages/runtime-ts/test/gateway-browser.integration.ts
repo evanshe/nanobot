@@ -19,7 +19,7 @@ for (const [internal, temporary, providers] of [[false, false, false], [true, fa
   const boundProvider = providers ? createServer(handler('bound')) : undefined; let boundProviderBase: string | undefined; if (boundProvider) { boundProvider.listen(0, '127.0.0.1'); await once(boundProvider, 'listening'); const address = boundProvider.address(); assert.ok(address && typeof address !== 'string'); boundProviderBase = `http://127.0.0.1:${address.port}/v1`; }
   const gateway = await startIsolatedDevelopmentGateway({ enabled: true, source, target, secret: 'synthetic', version, apiKey: 'synthetic-browser-provider-key', ...(providers ? { additionalProviders: [{ providerBase: boundProviderBase!, apiKey: 'synthetic-browser-bound-provider-key' }] } : {}), providerBase: `http://127.0.0.1:${address.port}/v1`, model: 'synthetic-model' });
   if (internal) { await writeFile(join(target.workspaceRoot, 'synthetic-preview.ts'), "export const fixture = 'SYNTHETIC_RENDERED_PREVIEW';\n"); await writeFile(join(target.workspaceRoot, 'synthetic-preview.png'), syntheticPixelPng); }
-  const localAttachmentPath = join(target.workspaceRoot, 'synthetic-local-note.md'); if (internal && !providers) await writeFile(localAttachmentPath, 'synthetic local metadata only');
+  const localAttachmentPath = join(target.configRoot, 'media', 'synthetic-local-note.md'); if (internal && !providers) await writeFile(localAttachmentPath, 'synthetic local metadata only');
   const backgroundPath = join(directory, 'synthetic-background.png'); if (providers) await writeFile(backgroundPath, syntheticPixelPng);
   const bridge = internal ? await startInternalWebUIBridge(gateway) : undefined;
   try {
