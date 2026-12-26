@@ -1,3 +1,4 @@
+import { HistoryBackfill, recoveredIdentity, sessionMessageProvenance } from './history-backfill.ts';
 import type { GatewayRunningTurnReader } from './lifecycle-events.ts';
 import { normalizeSessionMentionsMetadata } from '../session/mentions.ts';
 import type { GatewayMedia } from './media.ts';
@@ -32,37 +33,59 @@ function decodeCursor(value: string): PageCursor {
   } catch { throw new GatewayReadError(400, 'invalid navigation cursor'); }
 }
 const eventForKind: Record<string, string> = { compaction: 'context_compaction', fork_boundary: 'fork_marker', input: 'user_message', answer: 'message', answer_segment: 'stream_end', reasoning: 'message', reasoning_segment: 'reasoning_end', progress: 'message', tool_activity: 'message', file_activity: 'file_edit', completion: 'turn_end', model_request: 'model_request', answer_fragment: 'delta', reasoning_fragment: 'reasoning_delta' };
-function projectFact(key: string, ordinal: number, position: number, fact: HistoryFact): ConfigObject {
+function projectFact(key: string, ordinal: number, position: number, fact: HistoryFact): ConfigObject | null {
   const event = eventForKind[fact.kind], content = fact.content;
-  if (!event || ['media_paths', 'media', 'media_urls', '_local_media', 'source', 'session_message', 'cli_apps', 'mcp_presets'].some(name => Object.hasOwn(content, name)) || Object.hasOwn(content, 'context_graph') && !['model_request', 'context_compaction'].includes(event) || content.transcript_incomplete === true || content.session_mentions !== undefined && event !== 'user_message') throw new GatewayReadError(501, 'history projection requires an unimplemented gateway interface');
-  const chat = key.slice('websocket:'.length), identity = fact.kind === 'input' && typeof content.input_id === 'string' && content.input_id ? `input:${chat}:${content.input_id}` : `turn:${ordinal}:record:${position}`;
+  if (!event || ['media_paths', 'media', 'media_urls', '_local_media'].some(name => Object.hasOwn(content, name)) || content.session_mentions !== undefined && event !== 'user_message') throw new GatewayReadError(501, 'history projection requires an unimplemented gateway interface');
+  const chat = key.slice('websocket:'.length), identity = fact.kind === 'input' && typeof content.input_id === 'string' && content.input_id ? `input:${chat}:${content.input_id}` : recoveredIdentity(fact) ?? `turn:${ordinal}:record:${position}`;
   const result: ConfigObject = { event, chat_id: chat, projection_id: `history-${createHash('sha256').update(`event\0${identity}`).digest('hex').slice(0, 20)}`, created_at_ms: fact.createdAtMs };
   if (fact.turnId) result.turn_id = fact.turnId;
   if (fact.phase && ['user', 'reasoning', 'activity', 'answer', 'complete'].includes(fact.phase)) result.turn_phase = fact.phase;
   if (fact.sequence !== null) result.turn_seq = fact.sequence;
   if (typeof content.input_id === 'string') result.input_id = content.input_id;
-  if (event === 'user_message') { result.text = typeof content.text === 'string' ? content.text : ''; result.starts_turn = true; const mentions = normalizeSessionMentionsMetadata(content.session_mentions); if (mentions.length) result.session_mentions = mentions; }
+  if (event === 'user_message') {
+    for (const field of ['cli_apps', 'mcp_presets']) if (Array.isArray(content[field])) { const rows = content[field].filter(object).map(row => ({ ...row })); if (rows.length) result[field] = rows; }
+    const provenance = sessionMessageProvenance(content.session_message); if (provenance) result.provenance = { session_message: provenance };
+ result.text = typeof content.text === 'string' ? content.text : ''; result.starts_turn = true; const mentions = normalizeSessionMentionsMetadata(content.session_mentions); if (mentions.length) result.session_mentions = mentions; }
   else if (['message', 'delta', 'stream_end', 'reasoning_delta', 'reasoning_end'].includes(event)) {
     if (typeof content.text === 'string' || event === 'message') result.text = typeof content.text === 'string' ? content.text : '';
-    for (const name of ['stream_id', 'text_from_seq', 'response_input_ids', 'response_sources']) if (content[name] !== undefined) result[name] = content[name];
+    for (const name of ['stream_id', 'text_from_seq', 'response_input_ids']) if (content[name] !== undefined) result[name] = content[name];
     for (const name of ['resuming', 'merge_next', 'side_channel']) if (content[name] === true) result[name] = true;
     if (Array.isArray(content.tool_events)) {
       const tools = content.tool_events.filter(item => object(item) && ['start', 'end', 'error'].includes(String(item.phase)) && (typeof item.name === 'string' || object(item.function) && typeof item.function.name === 'string'));
       if (tools.length) result.tool_events = projectToolValue(tools);
     }
+    if (['message', 'stream_end'].includes(event) && object(content.source) && ['cron', 'local_trigger', 'trigger'].includes(String(content.source.kind))) { result.source = { kind: content.source.kind! }; if (typeof content.source.label === 'string' && content.source.label.trim()) (result.source as ConfigObject).label = content.source.label.trim(); }
     if (content.render_as === 'text') result.render_as = 'text';
     if (['reasoning', 'progress', 'tool_activity'].includes(fact.kind)) result.kind = fact.kind === 'tool_activity' ? 'tool_hint' : fact.kind;
   } else if (event === 'context_compaction') {
-    if (typeof content.compaction_id !== 'string' || !content.compaction_id || !['started', 'succeeded', 'failed', 'cancelled'].includes(String(content.phase)) || content.reason !== undefined && !['idle', 'context_pressure', 'manual', 'provider_native'].includes(String(content.reason))) throw new GatewayReadError(501, 'invalid stored context compaction');
+    if (typeof content.compaction_id !== 'string' || !content.compaction_id || !['started', 'succeeded', 'failed', 'cancelled'].includes(String(content.phase)) || content.reason !== undefined && !['idle', 'context_pressure', 'manual', 'provider_native'].includes(String(content.reason))) return null;
     if (content.context_snapshot !== undefined) { const snapshot = contextSnapshot(content.context_snapshot); if (snapshot) result.context_snapshot = snapshot; }
     result.compaction_id = content.compaction_id; result.phase = content.phase; if (content.reason !== undefined) result.reason = content.reason; if (content.context_graph !== undefined) { const graph = inlineContextGraph(content.context_graph); if (graph) result.context_graph = graph; }
   } else if (event === 'file_edit') result.edits = Array.isArray(content.edits) ? content.edits.filter(object) : [];
   else if (event === 'model_request') {
-    if (typeof content.request_id !== 'string' || !content.request_id || typeof content.run_id !== 'string' || !content.run_id || !Number.isSafeInteger(content.sequence) || Number(content.sequence) < 1 || !['started', 'completed', 'failed', 'cancelled'].includes(String(content.phase))) throw new GatewayReadError(501, 'invalid stored model request');
+    if (typeof content.request_id !== 'string' || !content.request_id || typeof content.run_id !== 'string' || !content.run_id || !Number.isSafeInteger(content.sequence) || Number(content.sequence) < 1 || !['started', 'completed', 'failed', 'cancelled'].includes(String(content.phase))) return null;
     for (const name of ['request_id', 'run_id', 'sequence', 'phase', 'request_usage', 'response_input_ids']) if (content[name] !== undefined) result[name] = content[name];
     if (content.context_graph !== undefined) { const graph = inlineContextGraph(content.context_graph); if (graph) result.context_graph = graph; }
   }
-  for (const name of ['latency_ms', 'usage', 'round_usages', 'context_window_tokens', 'outcome', 'failure_kind', 'failure_error_kind', 'failure_attempts', 'failure_message', 'goal_state']) if (content[name] !== undefined && ['message', 'model_request', 'turn_end'].includes(event)) result[name] = content[name];
+  if (['message', 'delta', 'stream_end'].includes(event) && content.response_sources !== undefined) {
+    const sources: ConfigObject[] = []; let valid = Array.isArray(content.response_sources);
+    if (Array.isArray(content.response_sources)) for (const source of content.response_sources) {
+      if (!object(source) || ['provider', 'model', 'preset'].some(field => typeof source[field] !== 'string' || !source[field])) { valid = false; break; }
+      const value = { provider: source.provider!, model: source.model!, preset: source.preset!, fallback: source.fallback === true }; if (!sources.some(previous => JSON.stringify(previous) === JSON.stringify(value))) sources.push(value);
+    }
+    result.response_sources = valid ? sources : [];
+  }
+  if (['message', 'model_request', 'turn_end'].includes(event) && typeof content.latency_ms === 'number' && content.latency_ms >= 0) result.latency_ms = Math.trunc(content.latency_ms);
+  if (['model_request', 'turn_end'].includes(event)) {
+    const usage = (value: unknown): ConfigObject | null => object(value) ? Object.fromEntries(Object.entries(value).filter(([, count]) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) : null;
+    const total = usage(content.usage); if (total && Object.keys(total).length) result.usage = total;
+    if (event === 'model_request' && content.request_usage !== undefined) { const request = usage(content.request_usage); result.request_usage = request && Object.keys(request).length ? request : null; }
+    if (Array.isArray(content.round_usages)) { const rounds = content.round_usages.map(usage).filter((value): value is ConfigObject => value !== null); if (rounds.length || event === 'model_request') result.round_usages = event === 'model_request' ? rounds.slice(-8) : rounds; }
+    if (typeof content.context_window_tokens === 'number' && content.context_window_tokens >= 0) result.context_window_tokens = Math.trunc(content.context_window_tokens);
+    for (const field of ['outcome', 'failure_kind', 'failure_error_kind', 'failure_message']) if (typeof content[field] === 'string') result[field] = content[field];
+    if (Number.isSafeInteger(content.failure_attempts)) result.failure_attempts = content.failure_attempts!;
+    if (object(content.goal_state)) result.goal_state = content.goal_state;
+  }
   return result;
 }
 /** Completed snapshots supersede their paired stream fragments, matching Python replay. */
@@ -95,7 +118,8 @@ export class GatewayReads {
         paths = fact.content.media_paths.filter((path): path is string => typeof path === 'string'); const { media_paths: _paths, ...content } = fact.content;
         normalized = new HistoryFact(fact.kind, content, { turnId: fact.turnId, phase: fact.phase, sequence: fact.sequence, createdAtMs: fact.createdAtMs });
       }
-      const event = projectFact(key, ordinal, position, normalized);
+      const event = projectFact(key, ordinal, position, normalized); if (!event) continue;
+
       if (paths && enrich) event.media_urls = await this.#media!.descriptors(key, generation, metadata, paths);
       result.push(event);
     }
@@ -155,8 +179,8 @@ export class GatewayReads {
       if (!row) throw new GatewayReadError(404, 'webui thread not found');
       const metadata = parseObject(row.metadata);
       if (metadata.session_type !== undefined && metadata.session_type !== 'conversation' || metadata._webui_preset_draft) throw new GatewayReadError(404, 'webui thread not found');
-      const reader = new HistoryReader(snapshot, key), total = await reader.turnCount(), selected: { turn: HistoryTurn; events: ConfigObject[]; start: number; end: number }[] = [];
-      let count = 0, bytes = 0, records = 0;
+      const reader = new HistoryReader(snapshot, key), total = await reader.turnCount(), selected: { turn: HistoryTurn; events: ConfigObject[]; start: number; end: number; recovered: boolean; incomplete: boolean }[] = [];
+      let count = 0, bytes = 0, records = 0; const backfill = new HistoryBackfill(snapshot, reader, key);
       const upper = before ? Math.min(before.turn + Number(before.position > 0), total) : total;
       for (const turn of await reader.turns({ before: upper, after: after?.turn ?? 0, reverse: after === undefined })) {
         const start = after?.turn === turn.ordinal ? Math.min(after.position, turn.recordCount) : 0;
@@ -168,11 +192,10 @@ export class GatewayReads {
         const firstPosition = entries[0][0], endPosition = entries.at(-1)![0] + 1;
         const partial = firstPosition > 0 || endPosition < turn.recordCount;
         if (selected.length && partial) break;
-        const standaloneSideChannel = turn.userCount === 0 && entries.some(([, fact]) => fact.kind === 'answer') && entries.every(([, fact]) => fact.kind === 'completion' || fact.kind === 'answer' && fact.content.side_channel === true);
-        if (!standaloneSideChannel && (await reader.hasMissingInputReferences(turn.ordinal) || turn.userCount === 0 && await reader.hasNavigationAnswer(turn.ordinal))) throw new GatewayReadError(501, 'canonical history backfill is not implemented');
-        const projected = await this.#project(key, turn.ordinal, entries, metadata, (await reader.revision())![0], true);
+        const reconciled = await backfill.apply(turn.ordinal, entries, { start: firstPosition, end: endPosition, total: turn.recordCount });
+        const projected = await this.#project(key, turn.ordinal, reconciled.entries, metadata, (await reader.revision())![0], true);
         const events = partial ? projected : projectTraces(compactCompletedStreams(projected), turn.ordinal).events;
-        selected.push({ turn, events, start: firstPosition, end: endPosition }); records += entries.length; bytes += page.sourceBytes; count += Math.max(1, partial ? projected.length : compactCompletedStreams(projected).filter(event => event.event !== 'fork_marker').length);
+        selected.push({ turn, events, start: firstPosition, end: endPosition, recovered: reconciled.recovered, incomplete: reconciled.entries.some(([, fact]) => fact.content.transcript_incomplete === true) }); records += entries.length; bytes += page.sourceBytes; const sourceEvents = entries.map(([, fact]) => ({ event: eventForKind[fact.kind], turn_id: fact.turnId, turn_phase: fact.phase, stream_id: fact.content.stream_id ?? '' })); count += Math.max(1, (partial ? sourceEvents : compactCompletedStreams(sourceEvents)).filter(event => event.event !== 'fork_marker').length);
         if (partial || count >= limit) break;
       }
       if (!selected.length) throw new GatewayReadError(404, 'webui thread not found');
@@ -180,14 +203,14 @@ export class GatewayReads {
       const firstRef = selected[0], lastRef = selected.at(-1)!, first = firstRef.turn.ordinal, last = lastRef.turn.ordinal;
       const moreBefore = firstRef.start > 0 || first > 0, moreAfter = lastRef.end < lastRef.turn.recordCount || last + 1 < total;
       const partial = firstRef.start > 0 || firstRef.end < firstRef.turn.recordCount;
-      const allEvents = selected.flatMap(item => item.events), completed = [...new Set(allEvents.filter(event => event.event === 'turn_end' && typeof event.turn_id === 'string').map(event => event.turn_id))];
+      const allEvents = selected.flatMap(item => item.events), completed = [...new Set(allEvents.filter(event => event.event === 'turn_end' && typeof event.turn_id === 'string' && !selected.some(item => item.incomplete && item.events.includes(event))).map(event => event.turn_id))];
       const visible = allEvents.filter(event => query.get('include_model_requests') === '1' || event.event !== 'model_request');
       const boundary = visible.findIndex(event => event.event === 'fork_marker');
       const events = visible.filter(event => event.event !== 'fork_marker');
       const generation = (await reader.revision())![0], running = this.#running?.(key, generation);
       const tail = [...allEvents].reverse().find(event => ['turn_end', 'user_message', 'message', 'delta', 'stream_end', 'reasoning_delta', 'reasoning_end', 'file_edit'].includes(String(event.event)));
-      const pending = running ? !allEvents.some(event => event.event === 'turn_end' && event.turn_id === running.turn) : tail ? tail.event === 'message' ? ['tool_hint', 'progress', 'reasoning'].includes(String(tail.kind)) : !['turn_end', 'user_message'].includes(String(tail.event)) : false;
-      return { ...(boundary < 0 ? {} : { fork_boundary_event_index: boundary }), schemaVersion: 3, sessionKey: key, completed_turn_ids: completed, has_pending_tool_calls: pending, active_turn_id: running?.turn ?? null, projection: 'events', events, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), page: { history_generation: (await reader.revision())![0], before_cursor: moreBefore ? cursor(first, firstRef.start) : null, has_more_before: moreBefore, after_cursor: moreAfter ? lastRef.end < lastRef.turn.recordCount ? cursor(last, lastRef.end) : cursor(last + 1) : null, has_more_after: moreAfter, loaded_event_count: events.length, user_message_offset: await reader.userCountBefore(first, firstRef.start), ...(partial ? { truncated_oversized_turn: true, record_range: { turn: first, start: firstRef.start, end: firstRef.end } } : {}) } };
+      const pending = selected.some(item => item.incomplete) || (running ? !allEvents.some(event => event.event === 'turn_end' && event.turn_id === running.turn) : tail ? tail.event === 'message' ? ['tool_hint', 'progress', 'reasoning'].includes(String(tail.kind)) : !['turn_end', 'user_message'].includes(String(tail.event)) : false);
+      return { ...(boundary < 0 ? {} : { fork_boundary_event_index: boundary }), schemaVersion: 3, sessionKey: key, completed_turn_ids: completed, has_pending_tool_calls: pending, active_turn_id: running?.turn ?? null, projection: 'events', events, workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), page: { history_generation: (await reader.revision())![0], before_cursor: moreBefore ? cursor(first, firstRef.start) : null, has_more_before: moreBefore, after_cursor: moreAfter ? lastRef.end < lastRef.turn.recordCount ? cursor(last, lastRef.end) : cursor(last + 1) : null, has_more_after: moreAfter, loaded_event_count: events.length, user_message_offset: await reader.userCountBefore(first, firstRef.start), ...(partial ? { truncated_oversized_turn: true, record_range: { turn: first, start: firstRef.start, end: firstRef.end }, ...(firstRef.recovered ? { recovered_answers: true } : {}) } : {}) } };
     }, signal);
   }
 }
