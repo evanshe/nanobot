@@ -31,14 +31,14 @@ function failure(error: unknown): GatewayReadError {
 /** Uncached metadata reads and opaque, connection-owned local data URLs; never copies file bodies. */
 export class GatewayLocalAttachments {
   readonly #leases = new Map<string, Lease>(); readonly #pending = new Map<Promise<unknown>, { owner: object; controller: AbortController; session: string | null }>();
-  readonly #mediaDirectory?: string; readonly #home?: string; readonly #now: () => number; readonly #ttl: number; #closing?: Promise<void>;
-  constructor(options: { mediaDirectory?: string; home?: string; now?: () => number; ttlSeconds?: number } = {}) { this.#mediaDirectory = options.mediaDirectory; this.#home = options.home; this.#now = options.now ?? (() => performance.now() / 1000); this.#ttl = options.ttlSeconds ?? 300; if (!Number.isFinite(this.#ttl) || this.#ttl <= 0) throw new RangeError('invalid local media lifetime'); }
+  readonly #authorizeRead?: (path: string) => Promise<void>; readonly #mediaDirectory?: string; readonly #home?: string; readonly #now: () => number; readonly #ttl: number; #closing?: Promise<void>;
+  constructor(options: { authorizeRead?: (path: string) => Promise<void>; mediaDirectory?: string; home?: string; now?: () => number; ttlSeconds?: number } = {}) { this.#authorizeRead = options.authorizeRead; this.#mediaDirectory = options.mediaDirectory; this.#home = options.home; this.#now = options.now ?? (() => performance.now() / 1000); this.#ttl = options.ttlSeconds ?? 300; if (!Number.isFinite(this.#ttl) || this.#ttl <= 0) throw new RangeError('invalid local media lifetime'); }
   #run<T>(owner: object, work: (signal: AbortSignal, cancel: () => void) => Promise<T>, session: string | null): Promise<T> {
     if (this.#closing) return Promise.reject(new GatewayReadError(503, 'local attachment owner is closing'));
     if (this.#pending.size >= 16) return Promise.reject(new GatewayReadError(503, 'too many local attachment reads'));
     const controller = new AbortController(), task = Promise.resolve().then(() => { controller.signal.throwIfAborted(); return work(controller.signal, () => controller.abort()); }).then(value => { controller.signal.throwIfAborted(); return value; }).finally(() => this.#pending.delete(task)); this.#pending.set(task, { owner, controller, session }); return task;
   }
-  async #path(path: string, scope: WorkspaceScope): Promise<string> { return resolveAllowedPath(path, { workspace: scope.projectPath, allowedRoot: scope.restrictToWorkspace ? scope.projectPath : null, extraAllowedRoots: scope.restrictToWorkspace && this.#mediaDirectory ? [this.#mediaDirectory] : [], strict: true, home: this.#home }); }
+  async #path(path: string, scope: WorkspaceScope): Promise<string> { const resolved = await resolveAllowedPath(path, { workspace: scope.projectPath, allowedRoot: scope.restrictToWorkspace ? scope.projectPath : null, extraAllowedRoots: scope.restrictToWorkspace && this.#mediaDirectory ? [this.#mediaDirectory] : [], strict: true, home: this.#home }); await this.#authorizeRead?.(resolved); return resolved; }
   inspect(owner: object, session: string | null, raw: string, readScope: AttachmentScopeReader): Promise<LocalAttachmentMetadata> {
     return this.#run(owner, async signal => {
       try {

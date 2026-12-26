@@ -141,7 +141,12 @@ export class GatewayTemporaryChats {
       if (typeof content !== 'string' || !content.trim() && !attachments.length || content.length > 256000 || typeof turn !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(turn) || envelope.webui !== undefined && typeof envelope.webui !== 'boolean') throw new GatewayReadError(400, 'invalid temporary message');
       if (envelope.session_mentions !== undefined && (envelope.webui !== true || !this.#sessionAccess)) throw new GatewayReadError(envelope.webui === true ? 501 : 403, envelope.webui === true ? 'temporary session reference owner is not implemented' : 'session references require an authenticated WebUI presentation');
       if (envelope.quoted_context !== undefined && envelope.webui !== true) throw new GatewayReadError(403, 'quoted context requires an authenticated WebUI presentation');
-      if (content.trim() === '/stop') { await this.#command(peer, chat, content, { kind: 'stop' }, turn, `${chat}\0${turn}`, typeof envelope.locale === 'string' ? envelope.locale : undefined, null, attachments); return; }
+      if (content.trim() === '/stop') {
+        // A plain stop must revoke held preparation before the first storage await.
+        if (!attachments.length) { await this.message(peer, chat, content); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false }); }
+        else await this.#command(peer, chat, content, { kind: 'stop' }, turn, `${chat}\0${turn}`, typeof envelope.locale === 'string' ? envelope.locale : undefined, null, attachments);
+        return;
+      }
       const command = gatewayCommandRequest(content); if (command === null && content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'temporary_chat_command_rejected'); if (command && command.kind !== 'model') throw new GatewayReadError(501, 'temporary_chat_command_rejected');
       const receipt = `${chat}\0${turn}`; if (this.#receipts.has(receipt) || this.#primaryTurns.get(chat) === turn || this.#followups.get(chat)?.has(turn)) throw new GatewayReadError(409, 'turn_id was already accepted');
       if (this.#receipts.size >= 4096) throw new GatewayReadError(503, 'temporary receipt capacity exceeded');

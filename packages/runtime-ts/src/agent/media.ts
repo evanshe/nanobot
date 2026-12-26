@@ -4,10 +4,11 @@ import { extname, join } from 'node:path';
 import type { InboundMessage } from '../bus/index.ts';
 const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.tif', '.tiff', '.avif', '.ico']);
 /** Match Python's lazy attachment references: only image bytes enter vision context. */
-export async function referenceNonImageAttachments(message: InboundMessage): Promise<void> {
+export async function referenceNonImageAttachments(message: InboundMessage, authorizeRead?: (path: string) => Promise<void>): Promise<void> {
   if (!message.isUserInput || !message.media.length) return;
   const images: string[] = [], references: string[] = [];
   for (let path of message.media) {
+    await authorizeRead?.(path);
     let image = false;
     try {
       const expanded = path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;

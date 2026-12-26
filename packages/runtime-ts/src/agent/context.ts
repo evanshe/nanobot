@@ -48,6 +48,7 @@ export function appendRuntimeContext(content: Json, blocks: readonly RuntimeCont
 export class ContextBuilder {
   readonly workspace: string; readonly #options: ContextBuilderOptions;
   constructor(workspace: string, options: ContextBuilderOptions = {}) { this.workspace = workspace; this.#options = { ...options }; }
+  authorizeRead(path: string): Promise<void> { return this.#options.authorizeRead?.(path) ?? Promise.resolve(); }
   setDisabledSkills(names: readonly string[]): void { this.#options.disabled = [...names]; }
   async memoryResourcePaths(): Promise<readonly string[]> {
     const agent = await canonical(this.workspace), builtin = await canonical(this.#options.builtinSkillsDirectory ?? join(resourceRoot, 'skills'));
@@ -64,7 +65,7 @@ export class ContextBuilder {
     const identity = render('agent/identity.md', { runtime: this.#options.runtimeIdentity ?? `${platform} ${machine()}, Node ${process.versions.node}`, workspace_path: project, agent_workspace_path: agent, include_memory: includeMemory, platform_policy: render('agent/platform_policy.md', { system }), channel: options.channel ?? '' });
     const parts = [identity], bootstrap: string[] = [];
     for (const [name, root] of [['AGENTS.md', project], ...(includeMemory ? [['SOUL.md', agent], ['USER.md', agent]] : [])]) {
-      let content = await readContextText(join(root, name)); if (content === null) continue;
+      let content = await readContextText(join(root, name), this.#options.authorizeRead); if (content === null) continue;
       if (name === 'SOUL.md' && await this.#isDefault(content, 'legacy/SOUL.md')) content = defaultTexts['SOUL.md'] || content;
       if (!stripPythonWhitespace(content) || ['AGENTS.md', 'USER.md'].includes(name) && await this.#isDefault(content, name)) continue;
       bootstrap.push(`## ${name}\n\n${content}`);
@@ -72,7 +73,7 @@ export class ContextBuilder {
     if (bootstrap.length) parts.push(bootstrap.join('\n\n'));
     parts.push(render('agent/tool_contract.md', { has_cron: options.hasCron !== false, include_memory: includeMemory }));
     if (project !== agent) parts.push(`# Current Project\n\nWorking directory: ${project}\nUse it as the default root for project files and relative tool paths.`);
-    if (includeMemory) { const memory = await readContextText(join(agent, 'memory/MEMORY.md')); if (memory && !await this.#isDefault(memory, 'memory/MEMORY.md')) parts.push(memory); }
+    if (includeMemory) { const memory = await readContextText(join(agent, 'memory/MEMORY.md'), this.#options.authorizeRead); if (memory && !await this.#isDefault(memory, 'memory/MEMORY.md')) parts.push(memory); }
     const excluded = this.#excluded(options), active = skills.always(excluded), activeContent = skills.content(active);
     if (activeContent) parts.push(`# Active Skills\n\n${activeContent}`);
     const skillSummary = skills.summary(project, new Set([...excluded, ...active]));
@@ -98,6 +99,7 @@ export class ContextBuilder {
   async buildUserContent(text: string, paths: readonly string[] = []): Promise<Json> {
     const images: ConfigObject[] = [];
     for (const path of paths) {
+      await this.authorizeRead(path);
       try {
         if (!(await stat(path)).isFile()) continue; const raw = await readFile(path), extension = extname(path).toLowerCase();
         const mime = raw.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png' : raw.subarray(0, 3).equals(Buffer.from([255, 216, 255])) ? 'image/jpeg' : ['GIF87a', 'GIF89a'].includes(raw.subarray(0, 6).toString()) ? 'image/gif' : raw.subarray(0, 4).toString() === 'RIFF' && raw.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.tif': 'image/tiff', '.tiff': 'image/tiff', '.avif': 'image/avif', '.ico': 'image/vnd.microsoft.icon' }[extension]);

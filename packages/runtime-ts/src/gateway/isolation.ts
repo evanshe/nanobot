@@ -25,7 +25,7 @@ export async function validateGatewayIsolation(source: GatewayRoots, target: Gat
       if (isTarget && (!targetPaths.some(root => contains(root, path)) || [...protectedAliases].some(source => overlaps(source, path)))) throw new GatewayIsolationError('target alias escapes isolation');
       if (visited.has(path)) continue; visited.add(path); if (++count > maximum) throw new GatewayIsolationError('isolation audit capacity exceeded');
       let info; try { info = await lstat(path, { bigint: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-      if (info.isDirectory() || info.isFile()) { const identity = `${info.dev}:${info.ino}`; if (isTarget && sourceNodes.has(identity)) throw new GatewayIsolationError('target path aliases source data'); if (!isTarget) sourceNodes.add(identity); }
+      if (info.isDirectory() || info.isFile()) { const identity = `${info.dev}:${info.ino}`; if (isTarget && sourceNodes.has(identity)) throw new GatewayIsolationError('target path aliases source data'); if (!isTarget) sourceNodes.add(identity); if (isTarget && info.isFile() && info.nlink > 1n) throw new GatewayIsolationError('target file has shared external identity'); }
       if (info.isDirectory()) {
         for await (const entry of await opendir(path)) {
           if (entry.isSymbolicLink()) { const alias = await canonicalStoragePath(join(path, entry.name)); if (!isTarget) protectedAliases.add(alias); pending.push(alias); }

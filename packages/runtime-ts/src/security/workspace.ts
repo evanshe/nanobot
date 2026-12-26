@@ -15,7 +15,7 @@ export class WorkspaceScopeError extends Error {
   constructor(message: string, status = 400) { super(message); this.name = 'WorkspaceScopeError'; this.status = status; }
 }
 export type WorkspaceSandboxStatus = Readonly<{ restrictToWorkspace: boolean; workspaceRoot: string; level: 'off' | 'application' | 'system'; enforced: boolean; provider: string; providerLabel: string; summary: string }>;
-export type WorkspaceScopeOptions = { sourceChannel?: string | null; environment?: Readonly<Record<string, string | undefined>>; home?: string };
+export type WorkspaceScopeOptions = { authorizeProject?: (path: string) => Promise<void>; sourceChannel?: string | null; environment?: Readonly<Record<string, string | undefined>>; home?: string };
 function statusForRoot(restrict: boolean, root: string, environment: Readonly<Record<string, string | undefined>> = process.env): WorkspaceSandboxStatus {
   const marker = environment.NANOBOT_WORKSPACE_SANDBOX_ENFORCED ?? environment.NANOBOT_SANDBOX_ENFORCED;
   const normalized = marker === undefined ? '' : trim(marker).toLowerCase();
@@ -42,7 +42,7 @@ export class WorkspaceScope {
   private constructor(projectPath: string, mode: WorkspaceAccessMode, options: WorkspaceScopeOptions) {
     this.projectPath = projectPath; this.accessMode = mode; this.restrictToWorkspace = mode === 'restricted'; this.sandboxStatus = statusForRoot(this.restrictToWorkspace, projectPath, options.environment); this.sourceChannel = options.sourceChannel ?? null; Object.freeze(this);
   }
-  static async create(projectPath: string, mode: string, options: WorkspaceScopeOptions = {}): Promise<WorkspaceScope> { const normalized = accessMode(mode); return new WorkspaceScope(await resolvePolicyPath(projectPath, options), normalized, options); }
+  static async create(projectPath: string, mode: string, options: WorkspaceScopeOptions = {}): Promise<WorkspaceScope> { const normalized = accessMode(mode), path = await resolvePolicyPath(projectPath, options); await options.authorizeProject?.(path); return new WorkspaceScope(path, normalized, options); }
   get projectName(): string { return basename(this.projectPath) || this.projectPath; }
   metadata(): ConfigObject { return { project_path: this.projectPath, access_mode: this.accessMode }; }
   payload(): ConfigObject { return { ...this.metadata(), project_name: this.projectName, restrict_to_workspace: this.restrictToWorkspace, sandbox_status: statusPayload(this.sandboxStatus) }; }

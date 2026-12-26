@@ -1,0 +1,14 @@
+/** Select an operator-approved separate project and full access through the shipped picker/menu. */
+import assert from 'node:assert/strict';
+export async function acceptWorkspaceSelection({ call, until, outbound, requests, path }) {
+  const evaluate = async expression => (await call('Runtime.evaluate', { expression, returnByValue: true })).result.value;
+  await until(() => evaluate(`!!document.querySelector('button.thread-composer-workspace:not(:disabled)')`)); await call('Runtime.evaluate', { expression: `document.querySelector('button.thread-composer-workspace').click()` }); await until(() => evaluate(`!!document.querySelector('[role="dialog"]')`));
+  for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key: 'g', code: 'KeyG', modifiers: 10, windowsVirtualKeyCode: 71 });
+  await until(() => evaluate(`!!document.querySelector('[role="dialog"] input[role="combobox"]')`)); await call('Runtime.evaluate', { expression: `document.querySelector('[role="dialog"] input[role="combobox"]').focus(); document.querySelector('[role="dialog"] input[role="combobox"]').select()` }); await call('Input.insertText', { text: path + '/' });
+  await until(() => requests.some(value => { const url = new URL(value); return url.pathname === '/api/workspaces/directories' && url.searchParams.get('path') === path + '/'; }));
+  await until(() => evaluate(`document.querySelector('[role="dialog"] input[role="combobox"]')?.getAttribute('aria-busy') === 'false' && ![...document.querySelectorAll('[role="dialog"] button')].at(-1)?.disabled`)); await call('Runtime.evaluate', { expression: `[...document.querySelectorAll('[role="dialog"] button')].at(-1).click()` });
+  await until(() => outbound.some(frame => frame.action === 'workspace.resolve_project' && frame.payload?.path === path)); await until(() => evaluate(`!document.querySelector('[role="dialog"]') && document.querySelector('button.thread-composer-workspace')?.textContent.includes(${JSON.stringify(path.split('/').at(-1))})`));
+  await call('Runtime.evaluate', { expression: `document.querySelector('button.thread-composer-access').focus()` }); for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 }); await until(() => evaluate(`document.querySelectorAll('[role="menuitemradio"]').length === 2`)); await call('Runtime.evaluate', { expression: `[...document.querySelectorAll('[role="menuitemradio"]')].at(-1).click()` }); await until(() => evaluate(`!document.querySelector('[role="menuitemradio"]') && document.querySelector('button.thread-composer-access')?.textContent.includes('Full')`));
+  await call('Runtime.evaluate', { expression: `document.querySelector('[aria-label="Message input"]').focus()` }); assert.equal(outbound.some(frame => frame.type === 'message'), false);
+  return { project_path: path, access_mode: 'full', picker: true, accessMenu: true };
+}

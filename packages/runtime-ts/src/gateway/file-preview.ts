@@ -25,8 +25,8 @@ async function bytes(handle: FileHandle, maximum: number, signal: AbortSignal): 
 }
 /** Read-only source/raster owner; every opened descriptor closes before settlement. */
 export class GatewayFilePreviews {
-  readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #media?: string; readonly #pending = new Map<Promise<ConfigObject>, AbortController>(); #closed = false;
-  constructor(state: SessionState, defaults: WorkspaceDefaults, options: { mediaDirectory?: string } = {}) { this.#state = state; this.#defaults = { ...defaults, environment: { ...defaults.environment } }; this.#media = options.mediaDirectory; }
+  readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #authorizeRead?: (path: string) => Promise<void>; readonly #media?: string; readonly #pending = new Map<Promise<ConfigObject>, AbortController>(); #closed = false;
+  constructor(state: SessionState, defaults: WorkspaceDefaults, options: { mediaDirectory?: string; authorizeRead?: (path: string) => Promise<void> } = {}) { this.#state = state; this.#defaults = { ...defaults, environment: { ...defaults.environment } }; this.#media = options.mediaDirectory; this.#authorizeRead = options.authorizeRead; }
   #operation(signal: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<ConfigObject>): Promise<ConfigObject> {
     if (this.#closed) return Promise.reject(new GatewayReadError(503, 'file preview owner is closing'));
     if (this.#pending.size >= 8) return Promise.reject(new GatewayReadError(503, 'too many file previews'));
@@ -45,7 +45,7 @@ export class GatewayFilePreviews {
   forScope(scope: WorkspaceScope, query: URLSearchParams, signal?: AbortSignal): Promise<ConfigObject> { query = new URLSearchParams(query); return this.#operation(signal, async owned => { await this.#ceiling(scope); return this.#preview(scope, query, owned); }); }
   async #ceiling(scope: WorkspaceScope): Promise<void> {
     const baseline = await defaultWorkspaceScope(this.#defaults.defaultWorkspace, this.#defaults.defaultRestrictToWorkspace, this.#defaults);
-    if (baseline.restrictToWorkspace && (!scope.restrictToWorkspace || !await isPathWithin(scope.projectPath, baseline.projectPath, this.#defaults))) throw new GatewayReadError(403, 'file is outside the current workspace');
+    if (!this.#defaults.authorizeProject && baseline.restrictToWorkspace && (!scope.restrictToWorkspace || !await isPathWithin(scope.projectPath, baseline.projectPath, this.#defaults))) throw new GatewayReadError(403, 'file is outside the current workspace');
   }
   async #preview(scope: WorkspaceScope, query: URLSearchParams, signal: AbortSignal): Promise<ConfigObject> {
     const metadata = query.get('metadata') === '1', probe = query.get('probe') === '1';
@@ -54,6 +54,7 @@ export class GatewayFilePreviews {
       const path = clean(query.get('path') ?? ''); if (!path) throw new GatewayReadError(400, 'missing path'); if ([...path].length > 4096) throw new GatewayReadError(400, 'path is too long'); if (path.includes('\0')) throw new GatewayReadError(400, 'invalid path'); signal.throwIfAborted();
       let resolved: string;
       try { resolved = await resolveAllowedPath(path, { workspace: scope.projectPath, allowedRoot: scope.restrictToWorkspace ? scope.projectPath : null, extraAllowedRoots: scope.restrictToWorkspace && this.#media ? [this.#media] : [], strict: true, home: this.#defaults.home }); } catch (error) { if (error instanceof WorkspaceBoundaryError) throw new GatewayReadError(403, 'file is outside the current workspace'); throw error; }
+      await this.#authorizeRead?.(resolved);
       const info = await stat(resolved); if (!info.isFile()) throw new GatewayReadError(404, 'file not found'); const inside = await isPathWithin(resolved, scope.projectPath), local = relative(scope.projectPath, resolved).split(sep).join('/');
       if (metadata) return { path: resolved, relative_path: inside ? local : null };
       return await new ReadableFile(resolved, info).withOpen<ConfigObject>(async (handle, size): Promise<ConfigObject> => {

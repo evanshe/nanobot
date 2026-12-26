@@ -19,8 +19,8 @@ function normalize(raw: ConfigObject): ConfigObject {
 const directories = (paths: unknown): ConfigObject[] => Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string').map(path => ({ name: basename(path) || path, path })) : [];
 /** Owner-authorized project selection is separate from agent tool workspace authority. */
 export class GatewayWorkspaces {
-  readonly #path: string; readonly #defaults: WorkspaceDefaults; #tail: Promise<unknown> = Promise.resolve();
-  constructor(path: string, defaults: WorkspaceDefaults) { this.#path = path; this.#defaults = { ...defaults }; }
+  readonly #authorizeRead?: (path: string) => Promise<void>; readonly #path: string; readonly #defaults: WorkspaceDefaults; #tail: Promise<unknown> = Promise.resolve();
+  constructor(path: string, defaults: WorkspaceDefaults, authorizeRead?: (path: string) => Promise<void>) { this.#authorizeRead = authorizeRead; this.#path = path; this.#defaults = { ...defaults }; }
   #serial<T>(operation: () => Promise<T>): Promise<T> { const task = this.#tail.catch(() => {}).then(operation); this.#tail = task; return task; }
   async #read(): Promise<ConfigObject> {
     let file; try { file = await open(this.#path, 'r'); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return normalize({}); throw error; }
@@ -65,15 +65,16 @@ export class GatewayWorkspaces {
     let partial = false, prefix = ''; const entries: ConfigObject[] = [], needle = fold(query.get('q') ?? '');
     try {
       if (query.get('partial') === '1') { let directory = false; try { directory = (await stat(path)).isDirectory(); } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; } if (!directory) { prefix = fold(basename(path)); path = dirname(path); partial = true; } }
-      path = await realpath(path);
+      path = await realpath(path); await this.#authorizeRead?.(path);
       for await (const entry of await opendir(path)) {
         signal?.throwIfAborted(); const folded = fold(entry.name);
         if (!folded.startsWith(prefix) || !folded.includes(needle) || query.get('hidden') !== '1' && !prefix.startsWith('.') && entry.name.startsWith('.')) continue;
-        const target = join(path, entry.name); let directory = entry.isDirectory(); if (entry.isSymbolicLink()) { try { directory = (await stat(target)).isDirectory(); } catch { continue; } } if (!directory) continue;
+        const target = join(path, entry.name); try { await this.#authorizeRead?.(target); } catch (error) { if (error instanceof GatewayReadError && error.status === 403) continue; throw error; } let directory = entry.isDirectory(); if (entry.isSymbolicLink()) { try { directory = (await stat(target)).isDirectory(); } catch { continue; } } if (!directory) continue;
         entries.push({ name: entry.name, path: target }); entries.sort((a, b) => fold(String(a.name)) < fold(String(b.name)) ? -1 : fold(String(a.name)) > fold(String(b.name)) ? 1 : 0); if (entries.length > 501) entries.pop();
       }
-      return { path, parent: path === parse(path).root ? null : dirname(path), entries: entries.slice(0, 500), partial, truncated: entries.length > 500, ...system() };
-    } catch (error) { if (signal?.aborted) throw signal.reason; throw new GatewayReadError((error as NodeJS.ErrnoException).code === 'EACCES' ? 403 : 400, (error as NodeJS.ErrnoException).code === 'EACCES' ? 'directory is not accessible' : 'directory was not found or could not be listed'); }
+      let parent: string | null = path === parse(path).root ? null : dirname(path); if (parent) try { await this.#authorizeRead?.(parent); } catch (error) { if (error instanceof GatewayReadError && error.status === 403) parent = null; else throw error; }
+      return { path, parent, entries: entries.slice(0, 500), partial, truncated: entries.length > 500, ...system() };
+    } catch (error) { if (error instanceof GatewayReadError) throw error; if (signal?.aborted) throw signal.reason; throw new GatewayReadError((error as NodeJS.ErrnoException).code === 'EACCES' ? 403 : 400, (error as NodeJS.ErrnoException).code === 'EACCES' ? 'directory is not accessible' : 'directory was not found or could not be listed'); }
   }
   async drain(): Promise<void> { await Promise.allSettled([this.#tail]); }
 }

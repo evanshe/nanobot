@@ -12,10 +12,12 @@ export type SkillInspection = { document: SkillDocument; available: boolean; req
 export type AgentSkillsOptions = {
   workspace: string; builtinDirectory: string; disabled?: readonly string[]; aliases?: Readonly<Record<string, string>>;
   pluginDocuments?: readonly SkillDocument[]; environment?: Readonly<Record<string, string | undefined>>;
+  authorizeRead?: (path: string) => Promise<void>;
   binaryAvailable?: (command: string) => Promise<boolean>;
 };
 export { stripPythonWhitespace } from '../python-text.ts';
-export async function readContextText(path: string): Promise<string | null> {
+export async function readContextText(path: string, authorizeRead?: (path: string) => Promise<void>): Promise<string | null> {
+  await authorizeRead?.(path);
   try { return new TextDecoder('utf-8', { fatal: true }).decode(await readFile(path)).replace(/\r\n?/g, '\n'); }
   catch (error) { if (object(error) && error.code === 'ENOENT') return null; throw error; }
 }
@@ -34,12 +36,13 @@ export class AgentSkillsSnapshot {
     const entries: SkillDocument[] = [], seen = new Set<string>(), disabled = new Set(options.disabled ?? []);
     for (const [alias, canonical] of Object.entries(options.aliases ?? {})) if (disabled.has(alias) || disabled.has(canonical)) { disabled.add(alias); disabled.add(canonical); }
     const discover = async (directory: string, source: SkillDocument['source']) => {
+      if (source === 'workspace') await options.authorizeRead?.(directory);
       let directoryHandle;
       try { directoryHandle = await opendir(directory); } catch (error) { if (object(error) && error.code === 'ENOENT') return; throw error; }
       for await (const entry of directoryHandle) {
         const path = join(directory, entry.name, 'SKILL.md');
         try { if (!(await stat(join(directory, entry.name))).isDirectory()) continue; } catch (error) { if (object(error) && error.code === 'ENOENT') continue; throw error; }
-        if (seen.has(entry.name)) continue; const content = await readContextText(path); if (content === null) continue;
+        if (seen.has(entry.name)) continue; const content = await readContextText(path, source === 'workspace' ? options.authorizeRead : undefined); if (content === null) continue;
         seen.add(entry.name); if (!disabled.has(entry.name)) entries.push({ name: entry.name, path, source, content, metadata: metadata(content) });
       }
     };

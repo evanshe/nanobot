@@ -240,7 +240,7 @@ export class AgentLoop {
     message.sessionGeneration = draft.generation;
     const ephemeral = !draft.policy.persist;
     try {
-      await referenceNonImageAttachments(message);
+      await referenceNonImageAttachments(message, path => this.#options.context.authorizeRead(path));
       signal.throwIfAborted();
       if (restoreRuntimeCheckpoint(draft) || (!options.resume && restorePendingInterruption(draft))) await state.restoreInterruption(draft);
       const scope = await this.#scopeFor(message, draft, options);
@@ -277,7 +277,7 @@ export class AgentLoop {
         for (const entry of snapshot) {
           await entry.ready; signal.throwIfAborted();
           const input = cloneRecoveryInbound(entry.message);
-          await referenceNonImageAttachments(input);
+          await referenceNonImageAttachments(input, path => this.#options.context.authorizeRead(path));
           if (input.sessionGeneration !== null && input.sessionGeneration !== draft.generation) break;
           const inputScope = await this.#scopeFor(input, draft, entry.options);
           if (inputScope.projectPath !== scope.projectPath || inputScope.accessMode !== scope.accessMode || inputScope.sourceChannel !== scope.sourceChannel || JSON.stringify(inputScope.sandboxStatus) !== JSON.stringify(scope.sandboxStatus)) break;

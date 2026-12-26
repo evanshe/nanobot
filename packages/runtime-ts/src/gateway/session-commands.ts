@@ -33,7 +33,7 @@ export class GatewaySessionCommands {
     const generation = await configuration.run(current => runtime.resolve(current, { metadata: session.metadata, hasMedia: false, environment: configuration.environment })); signal.throwIfAborted();
     try {
       const scope = await validateWorkspaceScopePayload(session.metadata.workspace_scope, defaults);
-      if (!scope.restrictToWorkspace || !await isPathWithin(scope.projectPath, defaults.defaultWorkspace, defaults)) throw new GatewayReadError(501, 'only restricted projects within the configured development workspace are implemented');
+      if (!defaults.authorizeProject && (!scope.restrictToWorkspace || !await isPathWithin(scope.projectPath, defaults.defaultWorkspace, defaults))) throw new GatewayReadError(501, 'only restricted projects within the configured development workspace are implemented');
       return await withWorkspaceScope(scope, async () => {
         const history = await sessionModelHistory(session, { dataDirectory: '', view: 'text', preserveNullContent: true, signal }), summary = object(session.metadata._last_summary) && typeof session.metadata._last_summary.text === 'string' ? { text: session.metadata._last_summary.text, last_active: typeof session.metadata._last_summary.last_active === 'string' ? session.metadata._last_summary.last_active : session.updatedAt } : null;
         const transcript = await context.buildTranscript({ history, currentMessage: null, sessionSummary: summary }, { projectWorkspace: scope.projectPath, channel: 'websocket', includeMemory: true, hasCron: false }); signal.throwIfAborted();

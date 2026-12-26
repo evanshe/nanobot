@@ -147,9 +147,9 @@ export class GatewayChat {
     if (chat !== null && this.#controls.has(chat)) throw new GatewayReadError(409, 'session control is active');
     const header = chat === null ? null : await this.#state.readHeader(`websocket:${chat}`, signal); signal.throwIfAborted();
     if (header && (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation')) throw new GatewayReadError(404, 'session not found');
-    const staged = chat === null ? undefined : this.#draftScopes.get(chat), selected = await this.#workspaceScope(header ? header.metadata.workspace_scope : staged ?? raw);
+    const staged = chat === null ? undefined : this.#draftScopes.get(chat), selected = await this.#workspaceScope(header ? header.metadata.workspace_scope : staged ?? raw, true);
     if (!selected) throw new GatewayReadError(503, 'attachment workspace owner unavailable');
-    if (raw !== undefined) { const requested = await this.#workspaceScope(raw); if (requested?.projectPath !== selected.projectPath) throw new GatewayWorkspaceError(409, 'project_locked'); }
+    if (raw !== undefined) { const requested = await this.#workspaceScope(raw, true); if (requested?.projectPath !== selected.projectPath) throw new GatewayWorkspaceError(409, 'project_locked'); }
     signal.throwIfAborted(); if (this.#closed || chat !== null && this.#controls.has(chat)) throw new GatewayReadError(409, 'attachment scope unavailable');
     return { scope: selected, generation: header?.generation ?? null };
   }
@@ -160,12 +160,14 @@ export class GatewayChat {
   detach(peer: ChatPeer): void { this.#retired.add(peer); this.#connections.delete(peer); for (const query of this.#priority.values()) if (query.peer === peer) query.controller.abort(new AgentLoopCancellation('Status owner disconnected', false)); for (const [chat, peers] of this.#subscribers) { peers.delete(peer); if (!peers.size) this.#subscribers.delete(chat); } }
   notifyModelReferences(keys: readonly string[]): void { for (const key of keys) { if (!websocketSessionKey(key)) continue; const chat = key.slice('websocket:'.length); for (const peer of this.#subscribers.get(chat) ?? []) { try { peer.send({ event: 'session_updated', chat_id: chat, scope: 'metadata' }); } catch { this.detach(peer); } } } }
   #broadcast(chat: string, frame: ConfigObject, origin?: ChatPeer): void { for (const peer of this.#subscribers.get(chat) ?? []) if (peer !== origin) { try { peer.send({ ...frame, chat_id: chat }); } catch { this.detach(peer); } } }
-  async #workspaceScope(raw: unknown): Promise<WorkspaceScope | null> {
+  async #workspaceScope(raw: unknown, canChangeProject = false): Promise<WorkspaceScope | null> {
     const defaults = this.#workspaceDefaults;
     if (!defaults) { if (raw !== undefined) throw new GatewayWorkspaceError(501, 'chat workspace selection is not implemented'); return null; }
     try {
       const expected = await defaultWorkspaceScope(defaults.defaultWorkspace, defaults.defaultRestrictToWorkspace, defaults), selected = await validateWorkspaceScopePayload(raw, defaults);
-      if (selected.accessMode !== expected.accessMode || selected.projectPath !== expected.projectPath && (!expected.restrictToWorkspace || !await isPathWithin(selected.projectPath, expected.projectPath, defaults))) throw new GatewayReadError(501, 'only restricted projects within the configured development workspace are implemented');
+      const expanded = selected.accessMode !== expected.accessMode || selected.projectPath !== expected.projectPath && (!expected.restrictToWorkspace || !await isPathWithin(selected.projectPath, expected.projectPath, defaults));
+      if (expanded && !defaults.authorizeProject) throw new GatewayReadError(501, 'only restricted projects within the configured development workspace are implemented');
+      if (expanded && !canChangeProject) throw new GatewayReadError(403, 'project selection is unavailable for this connection');
       return selected;
     } catch (error) { if (error instanceof WorkspaceScopeError || error instanceof GatewayReadError) throw new GatewayWorkspaceError(error.status, error.message); throw error; }
   }
@@ -186,7 +188,7 @@ export class GatewayChat {
       const request = value.request_id;
       if (request !== undefined && (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request))) throw new GatewayReadError(400, 'invalid chat request_id');
       if (Object.keys(value).some(name => !['type', 'request_id', 'workspace_scope'].includes(name))) throw new GatewayReadError(501, 'chat creation options are not implemented');
-      const scope = await this.#workspaceScope(value.workspace_scope); if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
+      const scope = await this.#workspaceScope(value.workspace_scope, authenticatedWebui); if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
       if (this.#draftScopes.size >= 256) throw new GatewayReadError(503, 'staged chat capacity exceeded');
       const chat = randomUUID(); this.#draftScopes.set(chat, scope?.metadata());
       this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat, ...(request === undefined ? {} : { request_id: request }) }); return;
@@ -235,11 +237,11 @@ export class GatewayChat {
       try {
         const header = await this.#state.readHeader(key);
         if (header && (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
-        const scope = await this.#workspaceScope(value.workspace_scope ?? header?.metadata.workspace_scope ?? this.#draftScopes.get(chat));
+        const scope = await this.#workspaceScope(value.workspace_scope ?? header?.metadata.workspace_scope ?? this.#draftScopes.get(chat), authenticatedWebui);
         if (!scope) throw new GatewayWorkspaceError(501, 'chat workspace selection is not implemented');
         if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
         if (header) {
-          const current = await this.#workspaceScope(header.metadata.workspace_scope);
+          const current = await this.#workspaceScope(header.metadata.workspace_scope, authenticatedWebui);
           if (current?.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
           await this.#state.updateMetadata(key, { workspace_scope: scope.metadata() }, { expectedGeneration: header.generation }); await this.#media?.revokeSession(key);
         } else { if (!this.#draftScopes.has(chat) && this.#draftScopes.size >= 256) throw new GatewayReadError(503, 'staged chat capacity exceeded'); this.#draftScopes.delete(chat); this.#draftScopes.set(chat, scope.metadata()); }
@@ -251,7 +253,7 @@ export class GatewayChat {
     if (Object.keys(value).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'media', 'locale', 'workspace_scope', 'session_mentions', 'quoted_context'].includes(name))) throw new GatewayReadError(501, 'message options are not implemented');
     if (value.session_mentions !== undefined && (!authenticatedWebui || value.webui !== true || !this.#sessionAccess)) throw new GatewayReadError(authenticatedWebui && value.webui === true ? 501 : 403, authenticatedWebui && value.webui === true ? 'session reference owner is not implemented' : 'session references require an authenticated WebUI presentation');
     if (value.quoted_context !== undefined && (!authenticatedWebui || value.webui !== true)) throw new GatewayReadError(403, 'quoted context requires an authenticated WebUI presentation');
-    const requestedScope = value.workspace_scope === undefined ? undefined : await this.#workspaceScope(value.workspace_scope);
+    const requestedScope = value.workspace_scope === undefined ? undefined : await this.#workspaceScope(value.workspace_scope, authenticatedWebui);
     if (value.locale !== undefined && (typeof value.locale !== 'string' || !value.locale || value.locale.length > 64)) throw new GatewayReadError(400, 'invalid command locale');
     const attachments = parseGatewayMessageAttachments(value.media);
     if (attachments.length) {
@@ -275,7 +277,7 @@ export class GatewayChat {
     if (this.#inputs.get(chat)?.some(entry => entry.turn === turn) || this.#compacts.get(chat)?.some(entry => entry.turn === turn) || this.#priority.has(`${chat}\0${turn}`) || this.#activeTurns.get(chat) === turn) throw new GatewayReadError(409, 'turn_id is already being admitted');
     let command: GatewayCommandRequest | InvalidMediaCommand | null = gatewayCommandRequest(value.content);
     if (command && attachments.length && command.kind !== 'status') {
-      const header = await this.#state.readHeader(key), scope = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat));
+      const header = await this.#state.readHeader(key), scope = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat), authenticatedWebui);
       const paths: string[] = [];
       for (const item of attachments) {
         if (item.path !== undefined) { if (!scope || !this.#localAttachments) throw new GatewayReadError(503, 'attachment workspace owner unavailable'); paths.push((await this.#localAttachments.inspect(peer, null, item.path, async () => ({ scope, generation: header?.generation ?? null }))).path); }
@@ -342,7 +344,7 @@ export class GatewayChat {
       try {
         const header = await this.#state.readHeader(key, signal);
         if (header && (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
-        const scope = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat));
+        const scope = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat), authenticatedWebui);
         if (requestedScope && scope && requestedScope.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
         const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT 1 FROM history_entries WHERE session_key=? AND (json_extract(record,'$.turn_id')=? OR json_extract(record,'$.content.input_id')=?) LIMIT 1", [key, turn, `user:${turn}`]), signal); if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
         const mentions = rawMentions === null ? [] : await this.#sessionAccess!.normalizeMentions(rawMentions, key, signal); signal.throwIfAborted();
@@ -374,7 +376,7 @@ export class GatewayChat {
     try {
       const header = await this.#state.readHeader(key, signal);
       if (header && (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
-      const scope = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat));
+      const scope = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat), authenticatedWebui);
       if (requestedScope && scope && requestedScope.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
       const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT 1 FROM history_entries WHERE session_key=? AND json_extract(record,'$.turn_id')=? LIMIT 1", [key, turn]), signal);
       if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
@@ -402,7 +404,7 @@ export class GatewayChat {
     query.task = (async () => {
       const existing = await this.#state.read(key, signal);
       if (existing && (!existing.policy.persist || existing.metadata.session_type !== undefined && existing.metadata.session_type !== 'conversation' || existing.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
-      const scope = await this.#workspaceScope(existing ? existing.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat));
+      const scope = await this.#workspaceScope(existing ? existing.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat), authenticatedWebui);
       if (requestedScope && scope && requestedScope.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
       const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT 1 FROM history_entries WHERE session_key=? AND (json_extract(record,'$.turn_id')=? OR json_extract(record,'$.content.input_id')=?) LIMIT 1", [key, turn, `user:${turn}`]), signal);
       if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
@@ -425,7 +427,7 @@ export class GatewayChat {
     signal.throwIfAborted(); const existing = await this.#state.read(key, signal);
     if (existing && (!existing.policy.persist || existing.metadata.session_type !== undefined && existing.metadata.session_type !== 'conversation' || existing.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
     if (existing && (existing.metadata.pending_user_turn || existing.metadata.runtime_checkpoint)) throw new GatewayReadError(501, 'model command during recovery is not implemented');
-    const scope = await this.#workspaceScope(existing ? existing.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat));
+    const scope = await this.#workspaceScope(existing ? existing.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat), authenticatedWebui);
     if (requestedScope && scope && requestedScope.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
     const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT 1 FROM history_entries WHERE session_key=? AND (json_extract(record,'$.turn_id')=? OR json_extract(record,'$.content.input_id')=?) LIMIT 1", [key, turn, `user:${turn}`]), signal);
     if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
@@ -450,7 +452,7 @@ export class GatewayChat {
     if (signal.aborted) throw new GatewayReadError(409, 'chat turn cancelled before admission');
     const header = await this.#state.readHeader(key), staged = this.#draftScopes.get(chat);
     if (header && (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft && !authenticatedWebui)) throw new GatewayReadError(404, 'session not found');
-    const selected = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? staged);
+    const selected = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? staged, authenticatedWebui);
     if (requestedScope && selected && requestedScope.projectPath !== selected.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
     const mentions = presentation.sessionMentions === null ? [] : await this.#sessionAccess!.normalizeMentions(presentation.sessionMentions, key, signal);
     const locals: StagedAttachment[] = [];
@@ -469,7 +471,7 @@ export class GatewayChat {
     const session = await this.#state.get(key);
     if (!session.policy.persist || session.metadata.session_type !== undefined && session.metadata.session_type !== 'conversation' || session.metadata._webui_preset_draft && !authenticatedWebui) throw new GatewayReadError(404, 'session not found');
     delete session.metadata._webui_preset_draft;
-    const scope = await this.#workspaceScope(session.metadata.workspace_scope ?? selected?.metadata() ?? staged); if (scope) session.metadata.workspace_scope = scope.metadata();
+    const scope = await this.#workspaceScope(session.metadata.workspace_scope ?? selected?.metadata() ?? staged, authenticatedWebui); if (scope) session.metadata.workspace_scope = scope.metadata();
     const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT 1 FROM history_entries WHERE session_key=? AND (json_extract(record,'$.turn_id')=? OR json_extract(record,'$.content.input_id')=?) LIMIT 1", [key, turn, `user:${turn}`]));
     if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
     if (signal.aborted) throw new GatewayReadError(409, 'chat turn cancelled before admission');

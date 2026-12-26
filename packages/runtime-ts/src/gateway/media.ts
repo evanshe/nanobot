@@ -33,13 +33,13 @@ const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}
 const remove = async (path: string) => unlink(path).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; });
 /** Session-owned uploads: generation-bound data URLs and explicitly revoked private files. */
 export class GatewayMedia {
-  readonly #localAttachments?: GatewayLocalAttachments; readonly #root: string; readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #secret = randomBytes(32);
+  readonly #authorizeRead?: (path: string) => Promise<void>; readonly #localAttachments?: GatewayLocalAttachments; readonly #root: string; readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #secret = randomBytes(32);
   readonly #private = new Map<string, PrivateMedia>(); #privateReserved = 0;
   readonly #issued = new Map<string, { key: string; expires: number }>(); readonly #now: () => number; readonly #ttl: number; readonly #controllers = new Map<AbortController, string>();
   readonly #tasks = new Map<Promise<unknown>, string | undefined>(); #closed = false;
   #track<T>(task: Promise<T>, key?: string): Promise<T> { this.#tasks.set(task, key); void task.finally(() => this.#tasks.delete(task)).catch(() => {}); return task; }
-  private constructor(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { now?: () => number; ttlSeconds?: number; localAttachments?: GatewayLocalAttachments }) { this.#localAttachments = options.localAttachments; this.#root = root; this.#state = state; this.#defaults = { ...defaults }; this.#now = options.now ?? (() => performance.now() / 1000); this.#ttl = options.ttlSeconds ?? 300; if (!Number.isFinite(this.#ttl) || this.#ttl <= 0) throw new RangeError('invalid media URL lifetime'); }
-  static async create(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { now?: () => number; ttlSeconds?: number; localAttachments?: GatewayLocalAttachments } = {}): Promise<GatewayMedia> {
+  private constructor(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { authorizeRead?: (path: string) => Promise<void>; now?: () => number; ttlSeconds?: number; localAttachments?: GatewayLocalAttachments }) { this.#authorizeRead = options.authorizeRead; this.#localAttachments = options.localAttachments; this.#root = root; this.#state = state; this.#defaults = { ...defaults }; this.#now = options.now ?? (() => performance.now() / 1000); this.#ttl = options.ttlSeconds ?? 300; if (!Number.isFinite(this.#ttl) || this.#ttl <= 0) throw new RangeError('invalid media URL lifetime'); }
+  static async create(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { authorizeRead?: (path: string) => Promise<void>; now?: () => number; ttlSeconds?: number; localAttachments?: GatewayLocalAttachments } = {}): Promise<GatewayMedia> {
     await mkdir(root, { recursive: true, mode: 0o700 }); const path = await realpath(root), journal = join(path, '.pending-media'); await mkdir(journal, { recursive: true, mode: 0o700 });
     let retainedFiles: Set<string> | undefined;
     let scanned = 0; for await (const marker of await opendir(journal)) {
@@ -197,7 +197,8 @@ export class GatewayMedia {
     if (this.#closed || !this.#issued.has(payload)) throw denied();
     const controller = new AbortController(), abort = () => controller.abort(); this.#controllers.set(controller, raw.key); response.once('close', abort);
     let file; try {
-      file = await open(join(this.#root, raw.id + '.bin'), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); const info = await file.stat(); if (!info.isFile() || info.size !== value.size || this.#closed || !this.#issued.has(payload) || this.#now() > this.#issued.get(payload)!.expires) throw denied();
+      const path = join(this.#root, raw.id + '.bin'); await this.#authorizeRead?.(path);
+      file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); const info = await file.stat(); if (!info.isFile() || info.nlink !== 1 || info.size !== value.size || this.#closed || !this.#issued.has(payload) || this.#now() > this.#issued.get(payload)!.expires) throw denied();
       response.strictContentLength = true; response.writeHead(200, { 'Content-Type': value.mime, 'Content-Length': value.size, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Referrer-Policy': 'no-referrer', 'Content-Disposition': `${value.mime.startsWith('image/') || value.mime.startsWith('video/') ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(value.name)}` });
       const stream = file.createReadStream({ autoClose: false, signal: controller.signal, start: 0, end: value.size - 1 });
       for await (const chunk of stream) { controller.signal.throwIfAborted(); if (!response.write(chunk)) await once(response, 'drain', { signal: controller.signal }); } response.end();
