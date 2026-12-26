@@ -350,5 +350,25 @@
     "apps",
     "tool",
     "tools"
+  ],
+  "catalog_sources": [
+    [
+      "harness",
+      "https://hkuds.github.io/CLI-Anything/registry.json",
+      "https://raw.githubusercontent.com/HKUDS/CLI-Anything/main",
+      true
+    ],
+    [
+      "public",
+      "https://hkuds.github.io/CLI-Anything/public_registry.json",
+      "https://raw.githubusercontent.com/HKUDS/CLI-Anything/main",
+      true
+    ],
+    [
+      "extensions",
+      "https://raw.githubusercontent.com/Re-bin/nanobot-extension/main/registry.json",
+      "https://raw.githubusercontent.com/Re-bin/nanobot-extension/main",
+      false
+    ]
   ]
 }

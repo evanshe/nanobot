@@ -43,10 +43,10 @@ async function available(entry: string, environment: Readonly<Record<string, str
   return false;
 }
 /** Saved installation records only: never installs or executes an app. */
-export async function settingsCliApps(config: Configuration, query: URLSearchParams, environment: Readonly<Record<string, string | undefined>>): Promise<ConfigObject> {
+export async function settingsCliApps(config: Configuration, query: URLSearchParams, environment: Readonly<Record<string, string | undefined>>, options: { refresh?: () => boolean } = {}): Promise<ConfigObject> {
   const installedOnly = ['1', 'true', 'yes'].includes((query.get('installed_only') ?? '').toLowerCase());
   const records = await installed(config), catalog = await cachedApps(config), cached = catalog.apps, names = Object.keys(records).sort(compareNames); if (names.length > 256) throw new GatewayReadError(413, 'CLI app read exceeds configured entry limit');
-  if (!installedOnly && !catalog.fresh) throw new GatewayReadError(501, 'CLI catalog refresh is not implemented');
+  if (!installedOnly && !catalog.fresh && !options.refresh) throw new GatewayReadError(501, 'CLI catalog refresh is not implemented');
   const installedView = installedOnly || cached.size === 0 && names.length > 0, entries: [string, ConfigObject, boolean][] = [];
   if (installedView) for (const name of names) { const record = records[name]; if (!object(record)) throw unsupported(); const template = cached.get(name.toLowerCase()) ?? {}, entry: ConfigObject = { ...record }; for (const key of ['display_name', 'category', 'description', 'requires', 'logo_url', 'brand_color']) if (template[key]) entry[key] = template[key]; entries.push([name, entry, true]); }
   else for (const value of cached.values()) { if (typeof value.name !== 'string') throw unsupported(); const manager = String(value.package_manager || '').toLowerCase(), requested = String(value.install_strategy || '').toLowerCase(); let strategy: string; if (manager === 'bundled' || requested === 'bundled') strategy = 'bundled'; else if (['npm', 'brew', 'uv', 'pip'].includes(manager)) strategy = manager; else if (value.npm_package) strategy = 'npm'; else { if (value.install_cmd) throw unsupported(); strategy = 'unsupported'; } entries.push([value.name, { ...value, strategy, source: value._source || 'harness' }, Object.hasOwn(records, value.name)]); }
@@ -60,5 +60,5 @@ export async function settingsCliApps(config: Configuration, query: URLSearchPar
     rows.push({ name, display_name: display, category, description, requires: String(entry.requires || ''), source, entry_point: entryPoint, install_supported: supported, installed: isInstalled, available: found, status: isInstalled ? found ? 'installed' : 'missing' : !supported ? 'unsupported' : found ? 'available' : 'not_installed', logo_url: logo, brand_color: color, skill_installed: canonicalPresent || legacyPresent, manifest });
   }
   if (!installedView) rows.sort((a, b) => compareNames(String(a.category), String(b.category)) || compareNames(String(a.display_name).toLowerCase(), String(b.display_name).toLowerCase()));
-  return { apps: rows, installed_count: rows.filter(row => row.installed === true).length, catalog_updated_at: installedView ? null : catalog.updated, ...(!installedOnly ? { catalog_refresh_pending: false } : {}) };
+  return { apps: rows, installed_count: rows.filter(row => row.installed === true).length, catalog_updated_at: installedView ? null : catalog.updated, ...(!installedOnly ? { catalog_refresh_pending: !catalog.fresh && options.refresh ? options.refresh() : false } : {}) };
 }
