@@ -1,0 +1,13 @@
+import { object } from '../config/decoder.ts';
+import features from './feature-catalog.json' with { type: 'json' };
+export type GatewayInstallation = Readonly<{ schema_version: 1; version: string; python_version: string; python_executable_sha256: string; supported_tags: readonly string[]; pip_available: boolean; uv_available: boolean; feature_support: Readonly<Record<string, boolean>>; update_channel: Readonly<{ schema_version: 1; channel: 'stable' | 'preview'; revision: number }> }>;
+/** An immutable launch-time observation of the actual owning installation, never an HTTP/config DTO. */
+export function gatewayInstallation(raw: unknown, version: string): GatewayInstallation {
+  const fail = () => { throw new TypeError('a complete same-version owning installation snapshot is required'); };
+  const keys = ['schema_version', 'version', 'python_version', 'python_executable_sha256', 'supported_tags', 'pip_available', 'uv_available', 'feature_support', 'update_channel'];
+  if (!object(raw) || Object.keys(raw).length !== keys.length || !keys.every(key => Object.hasOwn(raw, key)) || raw.schema_version !== 1 || raw.version !== version || typeof raw.python_version !== 'string' || !/^\d+\.\d+\.\d+$/.test(raw.python_version) || typeof raw.python_executable_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(raw.python_executable_sha256) || typeof raw.pip_available !== 'boolean' || typeof raw.uv_available !== 'boolean') return fail();
+  const tags = raw.supported_tags; if (!Array.isArray(tags) || !tags.length || tags.length > 2048 || !tags.every(tag => typeof tag === 'string' && tag.length <= 200 && /^[a-z0-9_.]+-[a-z0-9_.]+-[a-z0-9_.]+$/.test(tag))) return fail();
+  const support = raw.feature_support; if (!object(support) || Object.keys(support).length !== features.length || !features.every(feature => typeof support[feature.row.name] === 'boolean')) return fail();
+  const channel = raw.update_channel; if (!object(channel) || Object.keys(channel).length !== 3 || channel.schema_version !== 1 || !['stable', 'preview'].includes(String(channel.channel)) || typeof channel.revision !== 'number' || !Number.isSafeInteger(channel.revision) || channel.revision < 0) return fail();
+  return Object.freeze({ schema_version: 1, version, python_version: raw.python_version, python_executable_sha256: raw.python_executable_sha256, supported_tags: Object.freeze([...new Set(tags as string[])]), pip_available: raw.pip_available, uv_available: raw.uv_available, feature_support: Object.freeze({ ...support } as Record<string, boolean>), update_channel: Object.freeze({ schema_version: 1, channel: channel.channel as 'stable' | 'preview', revision: channel.revision }) });
+}

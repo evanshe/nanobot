@@ -112,6 +112,10 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.pairing()); return;
         }
+        if (parsed.pathname === '/api/settings/nanobot-features') {
+          if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
+          jsonResponse(response, 200, await options.settings.features()); return;
+        }
         if (parsed.pathname === '/api/settings/cli-apps') {
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.cliApps(parsed.searchParams)); return;
@@ -180,5 +184,6 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('gateway listener has no TCP address'); }
   url = `http://127.0.0.1:${address.port}`;
-  return { url, identity, credentials, async close() { closing = true; credentials.clear(); const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await sockets.close(); server.closeAllConnections(); const resources = await Promise.allSettled([options.chat?.close(), options.sidebar?.drain(), options.workspaces?.drain(), options.attachments?.close(), options.media?.close(), options.localAttachments?.close(), options.skills?.drain(), options.settings?.drain(), options.previews?.close(), options.transcription?.close()]); await stopped; for (const result of resources) if (result.status === 'rejected') throw result.reason; } };
+  options.settings?.setWebsocketRunning(true);
+  return { url, identity, credentials, async close() { closing = true; options.settings?.setWebsocketRunning(false); credentials.clear(); const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await sockets.close(); server.closeAllConnections(); const resources = await Promise.allSettled([options.chat?.close(), options.sidebar?.drain(), options.workspaces?.drain(), options.attachments?.close(), options.media?.close(), options.localAttachments?.close(), options.skills?.drain(), options.settings?.drain(), options.previews?.close(), options.transcription?.close()]); await stopped; for (const result of resources) if (result.status === 'rejected') throw result.reason; } };
 }

@@ -69,12 +69,18 @@ async def main():
     workspace = root / "workspace"
     workspace.mkdir(mode=0o700, exist_ok=True)
     config_path = root / "config.json"
-    if args.get("mcpConfiguration"):
+    if args.get("mcpConfiguration") or args.get("installationMetadata"):
         from nanobot.config.home import set_home_path
         from nanobot.config.loader import set_config_path
 
         set_home_path(root)
         set_config_path(config_path)
+    if args.get("cliCatalogSources"):
+        from nanobot.apps.cli.service import _CATALOG_SOURCES
+
+        sources = tuple((name, url, raw, required) for (name, _, raw, required), url in zip(_CATALOG_SOURCES, args["cliCatalogSources"], strict=True))
+        assert all(urlsplit(url).scheme == "http" and urlsplit(url).hostname == "127.0.0.1" for _, url, _, _ in sources)
+        network_guards.enter_context(patch("nanobot.apps.cli.service._CATALOG_SOURCES", sources))
     config = Config.model_validate({
         "agents": {"defaults": {"workspace": str(workspace), "model": "synthetic-model"}},
         "modelPresets": args.get("modelPresets", {}),

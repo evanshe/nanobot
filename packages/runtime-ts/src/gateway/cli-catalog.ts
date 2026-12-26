@@ -1,3 +1,4 @@
+import type { GatewayInstallation } from './installation.ts';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { object } from '../config/decoder.ts';
@@ -24,16 +25,16 @@ class CatalogPolicy extends OutboundNetworkPolicy {
 }
 /** One instance-owned, throttled read-only metadata fetch; never invokes package managers or apps. */
 export class GatewayCliCatalog {
-  readonly #configuration: GatewayConfiguration; readonly #sources: readonly string[]; readonly #http: ScopedHttpClient;
+  readonly #installation?: GatewayInstallation; readonly #configuration: GatewayConfiguration; readonly #sources: readonly string[]; readonly #http: ScopedHttpClient;
   #active: Promise<void> | undefined; #lastStarted = -Infinity; #closed = false;
-  constructor(configuration: GatewayConfiguration, options: GatewayCliCatalogOptions) {
+  constructor(configuration: GatewayConfiguration, options: GatewayCliCatalogOptions & { installation?: GatewayInstallation }) {
     if (options.sources.length !== defaults.length) throw new TypeError('all three CLI metadata sources are required');
     const sources = options.sources.map((raw, index) => { const url = new URL(raw); if (raw !== defaults[index] && (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password || url.search || url.hash)) throw new TypeError('CLI metadata requires its installed URL or an explicit loopback fixture'); return url.href; });
-    this.#configuration = configuration; this.#sources = Object.freeze(sources); this.#http = new ScopedHttpClient(new CatalogPolicy(sources));
+    this.#installation = options.installation; this.#configuration = configuration; this.#sources = Object.freeze(sources); this.#http = new ScopedHttpClient(new CatalogPolicy(sources));
   }
   read(query: URLSearchParams): Promise<ConfigObject> {
     if (this.#closed) throw new Error('CLI catalogue is closed'); const captured = new URLSearchParams(query);
-    return this.#configuration.run(config => settingsCliApps(config, captured, this.#configuration.environment, { refresh: () => this.#start() }));
+    return this.#configuration.run(config => settingsCliApps(config, captured, this.#configuration.environment, { installation: this.#installation, refresh: () => this.#start() }));
   }
   #start(): boolean {
     if (this.#closed) return false; if (this.#active) return true;
