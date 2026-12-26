@@ -7,7 +7,7 @@ import { GatewayReadError } from '../src/gateway/reads.ts';
 import type { ChatPeer } from '../src/gateway/chat.ts';
 import type { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
 export async function startInternalWebUIBridge(runtime: Awaited<ReturnType<typeof startIsolatedDevelopmentGateway>>) {
-  let url = '', closed = false; const observed = new Set<string>(); const disconnects = new Set<Promise<void>>(), sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
+  let url = '', closed = false; const observed = new Set<string>(); const disconnects = new Set<Promise<void>>(), sockets = new WebSocketServer({ noServer: true, maxPayload: runtime.internal.maximumMessageBytes, perMessageDeflate: false });
   const server = createServer((incoming, outgoing) => {
     const target = new URL(runtime.gateway.url), path = new URL(incoming.url ?? '/', 'http://fixture.invalid'); target.pathname = path.pathname; target.search = path.search; observed.add(path.pathname);
     const upstream = proxyRequest(target, { method: incoming.method, headers: { ...incoming.headers, host: target.host } }, response => {

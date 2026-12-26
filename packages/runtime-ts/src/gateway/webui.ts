@@ -1,3 +1,4 @@
+import type { GatewayTranscription } from './transcription.ts';
 import type { GatewayLocalAttachments, AttachmentScopeReader } from './local-attachments.ts';
 import { object } from '../config/decoder.ts';
 import type { GatewayFilePreviews } from './file-preview.ts';
@@ -8,9 +9,9 @@ import type { ConfigObject } from '../config/decoder.ts';
 import { GatewayReadError } from './reads.ts';
 /** Internal authenticated composition only; deliberately absent from public socket admission. */
 export class GatewayWebUI {
-  readonly #localAttachments?: GatewayLocalAttachments; readonly #previews?: GatewayFilePreviews; readonly #chat: GatewayChat; readonly #temporary: GatewayTemporaryChats; readonly #mutations: GatewayMutations;
+  readonly #transcription?: GatewayTranscription; readonly #localAttachments?: GatewayLocalAttachments; readonly #previews?: GatewayFilePreviews; readonly #chat: GatewayChat; readonly #temporary: GatewayTemporaryChats; readonly #mutations: GatewayMutations;
   readonly #retired = new WeakSet<ChatPeer>(); readonly #pending = new Set<Promise<void>>(); #closing: Promise<void> | undefined;
-  constructor(owners: { chat: GatewayChat; temporary: GatewayTemporaryChats; mutations: GatewayMutations; previews?: GatewayFilePreviews; localAttachments?: GatewayLocalAttachments }) { this.#localAttachments = owners.localAttachments; this.#previews = owners.previews; this.#chat = owners.chat; this.#temporary = owners.temporary; this.#mutations = owners.mutations; }
+  constructor(owners: { transcription?: GatewayTranscription; chat: GatewayChat; temporary: GatewayTemporaryChats; mutations: GatewayMutations; previews?: GatewayFilePreviews; localAttachments?: GatewayLocalAttachments }) { this.#transcription = owners.transcription; this.#localAttachments = owners.localAttachments; this.#previews = owners.previews; this.#chat = owners.chat; this.#temporary = owners.temporary; this.#mutations = owners.mutations; }
   connect(authenticated: boolean, peer: ChatPeer): void { if (!authenticated) throw new GatewayReadError(403, 'access_denied'); if (this.#closing || this.#retired.has(peer)) throw new GatewayReadError(503, 'WebUI owner is closing'); this.#chat.connect(peer); }
   dispatch(authenticatedWebui: boolean, peer: ChatPeer, client: string, fallback: string, frame: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<void> {
     const task = this.#dispatch(authenticatedWebui, peer, client, fallback, frame, authority); this.#pending.add(task); void task.finally(() => this.#pending.delete(task)).catch(() => {}); return task;
@@ -19,6 +20,7 @@ export class GatewayWebUI {
     if (!authenticated) throw new GatewayReadError(403, 'access_denied');
     if (this.#closing || this.#retired.has(peer)) throw new GatewayReadError(503, 'WebUI owner is closing');
     this.#chat.connect(peer);
+    if (frame.type === 'transcribe_audio' && this.#transcription) { await this.#transcription.dispatch(peer, frame); return; }
     if (frame.type === 'webui_request' && frame.action === 'attachment.inspect') { await this.#inspect(peer, frame); return; }
     if (frame.type === 'webui_request' && frame.action === 'temporary_chat.file_preview') { await this.#preview(peer, frame); return; }
     if (frame.type === 'webui_request') { peer.send(await this.#mutations.request(true, frame, { ...authority, peer })); return; }
@@ -51,8 +53,8 @@ export class GatewayWebUI {
       this.#temporary.authorize(peer, payload.chat_id); if (!this.#closing && !this.#retired.has(peer)) peer.send({ event: 'webui_response', request_id: id, ok: true, result });
     } catch (error) { if (!this.#closing && !this.#retired.has(peer)) peer.send({ event: 'webui_response', request_id: id, ok: false, error: { status: error instanceof GatewayReadError ? error.status : 500, message: error instanceof GatewayReadError ? error.message : 'file preview failed' } }); }
   }
-  async disconnect(peer: ChatPeer): Promise<void> { this.#retired.add(peer); this.#chat.detach(peer); await Promise.all([this.#temporary.disconnect(peer), this.#localAttachments?.revokeOwner(peer)]); }
+  async disconnect(peer: ChatPeer): Promise<void> { this.#retired.add(peer); this.#chat.detach(peer); await Promise.all([this.#temporary.disconnect(peer), this.#localAttachments?.revokeOwner(peer), this.#transcription?.disconnect(peer)]); }
   close(): Promise<void> {
-    this.#closing ??= (async () => { const results = await Promise.allSettled([this.#chat.close(), this.#temporary.close(), this.#localAttachments?.close()]); await Promise.allSettled([...this.#pending]); await this.#mutations.drain(); for (const result of results) if (result.status === 'rejected') throw result.reason; })(); return this.#closing;
+    this.#closing ??= (async () => { const results = await Promise.allSettled([this.#chat.close(), this.#temporary.close(), this.#localAttachments?.close(), this.#transcription?.close()]); await Promise.allSettled([...this.#pending]); await this.#mutations.drain(); for (const result of results) if (result.status === 'rejected') throw result.reason; })(); return this.#closing;
   }
 }

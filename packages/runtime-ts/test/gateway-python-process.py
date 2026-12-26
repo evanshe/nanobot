@@ -72,6 +72,8 @@ async def main():
     config = Config.model_validate({
         "agents": {"defaults": {"workspace": str(workspace), "model": "synthetic-model"}},
         "modelPresets": args.get("modelPresets", {}),
+        "providers": args.get("providers", {}),
+        "transcription": args.get("transcription", {}),
         "tools": {"restrictToWorkspace": True},
         "channels": {"websocket": {"enabled": True, "host": "127.0.0.1", "port": 0, "path": "/ws", "tokenIssuePath": "/auth/token", "tokenIssueSecret": args["secret"], "websocketRequiresToken": True}},
     })

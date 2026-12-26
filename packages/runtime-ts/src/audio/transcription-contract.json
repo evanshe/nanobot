@@ -1,0 +1,163 @@
+{
+  "providers": [
+    {
+      "name": "groq",
+      "aliases": [],
+      "default_model": "whisper-large-v3",
+      "config_key": "groq",
+      "default_api_base": "https://api.groq.com/openai/v1",
+      "env_keys": [
+        "GROQ_API_KEY"
+      ],
+      "protocol": "multipart",
+      "base_env": "GROQ_BASE_URL",
+      "default_url": "https://api.groq.com/openai/v1/audio/transcriptions"
+    },
+    {
+      "name": "openai",
+      "aliases": [],
+      "default_model": "whisper-1",
+      "config_key": "openai",
+      "default_api_base": "",
+      "env_keys": [
+        "OPENAI_API_KEY"
+      ],
+      "protocol": "multipart",
+      "base_env": "OPENAI_TRANSCRIPTION_BASE_URL",
+      "default_url": "https://api.openai.com/v1/audio/transcriptions"
+    },
+    {
+      "name": "openrouter",
+      "aliases": [],
+      "default_model": "openai/whisper-1",
+      "config_key": "openrouter",
+      "default_api_base": "https://openrouter.ai/api/v1",
+      "env_keys": [
+        "OPENROUTER_API_KEY"
+      ],
+      "protocol": "json",
+      "base_env": "OPENROUTER_BASE_URL",
+      "default_url": "https://openrouter.ai/api/v1/audio/transcriptions"
+    },
+    {
+      "name": "xiaomi_mimo",
+      "aliases": [
+        "mimo",
+        "xiaomi"
+      ],
+      "default_model": "mimo-v2.5-asr",
+      "config_key": "xiaomiMimo",
+      "default_api_base": "https://api.xiaomimimo.com/v1",
+      "env_keys": [
+        "XIAOMIMIMO_API_KEY"
+      ],
+      "protocol": "chat",
+      "base_env": "MIMO_API_BASE",
+      "default_url": "https://api.xiaomimimo.com/v1/chat/completions"
+    },
+    {
+      "name": "stepfun",
+      "aliases": [],
+      "default_model": "stepaudio-2.5-asr",
+      "config_key": "stepfun",
+      "default_api_base": "https://api.stepfun.com/v1",
+      "env_keys": [
+        "STEPFUN_API_KEY"
+      ],
+      "protocol": "sse",
+      "base_env": "",
+      "default_url": "https://api.stepfun.com/v1/audio/asr/sse"
+    },
+    {
+      "name": "assemblyai",
+      "aliases": [],
+      "default_model": "universal-3-pro,universal-2",
+      "config_key": "assemblyai",
+      "default_api_base": "https://api.assemblyai.com/v2",
+      "env_keys": [
+        "ASSEMBLYAI_API_KEY"
+      ],
+      "protocol": "poll",
+      "base_env": "ASSEMBLYAI_BASE_URL",
+      "default_url": "https://api.assemblyai.com/v2/transcript"
+    },
+    {
+      "name": "siliconflow",
+      "aliases": [
+        "silicon"
+      ],
+      "default_model": "FunAudioLLM/SenseVoiceSmall",
+      "config_key": "siliconflow",
+      "default_api_base": "https://api.siliconflow.cn/v1",
+      "env_keys": [
+        "SILICONFLOW_API_KEY",
+        "OPENAI_API_KEY"
+      ],
+      "protocol": "multipart",
+      "base_env": "OPENAI_TRANSCRIPTION_BASE_URL",
+      "default_url": "https://api.openai.com/v1/audio/transcriptions"
+    }
+  ],
+  "mimes": {
+    "audio/aac": {
+      "extension": ".aac",
+      "request_mime": "audio/aac",
+      "format": "aac",
+      "stepfun_format": "wav"
+    },
+    "audio/flac": {
+      "extension": ".flac",
+      "request_mime": "audio/flac",
+      "format": "flac",
+      "stepfun_format": "wav"
+    },
+    "audio/m4a": {
+      "extension": ".bin",
+      "request_mime": "application/octet-stream",
+      "format": "bin",
+      "stepfun_format": "wav"
+    },
+    "audio/mp4": {
+      "extension": ".m4a",
+      "request_mime": "audio/mp4",
+      "format": "m4a",
+      "stepfun_format": "wav"
+    },
+    "audio/mpeg": {
+      "extension": ".mp3",
+      "request_mime": "audio/mpeg",
+      "format": "mp3",
+      "stepfun_format": "mp3"
+    },
+    "audio/ogg": {
+      "extension": ".ogg",
+      "request_mime": "audio/ogg",
+      "format": "ogg",
+      "stepfun_format": "ogg"
+    },
+    "audio/wav": {
+      "extension": ".wav",
+      "request_mime": "audio/wav",
+      "format": "wav",
+      "stepfun_format": "wav"
+    },
+    "audio/webm": {
+      "extension": ".webm",
+      "request_mime": "audio/webm",
+      "format": "webm",
+      "stepfun_format": "wav"
+    },
+    "audio/x-m4a": {
+      "extension": ".m4a",
+      "request_mime": "audio/mp4",
+      "format": "m4a",
+      "stepfun_format": "wav"
+    },
+    "audio/x-wav": {
+      "extension": ".wav",
+      "request_mime": "audio/wav",
+      "format": "wav",
+      "stepfun_format": "wav"
+    }
+  }
+}

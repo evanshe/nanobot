@@ -1,3 +1,4 @@
+import type { GatewayTranscription } from './transcription.ts';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -9,9 +10,10 @@ import { GatewayReadError } from './reads.ts';
 import { object } from '../config/decoder.ts';
 
 /** Loopback development transport. No WebUI mutation authority is granted by ready. */
-export function bindGatewaySockets(server: Server, credentials: GatewayCredentials, identity: GatewayIdentity, chat?: GatewayChat, attachments?: GatewayAttachments): { close(): Promise<void> } {
+export function bindGatewaySockets(server: Server, credentials: GatewayCredentials, identity: GatewayIdentity, chat?: GatewayChat, attachments?: GatewayAttachments, transcription?: GatewayTranscription, maximumMessageBytes = 1024 * 1024): { close(): Promise<void> } {
+  if (!Number.isSafeInteger(maximumMessageBytes) || maximumMessageBytes < 1024 || maximumMessageBytes > 41943040) throw new RangeError('invalid WebSocket message limit');
   let closed = false;
-  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: maximumMessageBytes, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
     socket.on('error', () => {});
     const url = new URL(request.url ?? '/', 'http://gateway.invalid');
@@ -34,12 +36,13 @@ export function bindGatewaySockets(server: Server, credentials: GatewayCredentia
       try { upload = attachments?.issue(peer); } catch { connection.close(1013, 'upload capability unavailable'); return; }
       peer.send({ ...(upload ? { upload } : {}), event: 'ready', chat_id: fallback, client_id: client, ...(url.searchParams.get('terminal_protocol') === '1' ? { terminal: identity } : {}) });
       if (audience === 'client') chat?.attach(peer, fallback);
-      connection.once('close', () => { chat?.detach(peer); void attachments?.revoke(peer).catch(() => {}); });
+      connection.once('close', () => { chat?.detach(peer); void attachments?.revoke(peer).catch(() => {}); void transcription?.disconnect(peer).catch(() => {}); });
       connection.on('message', (data, binary) => {
         if (binary) { connection.close(1003, 'JSON text frames required'); return; }
         let value: unknown;
         try { value = JSON.parse(data.toString()); } catch { connection.send(JSON.stringify({ event: 'error', detail: 'invalid JSON envelope' })); return; }
         if (!object(value)) { peer.send({ event: 'error', detail: 'invalid JSON envelope' }); return; }
+        if (audience === 'client' && value.type === 'transcribe_audio' && transcription) { void transcription.dispatch(peer, value); return; }
         if (!chat || audience !== 'client') { peer.send({ event: 'error', detail: 'gateway action is not implemented' }); return; }
         void chat.dispatch(peer, client, fallback, value).catch(error => {
           peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'gateway chat failed', ...(typeof value.request_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.request_id) ? { request_id: value.request_id } : {}), ...(typeof value.turn_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.turn_id) ? { turn_id: value.turn_id } : {}) });
