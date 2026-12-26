@@ -52,7 +52,17 @@ export function canonicalTurns(key: string, messages: readonly ConfigObject[]): 
   return result;
 }
 export function canonicalDisplayFacts(key: string, messages: readonly ConfigObject[]): HistoryFact[] {
-  return canonicalTurns(key, messages).flatMap(turn => [turn.user, ...turn.answers.map(content => new HistoryFact('answer', content))]);
+  return messages.flatMap(message => {
+    if (message.role === 'user') return canonicalTurns(key, [message]).map(turn => turn.user);
+    if (message.role !== 'assistant' || hiddenHistory(message)) return [];
+    const publicMessage = publicHistoryMessage(message), text = typeof publicMessage.content === 'string' ? publicMessage.content : '';
+    const media = Array.isArray(publicMessage.media) ? publicMessage.media.filter((path): path is string => typeof path === 'string' && !!path) : [];
+    if (!text.trim() && !media.length) return [];
+    const content: ConfigObject = { text }; if (media.length) content.media = media;
+    if (publicMessage.response_input_ids !== undefined) content.response_input_ids = publicMessage.response_input_ids;
+    if (typeof publicMessage.latency_ms === 'number' && publicMessage.latency_ms >= 0) content.latency_ms = Math.trunc(publicMessage.latency_ms);
+    return [new HistoryFact('answer', content)];
+  });
 }
 function signature(entries: readonly [number, HistoryFact][]): string[] {
   const result: string[] = []; let stream = '';
@@ -128,12 +138,14 @@ export class HistoryBackfill {
     result = result.filter(([, fact]) => !['answer', 'answer_fragment', 'answer_segment'].includes(fact.kind));
     if (!terminal) return { entries: result, recovered: false };
     const [position, completion] = result.pop()!;
+    const occurrences = new Map<string, number>();
     const answers = matches[0].answers.map((content, index) => {
       const fact = new HistoryFact('answer', content, { turnId: completion.turnId, phase: completion.turnId ? 'answer' : null, createdAtMs: Math.max(0, completion.createdAtMs - matches[0].answers.length + index) });
       const raw: ConfigObject = { event: 'message', chat_id: this.#key.slice(10), ...content, created_at_ms: fact.createdAtMs, ...(fact.turnId ? { turn_id: fact.turnId, turn_phase: 'answer' } : {}) };
       const sorted = (value: Json): Json => Array.isArray(value) ? value.map(sorted) : object(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value;
       const digest = createHash('sha256').update(JSON.stringify(sorted(raw))).digest('hex').slice(0, 16);
-      identities.set(fact, `turn:${ordinal}:synthetic:${digest}:0`); return [position, fact] as [number, HistoryFact];
+      const occurrence = occurrences.get(digest) ?? 0; occurrences.set(digest, occurrence + 1);
+      identities.set(fact, `turn:${ordinal}:synthetic:${digest}:${occurrence}`); return [position, fact] as [number, HistoryFact];
     });
     const { transcript_incomplete: _marker, ...content } = completion.content;
     result.push(...answers, [position, new HistoryFact('completion', content, { turnId: completion.turnId, phase: completion.phase, sequence: completion.sequence, createdAtMs: completion.createdAtMs })]);

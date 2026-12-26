@@ -1,3 +1,4 @@
+import { canonicalDisplayFacts } from './history-backfill.ts';
 import type { GatewayLocalAttachments, AttachmentScopeGrant } from './local-attachments.ts';
 import type { SessionRecord } from '../session/records.ts';
 import { readSessionModelSelection, SessionModelSelectionError } from '../session/model-selection.ts';
@@ -18,7 +19,7 @@ import { RuntimeMaintenanceError } from '../bus/admission.ts';
 import { AgentLoopCancellation } from '../agent/loop.ts';
 import type { AgentLoop, AgentRuntime } from '../agent/loop.ts';
 import type { MessageBus, OutboundMessage } from '../bus/index.ts';
-import { HistoryFact, HistoryReader } from '../session/history.ts';
+import { HistoryFact } from '../session/history.ts';
 import { stripThink } from '../session/records.ts';
 import type { SessionState } from '../session/state.ts';
 import { projectToolValue } from './tool-events.ts';
@@ -202,12 +203,10 @@ export class GatewayChat {
       const key = `websocket:${source}`, header = await this.#state.readHeader(key);
       if (!header || !header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
       if (header.metadata._ts_gateway_media !== undefined) throw new GatewayReadError(501, 'media fork reference rebinding is not implemented');
-      const revision = await this.#state.snapshot(snapshot => new HistoryReader(snapshot, key).revision());
-      if (!revision || revision[1] < 0) throw new GatewayReadError(501, 'fork source display backfill is not implemented');
       let title = typeof value.title === 'string' ? value.title.trim().replace(/^(title|标题)\s*[:：]\s*/i, '').trim().replace(/^['"`“”‘’]+|['"`“”‘’]+$/g, '') : '';
       title = stripThink(title).replace(/\s+/gu, ' ').trim().replace(/[。.!！?？,，;；:]+$/u, '');
       const chars = [...title]; if (chars.length > 60) title = chars.slice(0, 59).join('').trimEnd() + '…';
-      const chat = randomUUID(), fork = await this.#state.fork(key, `websocket:${chat}`, Number(index), { title });
+      const chat = randomUUID(), fork = await this.#state.fork(key, `websocket:${chat}`, Number(index), { title, historyProjection: target => canonicalDisplayFacts(target.key, target.messages) });
       if (!fork) throw new GatewayReadError(400, 'invalid fork source or index');
       this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat, ...(request === undefined ? {} : { request_id: request }) }); return;
       } finally { this.#controls.delete(source); }

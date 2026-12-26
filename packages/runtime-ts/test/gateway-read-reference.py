@@ -19,6 +19,7 @@ with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
             args["key"], history=reader, limit=args.get("limit"),
             before=args.get("before"), after=args.get("after"),
             include_model_requests=args.get("include_model_requests", True),
+            active_turn_id=args.get("active_turn_id"), active_turn_started_at=args.get("active_turn_started_at"),
             session_messages=[json.loads(row["record"]) for row in db.execute("SELECT record FROM messages WHERE session_key=? ORDER BY position", [args["key"]])],
         )
 print(json.dumps(result))

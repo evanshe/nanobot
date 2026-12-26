@@ -198,7 +198,11 @@ export class GatewayReads {
         selected.push({ turn, events, start: firstPosition, end: endPosition, recovered: reconciled.recovered, incomplete: reconciled.entries.some(([, fact]) => fact.content.transcript_incomplete === true) }); records += entries.length; bytes += page.sourceBytes; const sourceEvents = entries.map(([, fact]) => ({ event: eventForKind[fact.kind], turn_id: fact.turnId, turn_phase: fact.phase, stream_id: fact.content.stream_id ?? '' })); count += Math.max(1, (partial ? sourceEvents : compactCompletedStreams(sourceEvents)).filter(event => event.event !== 'fork_marker').length);
         if (partial || count >= limit) break;
       }
-      if (!selected.length) throw new GatewayReadError(404, 'webui thread not found');
+      if (!selected.length) {
+        const generation = (await reader.revision())![0], running = this.#running?.(key, generation);
+        if (!running) throw new GatewayReadError(404, 'webui thread not found');
+        return { schemaVersion: 3, sessionKey: key, completed_turn_ids: [], has_pending_tool_calls: true, active_turn_id: running.turn, projection: 'events', events: [], workspace_scope: (await workspaceScopeFromMetadata(metadata, this.#defaults)).payload(), page: { before_cursor: null, has_more_before: false, after_cursor: null, has_more_after: false, loaded_event_count: 0, user_message_offset: 0 } };
+      }
       if (after === undefined) selected.reverse();
       const firstRef = selected[0], lastRef = selected.at(-1)!, first = firstRef.turn.ordinal, last = lastRef.turn.ordinal;
       const moreBefore = firstRef.start > 0 || first > 0, moreAfter = lastRef.end < lastRef.turn.recordCount || last + 1 < total;
