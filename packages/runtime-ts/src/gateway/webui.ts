@@ -22,7 +22,7 @@ export class GatewayWebUI {
     if (frame.type === 'webui_request' && frame.action === 'attachment.inspect') { await this.#inspect(peer, frame); return; }
     if (frame.type === 'webui_request' && frame.action === 'temporary_chat.file_preview') { await this.#preview(peer, frame); return; }
     if (frame.type === 'webui_request') { peer.send(await this.#mutations.request(true, frame, { ...authority, peer })); return; }
-    if (frame.type === 'discard_temporary_chat' && typeof frame.chat_id === 'string') { this.#temporary.authorize(peer, frame.chat_id); await this.#localAttachments?.revokeSession(`websocket:${frame.chat_id}`); }
+    if (frame.type === 'discard_temporary_chat' && typeof frame.chat_id === 'string') { this.#temporary.authorize(peer, frame.chat_id); }
     if (['new_temporary_chat', 'discard_temporary_chat'].includes(String(frame.type)) || typeof frame.chat_id === 'string' && this.#temporary.isTemporary(frame.chat_id)) { await this.#temporary.dispatch(peer, true, frame); return; }
     await this.#chat.dispatch(peer, client, fallback, frame, true);
   }

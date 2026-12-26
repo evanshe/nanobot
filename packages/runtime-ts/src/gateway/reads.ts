@@ -173,6 +173,13 @@ export class GatewayReads {
     if (query.has('after') && (query.has('before') || query.has('direction'))) throw new GatewayReadError(400, 'invalid navigation cursor');
     const before = query.has('before') ? decodeCursor(query.get('before')!) : undefined, after = query.has('after') ? decodeCursor(query.get('after')!) : undefined;
     const limit = Math.max(1, Math.min(1000, Number(rawLimit?.trim() || 160)));
+    // A transient owner has no SQL/display facts; expose only the current empty running shape.
+    const header = await this.#state.readHeader(key, signal);
+    if (header && !header.policy.persist) {
+      if (header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(404, 'webui thread not found');
+      const running = this.#running?.(key, header.generation); if (!running) throw new GatewayReadError(404, 'webui thread not found');
+      return { schemaVersion: 3, sessionKey: key, completed_turn_ids: [], has_pending_tool_calls: true, active_turn_id: running.turn, projection: 'events', events: [], workspace_scope: (await workspaceScopeFromMetadata(header.metadata, this.#defaults)).payload(), page: { before_cursor: null, has_more_before: false, after_cursor: null, has_more_after: false, loaded_event_count: 0, user_message_offset: 0 } };
+    }
     // Resolve metadata and history in the same read snapshot; never create a session on a read.
     return this.#state.snapshot(async snapshot => {
       const row = (await snapshot.all('SELECT metadata FROM sessions WHERE key=?', [key]))[0];

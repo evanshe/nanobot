@@ -71,8 +71,8 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   const localAttachments = new GatewayLocalAttachments({ home: roots.configRoot });
   let sessionCommands: GatewaySessionCommands | undefined, background: GatewayBackground | undefined, previews: GatewayFilePreviews | undefined, uploads: GatewayAttachments | undefined, media: GatewayMedia | undefined, chat: GatewayChat | undefined, gateway: GatewayHttp | undefined, webui: GatewayWebUI | undefined, starPrompt: GatewayStarPrompt | undefined, detachStar: (() => void) | undefined;
   const settle = async () => {
-    const outcomes: PromiseSettledResult<unknown>[] = await Promise.allSettled([webui?.close()]);
-    outcomes.push(...(gateway ? await Promise.allSettled([gateway.close(), background?.close()]) : await Promise.allSettled([chat?.close(), background?.close(), uploads?.close(), media?.close(), previews?.close(), localAttachments.close()])));
+    const outcomes: PromiseSettledResult<unknown>[] = await Promise.allSettled([webui?.close(), background?.close()]);
+    outcomes.push(...(gateway ? await Promise.allSettled([gateway.close()]) : await Promise.allSettled([chat?.close(), background?.close(), uploads?.close(), media?.close(), previews?.close(), localAttachments.close()])));
     outcomes.push(...await Promise.allSettled([sessionCommands?.close()]));
     detachStar?.(); outcomes.push(...await Promise.allSettled([starPrompt?.close(), loop.close(), provider.close(), ...additionalProviders.map(value => value.close())])); outcomes.push(...await Promise.allSettled([store.close()]));
     const errors = outcomes.filter((result): result is PromiseRejectedResult => result.status === 'rejected'); if (errors.length) throw new AggregateError(errors.map(result => result.reason), 'development gateway cleanup failed');
@@ -91,7 +91,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     const settings = await GatewaySettings.create(configuration, { background, version: options.version, workspaces, developmentRuntimeUpdates: true, developmentProviderUpdates: true, activeProviderKeys: ['openai'], developmentModelRuntime: modelRuntime, modelReferences: store.state, onRuntimeModelChanged: (model, modelPreset) => { bus.publishNowait({ kind: 'runtime_model_changed', model, modelPreset }); }, onModelReferencesRenamed: keys => chat!.notifyModelReferences(keys), modelCatalogBases: bindings.map(binding => binding.providerBase) }), mutations = new GatewayMutations(chat, { admission: bus.admission, sidebar, workspaces, skills, starPrompt, settings, hasAutomations: async () => false });
     previews = new GatewayFilePreviews(store.state, defaults, { mediaDirectory: join(roots.configRoot, 'media') });
     webui = new GatewayWebUI({ chat, temporary, mutations, previews, localAttachments });
-    gateway = await startGatewayHttp({ secret: options.secret, version: options.version, port: options.port, commands: helpCommands, chat, attachments: uploads, media, localAttachments, skills, reads: new GatewayReads(store.state, defaults, media, (key, generation) => chat!.runningTurn(key, generation)), sidebar, workspaces, settings, previews });
+    gateway = await startGatewayHttp({ secret: options.secret, version: options.version, port: options.port, commands: helpCommands, chat, attachments: uploads, media, localAttachments, skills, reads: new GatewayReads(store.state, defaults, media, (key, generation) => chat!.runningTurn(key, generation) ?? temporary.runningTurn(key, generation)), sidebar, workspaces, settings, previews });
     let closing: Promise<void> | undefined;
     return { gateway, roots, internal: { webui, attachments: uploads, background }, close() { closing ??= settle(); return closing; } };
   } catch (error) { await settle().catch(() => {}); throw error; }

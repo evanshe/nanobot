@@ -266,7 +266,7 @@ export class AgentLoop {
       const events = new EventSink(async (event, eventSignal) => { eventSignal?.throwIfAborted(); if (routable(event, message, options.enableStreaming === true)) await bus.publishEvent(event, message.channel, message.chatId, message.metadata); });
       const injectedEntries = new Map<string, InboxEntry>();
       const inject = async (): Promise<ConfigObject[]> => {
-        if (ephemeral || message.content.trimStart().startsWith('/')) return [];
+        if (options.ephemeral || message.content.trimStart().startsWith('/')) return [];
         const snapshot: InboxEntry[] = [];
         for (const entry of this.#inboxes.get(key) ?? []) {
           if (entry.started || entry.injected) continue;
