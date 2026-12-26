@@ -1,0 +1,60 @@
+{
+  "schema": [
+    "CREATE TABLE llm_calls (\n                id INTEGER PRIMARY KEY,\n                started_at_ms INTEGER NOT NULL,\n                duration_ms INTEGER NOT NULL,\n                provider TEXT NOT NULL,\n                model TEXT NOT NULL,\n                source TEXT NOT NULL,\n                stream INTEGER NOT NULL,\n                finish_reason TEXT NOT NULL,\n                input_tokens INTEGER,\n                output_tokens INTEGER,\n                total_tokens INTEGER,\n                cache_read_tokens INTEGER,\n                cache_write_tokens INTEGER,\n                reported_tokens INTEGER,\n                estimated_tokens INTEGER,\n                generation_ms INTEGER,\n                measured_output_tokens INTEGER,\n                ttft_ms INTEGER,\n                timed_requests INTEGER,\n                error_status_code INTEGER,\n                error_kind TEXT\n            )",
+    "CREATE INDEX llm_calls_provider_model_time_idx\n                ON llm_calls(provider, model, started_at_ms)",
+    "CREATE INDEX llm_calls_started_at_idx\n                ON llm_calls(started_at_ms)"
+  ],
+  "usage_fields": [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "cache_read_observed_input_tokens",
+    "cache_write_observed_input_tokens",
+    "cache_miss_tokens",
+    "cache_unknown_tokens",
+    "total_tokens",
+    "reported_tokens",
+    "estimated_tokens",
+    "generation_ms",
+    "measured_output_tokens",
+    "ttft_ms",
+    "timed_requests"
+  ],
+  "request_fields": [
+    "requests",
+    "successful_requests",
+    "failed_requests",
+    "reported_requests",
+    "estimated_requests"
+  ],
+  "error_kinds": [
+    "authentication",
+    "cancelled",
+    "configuration",
+    "connection",
+    "content_filter",
+    "context_length",
+    "empty",
+    "http",
+    "invalid_request",
+    "overloaded",
+    "permission",
+    "rate_limit",
+    "refusal",
+    "server_error",
+    "timeout"
+  ],
+  "finish_reasons": [
+    "cancelled",
+    "content_filter",
+    "error",
+    "function_call",
+    "length",
+    "refusal",
+    "stop",
+    "tool_calls"
+  ],
+  "unknown_finish_reason": "other",
+  "unknown_error_kind": "other"
+}

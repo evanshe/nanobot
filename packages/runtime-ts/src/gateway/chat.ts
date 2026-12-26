@@ -158,7 +158,7 @@ export class GatewayChat {
   connect(peer: ChatPeer): void { if (this.#closed || this.#retired.has(peer)) throw new GatewayReadError(503, 'gateway chat connection is closed'); this.#connections.add(peer); }
   attach(peer: ChatPeer, chat: string): void { this.connect(peer); const peers = this.#subscribers.get(chat) ?? new Set(); peers.add(peer); this.#subscribers.set(chat, peers); }
   detach(peer: ChatPeer): void { this.#retired.add(peer); this.#connections.delete(peer); for (const query of this.#priority.values()) if (query.peer === peer) query.controller.abort(new AgentLoopCancellation('Status owner disconnected', false)); for (const [chat, peers] of this.#subscribers) { peers.delete(peer); if (!peers.size) this.#subscribers.delete(chat); } }
-  notifyModelReferences(keys: readonly string[]): void { for (const key of keys) if (websocketSessionKey(key)) this.#sessionUpdated(key.slice('websocket:'.length), 'metadata'); }
+  async notifyModelReferences(keys: readonly string[]): Promise<void> { for (const key of keys) if (websocketSessionKey(key)) { const header = await this.#state.readHeader(key); if (!header?.policy.persist || this.#closed) continue; const chat = key.slice('websocket:'.length); if (header.metadata._webui_preset_draft) this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' }); else this.#sessionUpdated(chat, 'metadata'); } }
   #broadcast(chat: string, frame: ConfigObject, origin?: ChatPeer): void { for (const peer of this.#subscribers.get(chat) ?? []) if (peer !== origin) { try { peer.send({ ...frame, chat_id: chat }); } catch { this.detach(peer); } } }
   async #workspaceScope(raw: unknown, canChangeProject = false): Promise<WorkspaceScope | null> {
     const defaults = this.#workspaceDefaults;
@@ -245,7 +245,7 @@ export class GatewayChat {
           if (current?.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
           await this.#state.updateMetadata(key, { workspace_scope: scope.metadata() }, { expectedGeneration: header.generation }); await this.#media?.revokeSession(key);
         } else { if (!this.#draftScopes.has(chat) && this.#draftScopes.size >= 256) throw new GatewayReadError(503, 'staged chat capacity exceeded'); this.#draftScopes.delete(chat); this.#draftScopes.set(chat, scope.metadata()); }
-        this.#sessionUpdated(chat, 'metadata');
+        if (header?.metadata._webui_preset_draft) this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' }); else this.#sessionUpdated(chat, 'metadata');
         peer.send({ event: 'session_updated', chat_id: chat, scope: 'metadata', workspace_scope: scope.payload() }); return;
       } finally { this.#controls.delete(chat); release(); }
     }
@@ -442,10 +442,10 @@ export class GatewayChat {
     if (this.#connections.has(peer)) this.attach(peer, chat);
     const display = await commitCommandDisplay(this.#state, session, prepared, content, turn, signal, { recordExchange: !hidden, sessionMentions: mentions, inputRecorded: input !== null, canonicalContent: normalized.content, canonicalMedia: normalized.media }); this.#draftScopes.delete(chat);
     if (signal.aborted || this.#closed) return;
-    if (!existing) this.#sessionUpdated(chat, 'metadata');
+    if (!existing) { if (hidden) this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' }); else this.#sessionUpdated(chat, 'metadata'); }
     peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false, ...(input?.mediaUrls.length ? { media_urls: input.mediaUrls } : {}) });
     if (!hidden) this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false, ...(mentions.length ? { session_mentions: mentions } : {}), ...(input?.mediaUrls.length ? { media_urls: input.mediaUrls } : {}) }, peer);
-    this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); if (hidden) this.#sessionUpdated(chat, 'metadata'); else this.#sessionUpdated(chat, 'thread');
+    this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); if (hidden) this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' }); else this.#sessionUpdated(chat, 'thread');
   }
   async #prepareChatInput(peer: ChatPeer, chat: string, key: string, turn: string, content: string, attachments: readonly ChatAttachment[], signal: AbortSignal, requestedScope: WorkspaceScope | null | undefined, presentation: ChatPresentation, recordInput = true): Promise<PreparedChatInput> {
     const { authenticatedWebui } = presentation;

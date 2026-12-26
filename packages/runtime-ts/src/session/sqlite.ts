@@ -68,10 +68,10 @@ export class SqliteDriver {
   private constructor(path: string, database: sqlite3.Database, busyTimeoutMs: number) {
     this.path = path; this.#database = database; this.#busyTimeoutMs = busyTimeoutMs;
   }
-  static async open(path: string, options: { busyTimeoutMs?: number } = {}): Promise<SqliteDriver> {
+  static async open(path: string, options: { busyTimeoutMs?: number; wal?: boolean } = {}): Promise<SqliteDriver> {
     const timeout = options.busyTimeoutMs ?? 5000;
     if (!Number.isInteger(timeout) || timeout < 0) throw new RangeError('Invalid SQLite busy timeout');
-    return new SqliteDriver(path, await openNative(path, false, timeout), timeout);
+    const database = await openNative(path, false, timeout); try { if (options.wal) await all(database, 'PRAGMA journal_mode=WAL'); return new SqliteDriver(path, database, timeout); } catch (error) { await closeNative(database); throw error; }
   }
   get pendingOperations(): number { return this.#pending.size; }
   #admit<T>(operation: Promise<T>): Promise<T> {

@@ -81,6 +81,11 @@ async def main():
     bus = MessageBus()
     sessions = SessionManager(workspace, sessions_root=root / "state")
     provider = OpenAICompatProvider(api_key="synthetic-provider-key", api_base=args["providerBase"], default_model="synthetic-model")
+    if args.get("usageLedger"):
+        from nanobot.llm_usage import record_llm_call
+
+        network_guards.enter_context(patch("nanobot.llm_usage.service.llm_usage_store_path", return_value=root / "llm_usage.sqlite3"))
+        provider.set_llm_call_observer(record_llm_call)
     policy = WebuiTurnRoutePolicy(sessions)
     loop = NoToolFixtureLoop(bus, provider, workspace, model="synthetic-model", model_presets=configured_model_presets(config), restrict_to_workspace=True, session_manager=sessions, channels_config=config.channels, turn_delivery_factory=TurnDeliveryFactory(bus, route_policy=policy, route_admission=policy.admit))
     manager = ChannelManager(config, bus, session_manager=sessions, config_path=config_path, webui_static_dist=False)

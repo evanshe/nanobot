@@ -103,6 +103,11 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
           else { const body = await options.settings.background(controller.signal); if (!response.destroyed && !controller.signal.aborted) { response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': body.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' }); response.end(body); } }
           return;
         }
+        if (parsed.pathname === '/api/settings/usage') {
+          if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
+          const payload = await options.settings.usage(parsed.searchParams, controller.signal), etag = 'W/\"' + String(payload.revision) + '\"', condition = singleHeader(request, 'if-none-match') ?? '', matched = condition.split(',').some(value => ['*', etag.slice(2)].includes(value.trim().replace(/^W\//, '')));
+          if (!response.destroyed && !controller.signal.aborted) { response.writeHead(matched ? 304 : 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-cache', ETag: etag, 'X-Content-Type-Options': 'nosniff', Vary: 'Accept-Encoding' }); response.end(matched ? undefined : JSON.stringify(payload)); } return;
+        }
         if (parsed.pathname === '/api/settings/pairing') {
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.pairing()); return;

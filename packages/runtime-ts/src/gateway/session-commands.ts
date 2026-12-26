@@ -30,7 +30,7 @@ export class GatewaySessionCommands {
     if (!sourceMessages.length) return null;
     const { configuration, runtime, context, defaults, journal } = this.#owners;
     await journal.prepareWrite(signal); signal.throwIfAborted();
-    const generation = await configuration.run(current => runtime.resolve(current, { metadata: session.metadata, hasMedia: false, environment: configuration.environment })); signal.throwIfAborted();
+    const generation = await configuration.run(current => runtime.resolve(current, { usageSource: 'system', metadata: session.metadata, hasMedia: false, environment: configuration.environment })); signal.throwIfAborted();
     try {
       const scope = await validateWorkspaceScopePayload(session.metadata.workspace_scope, defaults);
       if (!defaults.authorizeProject && (!scope.restrictToWorkspace || !await isPathWithin(scope.projectPath, defaults.defaultWorkspace, defaults))) throw new GatewayReadError(501, 'only restricted projects within the configured development workspace are implemented');
