@@ -3,7 +3,7 @@ import { normalizeSessionMentionsMetadata } from '../session/mentions.ts';
 import type { GatewayMedia } from './media.ts';
 import { projectTraces } from './trace.ts';
 import { projectToolValue } from './tool-events.ts';
-import { inlineContextGraph } from './context-graph.ts';
+import { inlineContextGraph, contextSnapshot } from './context-graph.ts';
 import { sessionContextPayload } from './session-context.ts';
 import { createHash } from 'node:crypto';
 import { object } from '../config/decoder.ts';
@@ -34,7 +34,7 @@ function decodeCursor(value: string): PageCursor {
 const eventForKind: Record<string, string> = { compaction: 'context_compaction', fork_boundary: 'fork_marker', input: 'user_message', answer: 'message', answer_segment: 'stream_end', reasoning: 'message', reasoning_segment: 'reasoning_end', progress: 'message', tool_activity: 'message', file_activity: 'file_edit', completion: 'turn_end', model_request: 'model_request', answer_fragment: 'delta', reasoning_fragment: 'reasoning_delta' };
 function projectFact(key: string, ordinal: number, position: number, fact: HistoryFact): ConfigObject {
   const event = eventForKind[fact.kind], content = fact.content;
-  if (!event || ['media_paths', 'media', 'media_urls', '_local_media', 'context_snapshot', 'source', 'session_message', 'cli_apps', 'mcp_presets'].some(name => Object.hasOwn(content, name)) || Object.hasOwn(content, 'context_graph') && !['model_request', 'context_compaction'].includes(event) || content.transcript_incomplete === true || content.session_mentions !== undefined && event !== 'user_message') throw new GatewayReadError(501, 'history projection requires an unimplemented gateway interface');
+  if (!event || ['media_paths', 'media', 'media_urls', '_local_media', 'source', 'session_message', 'cli_apps', 'mcp_presets'].some(name => Object.hasOwn(content, name)) || Object.hasOwn(content, 'context_graph') && !['model_request', 'context_compaction'].includes(event) || content.transcript_incomplete === true || content.session_mentions !== undefined && event !== 'user_message') throw new GatewayReadError(501, 'history projection requires an unimplemented gateway interface');
   const chat = key.slice('websocket:'.length), identity = fact.kind === 'input' && typeof content.input_id === 'string' && content.input_id ? `input:${chat}:${content.input_id}` : `turn:${ordinal}:record:${position}`;
   const result: ConfigObject = { event, chat_id: chat, projection_id: `history-${createHash('sha256').update(`event\0${identity}`).digest('hex').slice(0, 20)}`, created_at_ms: fact.createdAtMs };
   if (fact.turnId) result.turn_id = fact.turnId;
@@ -54,12 +54,13 @@ function projectFact(key: string, ordinal: number, position: number, fact: Histo
     if (['reasoning', 'progress', 'tool_activity'].includes(fact.kind)) result.kind = fact.kind === 'tool_activity' ? 'tool_hint' : fact.kind;
   } else if (event === 'context_compaction') {
     if (typeof content.compaction_id !== 'string' || !content.compaction_id || !['started', 'succeeded', 'failed', 'cancelled'].includes(String(content.phase)) || content.reason !== undefined && !['idle', 'context_pressure', 'manual', 'provider_native'].includes(String(content.reason))) throw new GatewayReadError(501, 'invalid stored context compaction');
-    result.compaction_id = content.compaction_id; result.phase = content.phase; if (content.reason !== undefined) result.reason = content.reason; if (content.context_graph !== undefined) result.context_graph = inlineContextGraph(content.context_graph);
+    if (content.context_snapshot !== undefined) { const snapshot = contextSnapshot(content.context_snapshot); if (snapshot) result.context_snapshot = snapshot; }
+    result.compaction_id = content.compaction_id; result.phase = content.phase; if (content.reason !== undefined) result.reason = content.reason; if (content.context_graph !== undefined) { const graph = inlineContextGraph(content.context_graph); if (graph) result.context_graph = graph; }
   } else if (event === 'file_edit') result.edits = Array.isArray(content.edits) ? content.edits.filter(object) : [];
   else if (event === 'model_request') {
     if (typeof content.request_id !== 'string' || !content.request_id || typeof content.run_id !== 'string' || !content.run_id || !Number.isSafeInteger(content.sequence) || Number(content.sequence) < 1 || !['started', 'completed', 'failed', 'cancelled'].includes(String(content.phase))) throw new GatewayReadError(501, 'invalid stored model request');
     for (const name of ['request_id', 'run_id', 'sequence', 'phase', 'request_usage', 'response_input_ids']) if (content[name] !== undefined) result[name] = content[name];
-    if (content.context_graph !== undefined) result.context_graph = inlineContextGraph(content.context_graph);
+    if (content.context_graph !== undefined) { const graph = inlineContextGraph(content.context_graph); if (graph) result.context_graph = graph; }
   }
   for (const name of ['latency_ms', 'usage', 'round_usages', 'context_window_tokens', 'outcome', 'failure_kind', 'failure_error_kind', 'failure_attempts', 'failure_message', 'goal_state']) if (content[name] !== undefined && ['message', 'model_request', 'turn_end'].includes(event)) result[name] = content[name];
   return result;
