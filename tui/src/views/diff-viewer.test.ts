@@ -22,6 +22,17 @@ describe("DiffViewer projection", () => {
     expect(edits[0]?.diff?.text).toContain("+++ b/src/app.ts")
   })
 
+  test("replayed start frames do not overwrite a newer completed edit", () => {
+    const started = { call_id: "edit-1", tool: "write_file", path: "controlled.txt", phase: "start", status: "editing", added: 0, deleted: 0, approximate: true }
+    const completed = { ...started, phase: "end", status: "done", added: 1, deleted: 1, approximate: false, diff: { format: "unified", text: "--- controlled.txt\n+++ controlled.txt\n@@ -1 +1 @@\n+new\n-old" } }
+    expect(latestTurnFileEdits([
+      { role: "user", content: "edit controlled.txt" },
+      { role: "activity", content: "", fileEdits: [started] },
+      { role: "activity", content: "", fileEdits: [completed] },
+      { role: "assistant", content: "done" },
+    ])).toEqual([completed])
+  })
+
   test("uses only the newest user turn instead of leaking an older diff", () => {
     const oldEdit = {
       call_id: "old",

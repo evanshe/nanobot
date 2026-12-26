@@ -26,11 +26,12 @@ export interface AgentModel {
 export type AgentToolResult = { content: Json; status: 'ok' | 'error'; detail?: string };
 // The injected execution boundary owns schema validation and later tool policy.
 // No filesystem, process, network or plugin implementation is registered here.
+export type AgentToolActivity = { callId: string; fileEdits: (edits: ConfigObject[]) => Promise<void> };
 export interface AgentTools {
   definitions: readonly ConfigObject[];
   concurrencySafe?: (name: string) => boolean;
   validate(name: string, args: ConfigObject): readonly string[];
-  execute(name: string, args: ConfigObject, signal: AbortSignal): Promise<AgentToolResult>;
+  execute(name: string, args: ConfigObject, signal: AbortSignal, activity?: AgentToolActivity): Promise<AgentToolResult>;
 }
 export type AgentCheckpoint = {
   phase: 'model_input' | 'awaiting_tools' | 'tools_completed' | 'final_response'; iteration: number; model: string;
@@ -172,7 +173,7 @@ export class AgentRunner {
               if (errors.length) outcome = failure(`Error: Invalid parameters for tool '${call.name}': ${errors.join('; ')}`);
               else {
                 await events.emit({ kind: 'progress', content: '', toolHint: true, toolEvents: [toolProgress(call, args)] }, toolSignal);
-                try { outcome = await spec.tools.execute(call.name, structuredClone(args), toolSignal); }
+                try { outcome = await spec.tools.execute(call.name, structuredClone(args), toolSignal, events.accepts('file_edit') ? { callId: call.id, fileEdits: edits => events.emit({ kind: 'file_edit', content: '', fileEditEvents: edits }) } : undefined); }
                 catch (error) { if (toolSignal.aborted) throw toolSignal.reason; outcome = failure(`Error: ${error instanceof Error ? error.name + ': ' + error.message : String(error)}`); }
               }
             }

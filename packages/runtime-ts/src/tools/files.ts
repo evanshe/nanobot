@@ -1,3 +1,4 @@
+import { splitPythonLines as lines } from '../python-text.ts';
 import { basename, extname, join, matchesGlob } from 'node:path';
 import type { ConfigObject } from '../config/decoder.ts';
 import type { RuntimeTool } from './registry.ts';
@@ -16,14 +17,9 @@ function text(bytes: Buffer): string {
   if (bytes.includes(0)) throw new Error('Binary files are not supported by the text tools');
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 }
-function lines(content: string): string[] {
-  const values = content.replaceAll('\r\n', '\n').split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u);
-  if (values.at(-1) === '') values.pop();
-  return values;
-}
 /** Text-only pilot tools. All effects stay behind WorkspaceFiles authorization. */
 export function createFileTools(files: WorkspaceFiles): RuntimeTool[] {
-  return [
+  const tools: RuntimeTool[] = [
     createPatchTool(files),
     {
       name: 'read_file', description: 'Read a UTF-8 text file with line numbers and optional pagination.', concurrencySafe: true,
@@ -141,4 +137,6 @@ export function createFileTools(files: WorkspaceFiles): RuntimeTool[] {
       },
     },
   ];
+  for (const tool of tools) if (['write_file', 'edit_file', 'apply_patch'].includes(tool.name)) { tool.fileEditWorkspace = () => files.displayWorkspace(); tool.fileEditTargets = async (args, signal) => { const paths = tool.name === 'apply_patch' ? (args.edits as ConfigObject[]).map(edit => edit.path) : [args.path], targets = []; for (const path of paths) { signal.throwIfAborted(); if (typeof path !== 'string' || !path.trim()) continue; try { targets.push(await files.editTarget(path)); } catch { signal.throwIfAborted(); } } return targets; }; }
+  return tools;
 }

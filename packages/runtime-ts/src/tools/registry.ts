@@ -1,9 +1,11 @@
+import { prepareFileEdits, startFileEdits, endFileEdits, errorFileEdits } from '../execution/file-edit-activity.ts';
+import type { FileEditSource, FileEditTracker } from '../execution/file-edit-activity.ts';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { Ajv2019 } from 'ajv/dist/2019.js';
 import { Ajv } from 'ajv';
 import type { ValidateFunction } from 'ajv';
 import type { ConfigObject } from '../config/decoder.ts';
-import type { AgentTools, AgentToolResult } from '../agent/runner.ts';
+import type { AgentTools, AgentToolResult, AgentToolActivity } from '../agent/runner.ts';
 
 function decimal(value: number): [bigint, bigint] {
   const [mantissa, exponent = '0'] = String(value).toLowerCase().split('e');
@@ -39,7 +41,7 @@ export function validateToolArguments(value: unknown, schema: ConfigObject | boo
     return (validate.errors ?? []).map(error => `${error.instancePath.replace(/^\//, '').replaceAll('/', '.') || 'parameters'}: ${error.message}`);
   } catch (error) { return [`Invalid tool schema: ${(error as Error).message}`]; }
 }
-export interface RuntimeTool {
+export interface RuntimeTool extends FileEditSource {
   name: string;
   description: string;
   parameters: ConfigObject;
@@ -56,7 +58,7 @@ export class ToolRegistry implements AgentTools {
   register(tool: RuntimeTool): void {
     if (this.#closed) throw new Error('Tool registry is closed');
     if (!/^[A-Za-z0-9_-]+$/.test(tool.name) || this.#tools.has(tool.name)) throw new Error(`Invalid or duplicate tool name: ${tool.name}`);
-    this.#tools.set(tool.name, { name: tool.name, description: tool.description, concurrencySafe: tool.concurrencySafe, parameters: structuredClone(tool.parameters), execute: tool.execute.bind(tool), close: tool.close?.bind(tool) });
+    this.#tools.set(tool.name, { name: tool.name, description: tool.description, concurrencySafe: tool.concurrencySafe, parameters: structuredClone(tool.parameters), fileEditTargets: tool.fileEditTargets?.bind(tool), fileEditWorkspace: tool.fileEditWorkspace?.bind(tool), execute: tool.execute.bind(tool), close: tool.close?.bind(tool) });
   }
   get definitions(): readonly ConfigObject[] {
     return [...this.#tools.values()].map(tool => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: structuredClone(tool.parameters) } }));
@@ -69,19 +71,27 @@ export class ToolRegistry implements AgentTools {
     if (tool.parameters.type !== undefined && tool.parameters.type !== 'object') return ['Invalid tool schema: parameters root must be object'];
     return validateToolArguments(args, tool.parameters);
   }
-  execute(name: string, args: ConfigObject, signal: AbortSignal): Promise<AgentToolResult> {
-    const work = this.#execute(name, args, AbortSignal.any([signal, this.#closing.signal]));
+  execute(name: string, args: ConfigObject, signal: AbortSignal, activity?: AgentToolActivity): Promise<AgentToolResult> {
+    const work = this.#execute(name, args, AbortSignal.any([signal, this.#closing.signal]), activity);
     this.#active.add(work);
     void work.then(() => this.#active.delete(work), () => this.#active.delete(work));
     return work;
   }
-  async #execute(name: string, args: ConfigObject, signal: AbortSignal): Promise<AgentToolResult> {
+  async #execute(name: string, args: ConfigObject, signal: AbortSignal, activity?: AgentToolActivity): Promise<AgentToolResult> {
     signal.throwIfAborted();
     if (this.#closed) throw new Error('Tool registry is closed');
     const errors = this.validate(name, args);
     if (errors.length) return { status: 'error', content: errors.join('\n') };
-    try { const result = await this.#tools.get(name)!.execute(structuredClone(args), signal); signal.throwIfAborted(); return result; }
-    catch (error) { signal.throwIfAborted(); return { status: 'error', content: `Error: ${(error as Error).message}` }; }
+    const tool = this.#tools.get(name)!; let trackers: FileEditTracker[] = [];
+    try {
+      if (activity) { trackers = await prepareFileEdits(tool, args, activity.callId, name, signal); if (trackers.length) await activity.fileEdits(startFileEdits(trackers)); } signal.throwIfAborted();
+      const result = await tool.execute(structuredClone(args), signal); signal.throwIfAborted();
+      if (activity && trackers.length) await activity.fileEdits(result.status === 'error' ? errorFileEdits(trackers, typeof result.content === 'string' ? result.content : result.detail ?? 'Tool execution failed') : await endFileEdits(trackers, signal));
+      return result;
+    } catch (error) {
+      if (activity && trackers.length) await activity.fileEdits(errorFileEdits(trackers, signal.aborted ? 'Task interrupted before this tool finished.' : error instanceof Error ? error.message : String(error)));
+      signal.throwIfAborted(); return { status: 'error', content: `Error: ${(error as Error).message}` };
+    }
   }
   async close(): Promise<void> {
     this.#closed = true;

@@ -14,3 +14,6 @@ export function pythonString(value: Json | undefined, repr = false): string {
   if (Array.isArray(value)) return '[' + value.map(item => pythonString(item, true)).join(', ') + ']';
   return '{' + Object.entries(value).map(([key, item]) => reprString(key) + ': ' + pythonString(item, true)).join(', ') + '}';
 }
+
+/** Python str.splitlines semantics used by text tools and authorized edit diffs. */
+export function splitPythonLines(content: string): string[] { const values = content.replaceAll('\r\n', '\n').split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u); if (values.at(-1) === '') values.pop(); return values; }

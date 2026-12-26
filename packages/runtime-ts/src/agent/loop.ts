@@ -248,7 +248,7 @@ export class AgentLoop {
       const runTurn = () => withWorkspaceScope(scope, async () => {
       const runtime = Object.freeze({ ...await this.#options.runtimeForSession(structuredClone(draft), message) }); signal.throwIfAborted();
       const baseTools = this.#options.tools, disabled = new Set(draft.policy.disabledTools);
-      const tools: AgentTools = { definitions: structuredClone(baseTools.definitions.filter(item => object(item.function) && !disabled.has(String(item.function.name)))), validate: baseTools.validate.bind(baseTools), execute: baseTools.execute.bind(baseTools), concurrencySafe: baseTools.concurrencySafe?.bind(baseTools) };
+      const tools: AgentTools = { definitions: structuredClone(baseTools.definitions.filter(item => object(item.function) && !disabled.has(String(item.function.name)))), validate: baseTools.validate.bind(baseTools), execute: (name, args, toolSignal, activity) => baseTools.execute(name, args, toolSignal, ephemeral ? undefined : activity), concurrencySafe: baseTools.concurrencySafe?.bind(baseTools) };
       const project = scope.projectPath;
       const contextOptions: ContextOptions = { projectWorkspace: project, channel: message.channel, includeMemory: !ephemeral, hasCron: tools.definitions.some(item => object(item.function) && item.function.name === 'cron') };
       const history = await sessionModelHistory(draft, { dataDirectory, signal }), previousCount = draft.messages.length;

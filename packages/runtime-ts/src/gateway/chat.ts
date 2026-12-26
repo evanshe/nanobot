@@ -90,8 +90,8 @@ export class GatewayChat {
     const done = new Promise<void>(resolve => this.#barriers.set(id, resolve));
     await this.#bus.publishOutbound({ channel: 'gateway-barrier', chatId: id, content: '', metadata: {} }); await done;
   }
-  async #fact(chat: string, stream: StreamTurn, kind: 'answer_fragment' | 'answer_segment' | 'reasoning_fragment' | 'reasoning_segment' | 'progress' | 'tool_activity' | 'model_request' | 'compaction' | 'answer', frame: ConfigObject): Promise<void> {
-    const phase = kind.startsWith('reasoning') ? 'reasoning' : ['progress', 'tool_activity', 'model_request', 'compaction'].includes(kind) ? 'activity' : 'answer';
+  async #fact(chat: string, stream: StreamTurn, kind: 'answer_fragment' | 'answer_segment' | 'reasoning_fragment' | 'reasoning_segment' | 'progress' | 'tool_activity' | 'file_activity' | 'model_request' | 'compaction' | 'answer', frame: ConfigObject): Promise<void> {
+    const phase = kind.startsWith('reasoning') ? 'reasoning' : ['progress', 'tool_activity', 'file_activity', 'model_request', 'compaction'].includes(kind) ? 'activity' : 'answer';
     if (['answer_fragment', 'answer_segment'].includes(kind)) frame = { ...frame, response_input_ids: [...stream.inputIds] };
     if (kind === 'answer_fragment' || kind === 'answer_segment') frame = { ...frame, stream_id: `${stream.turn}:${stream.segment}`, ...stream.sources.metadata() };
     const sequence = ++stream.sequence, created = Date.now();
@@ -138,6 +138,7 @@ export class GatewayChat {
         await this.#fact(message.chatId, stream, 'model_request', { event: 'model_request', request_id: event.requestId, run_id: event.runId, sequence: event.sequence, phase: event.phase, request_usage: gatewayUsage(event.requestUsage), ...(event.phase === 'started' ? { response_input_ids: [...event.responseInputIds ?? []] } : {}), ...(event.usage ? { usage: gatewayUsage(event.usage) } : {}), round_usages: (event.roundUsages ?? []).map(value => gatewayUsage(value)), ...(event.contextWindowTokens === undefined ? {} : { context_window_tokens: event.contextWindowTokens }) });
         if (event.phase === 'started') this.#broadcast(message.chatId, { event: 'retry_status', turn_id: stream.turn, state: 'cleared', attempt: 1, error_kind: 'unknown' });
       }
+      else if ((event.kind === 'file_edit' || event.kind === 'progress') && event.fileEditEvents?.length) await this.#fact(message.chatId, stream, 'file_activity', { event: 'file_edit', edits: structuredClone(event.fileEditEvents) });
       else if (event.kind === 'progress' && event.toolEvents?.length) await this.#fact(message.chatId, stream, event.toolHint ? 'tool_activity' : 'progress', { event: 'message', text: event.content, kind: event.toolHint ? 'tool_hint' : 'progress', tool_events: projectToolValue(event.toolEvents) });
       else if (event.kind === 'progress' && event.content && !event.reasoning) await this.#fact(message.chatId, stream, 'progress', { event: 'message', text: event.content, kind: 'progress' });
     } catch (error) { stream.error = error; await this.#loop.stopSession(`websocket:${message.chatId}`); }

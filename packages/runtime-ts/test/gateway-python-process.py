@@ -1,4 +1,4 @@
-"""Isolated real Python gateway composition, without tools or background titles."""
+"""Isolated real Python gateway composition, with only explicitly selected file tools."""
 import asyncio
 import inspect
 import json
@@ -95,7 +95,18 @@ async def main():
         network_guards.enter_context(patch("nanobot.llm_usage.service.llm_usage_store_path", return_value=root / "llm_usage.sqlite3"))
         provider.set_llm_call_observer(record_llm_call)
     policy = WebuiTurnRoutePolicy(sessions)
-    loop = NoToolFixtureLoop(bus, provider, workspace, model="synthetic-model", model_presets=configured_model_presets(config), restrict_to_workspace=True, session_manager=sessions, channels_config=config.channels, turn_delivery_factory=TurnDeliveryFactory(bus, route_policy=policy, route_admission=policy.admit))
+    file_hooks = None
+    if args.get("fileTools"):
+        from nanobot.agent.hooks import create_file_edit_activity_hook
+
+        file_hooks = [create_file_edit_activity_hook]
+
+    loop = NoToolFixtureLoop(bus, provider, workspace, model="synthetic-model", model_presets=configured_model_presets(config), restrict_to_workspace=True, session_manager=sessions, channels_config=config.channels, turn_delivery_factory=TurnDeliveryFactory(bus, route_policy=policy, route_admission=policy.admit), hook_factories=file_hooks)
+    if args.get("fileTools"):
+        from nanobot.agent.tools.filesystem import EditFileTool, ReadFileTool, WriteFileTool
+
+        for tool_type in (ReadFileTool, WriteFileTool, EditFileTool):
+            loop.tools.register(tool_type(workspace=workspace, allowed_dir=workspace, restrict_to_workspace=True))
     manager = ChannelManager(config, bus, session_manager=sessions, config_path=config_path, webui_static_dist=False)
     coordinator = WebuiTurnCoordinator(bus=bus, sessions=sessions, schedule_background=no_background)
     with coordinator.connected():

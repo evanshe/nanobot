@@ -193,7 +193,7 @@ function FileUnifiedDiff({
     setOpen(false);
     setHasOpened(false);
     setExpandedLines(false);
-  }, [diff]);
+  }, [diff.context, diff.format, diff.text, diff.truncated]);
 
   const handleToggleOpen = () => {
     if (!open) {
