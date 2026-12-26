@@ -299,7 +299,6 @@ export class GatewayChat {
   }
   #cancelInputs(chat: string, reason: Error): Promise<void>[] { const entries = this.#inputs.get(chat) ?? []; for (const entry of entries) entry.controller.abort(reason); return entries.flatMap(entry => entry.task ? [entry.task] : []); }
   async #followup(peer: ChatPeer, client: string, chat: string, key: string, turn: string, content: string, attachments: readonly ChatAttachment[], requestedScope: WorkspaceScope | null | undefined, presentation: ChatPresentation): Promise<void> {
-    if (attachments.length) throw new GatewayReadError(501, 'media input during an active turn is not implemented');
     const entries = this.#inputs.get(chat) ?? []; if (entries.length >= 64 || [...this.#inputs.values()].reduce((count, values) => count + values.length, 0) >= 256) throw new GatewayReadError(503, 'pending input capacity exceeded');
     const prior = entries.at(-1)?.ready, preceding = Promise.allSettled([this.#active.get(chat), ...entries.map(entry => entry.task)]).then(() => {}); let admit!: () => void;
     const entry: QueuedInput = { turn, controller: new AbortController(), ready: new Promise(resolve => { admit = resolve; }), admit: () => admit() }; entries.push(entry); this.#inputs.set(chat, entries);
