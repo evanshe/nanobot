@@ -524,13 +524,16 @@ export class GatewayChat {
     } finally { this.#streams.delete(chat); if (this.#running.get(chat)?.turn === turn) this.#running.delete(chat); }
   }
   /** Internal mutation composition only; no public WebUI admission is enabled. */
-  async deleteSession(key: string): Promise<ConfigObject> {
+  async deleteSession(key: string, beforeDelete?: () => Promise<ConfigObject | void>): Promise<ConfigObject> {
     if (!websocketSessionKey(key)) throw new GatewayReadError(404, 'session not found');
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
     const chat = key.slice('websocket:'.length);
     if (this.#controls.has(chat)) throw new GatewayReadError(409, 'session control is active');
     const release = this.#bus.admission.activity(); this.#controls.add(chat);
     try {
+      const initial = await this.#state.readHeader(key);
+      if (initial && (!initial.policy.persist || initial.metadata.session_type !== undefined && initial.metadata.session_type !== 'conversation' || initial.metadata._webui_preset_draft)) throw new GatewayReadError(404, 'session not found');
+      const blocked = await beforeDelete?.(); if (blocked) return blocked;
       const compacts = [...this.#cancelCompacts(chat, new AgentLoopCancellation('Session deleted', false)), ...this.#cancelInputs(chat, new AgentLoopCancellation('Session deleted', false))];
       this.#turnControllers.get(chat)?.abort(new AgentLoopCancellation('Session deleted', false));
       const queries = [...this.#priority.values()].filter(query => query.chat === chat); for (const query of queries) query.controller.abort(new AgentLoopCancellation('Session deleted', false)); await Promise.allSettled(queries.map(query => query.task));

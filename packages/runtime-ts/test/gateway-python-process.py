@@ -120,7 +120,26 @@ async def main():
 
         for tool_type in (ReadFileTool, WriteFileTool, EditFileTool):
             loop.tools.register(tool_type(workspace=workspace, allowed_dir=workspace, restrict_to_workspace=True))
-    manager = ChannelManager(config, bus, session_manager=sessions, config_path=config_path, webui_static_dist=False)
+    cron = None
+    triggers = None
+    if args.get("automationRecords"):
+        from nanobot.cron.service import CronService
+        from nanobot.triggers.local_store import LocalTriggerStore
+
+        records = args["automationRecords"]
+        cron_path = root / "cron" / "jobs.json"
+        cron_path.parent.mkdir(mode=0o700, exist_ok=True)
+        cron_path.write_text(json.dumps({"version": 1, "jobs": records["jobs"]}), encoding="utf-8")
+        triggers = LocalTriggerStore(workspace)
+        triggers.root.mkdir(mode=0o700, exist_ok=True)
+        triggers.store_path.write_text(json.dumps({"version": 1, "triggers": records["triggers"]}), encoding="utf-8")
+        for value in records["sessions"]:
+            session = sessions.get_or_create(value["key"])
+            session.metadata.update(value["metadata"])
+            session.add_message("user", "Browser synthetic reminder context")
+            sessions.save(session)
+        cron = CronService(cron_path)
+    manager = ChannelManager(config, bus, session_manager=sessions, config_path=config_path, webui_static_dist=False, cron_service=cron, local_trigger_store=triggers)
     coordinator = WebuiTurnCoordinator(bus=bus, sessions=sessions, schedule_background=no_background)
     with coordinator.connected():
         tasks = [asyncio.create_task(loop.run()), asyncio.create_task(manager.start_all())]

@@ -1,3 +1,4 @@
+import type { GatewayAutomations } from './automations.ts';
 import { createHash } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
@@ -21,12 +22,13 @@ function canonical(value: Json): Json {
 }
 /** Internal trusted-WebUI request owner; deliberately not wired to the incomplete listener. */
 export class GatewayMutations {
+  readonly #automations?: GatewayAutomations;
   readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #workspaces?: GatewayWorkspaces; readonly #skills?: GatewaySkills; readonly #hasAutomations: (key: string) => Promise<boolean>;
   readonly #onSidebarUpdated?: (state: ConfigObject) => void;
   readonly #operations = new Map<string, Operation>();
   readonly #starPrompt?: GatewayStarPrompt; readonly #settings?: GatewaySettings;
   readonly #now: () => number;
-  constructor(chat: GatewayChat, options: { onSidebarUpdated?: (state: ConfigObject) => void; admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#onSidebarUpdated = options.onSidebarUpdated; this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
+  constructor(chat: GatewayChat, options: { automations?: GatewayAutomations; onSidebarUpdated?: (state: ConfigObject) => void; admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#automations = options.automations; this.#onSidebarUpdated = options.onSidebarUpdated; this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
   async request(trustedWebui: boolean, envelope: ConfigObject, authority: { localBrowser?: boolean; peer?: object } = {}): Promise<ConfigObject> {
     const request = envelope.request_id;
     if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
@@ -47,6 +49,7 @@ export class GatewayMutations {
           const rename = action === 'settings.model_configuration.update' && (Object.hasOwn(payload, 'new_name') || Object.hasOwn(payload, 'newName')) && stripPythonWhitespace(settingsModelScalar(payload.new_name ?? payload.newName, 'new_name')) !== stripPythonWhitespace(settingsModelScalar(payload.name ?? null, 'name'));
           if (rename) { if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable'); try { return await this.#admission.withPausedIfIdle(() => false, async () => ({ event: 'webui_response', request_id: request, ok: true, result: await this.#settings!.updateModel(payload) })); } catch (error) { if (error instanceof RuntimeBusyError) throw new GatewayReadError(409, error.message); throw error; } }
           return await this.#admission.withActivity(async () => {
+          if (action.startsWith('automation.')) { if (!this.#automations) throw new GatewayReadError(503, 'automation service unavailable'); return { event: 'webui_response', request_id: request, ok: true, result: await this.#automations.mutate(action.slice('automation.'.length), payload) }; }
           if (action === 'background.update' || action === 'background.delete') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: action === 'background.update' ? await this.#settings.updateBackground(authority.peer, payload) : await this.#settings.deleteBackground(payload) };
@@ -127,8 +130,10 @@ export class GatewayMutations {
           if (action !== 'session.delete') throw new GatewayReadError(501, 'WebUI mutation is not implemented');
           if (Object.keys(payload).some(key => !['key', 'delete_automations'].includes(key)) || typeof payload.key !== 'string' || !payload.key.trim()) throw new GatewayReadError(400, 'invalid session delete request');
           if (payload.delete_automations !== undefined && typeof payload.delete_automations !== 'boolean') throw new GatewayReadError(400, 'invalid delete_automations');
-          if (await this.#hasAutomations(payload.key)) throw new GatewayReadError(501, 'automation-aware deletion is not implemented');
-          return { event: 'webui_response', request_id: request, ok: true, result: await this.#chat.deleteSession(payload.key) };
+          return { event: 'webui_response', request_id: request, ok: true, result: await this.#chat.deleteSession(payload.key, async () => {
+            if (this.#automations) { const linked = await this.#automations.payload(String(payload.key), false); if (Array.isArray(linked.jobs) && linked.jobs.length) { if (!payload.delete_automations) return { deleted: false, blocked_by_automations: true, automations: linked.jobs }; await this.#automations.removeForSession(String(payload.key)); } } else if (await this.#hasAutomations(String(payload.key))) throw new GatewayReadError(501, 'automation-aware deletion is not implemented');
+          }) };
+
           });
         } catch (error) { return failure(error instanceof GatewayReadError || error instanceof WorkspaceScopeError ? error.status : error instanceof RuntimeMaintenanceError ? 503 : 500, error instanceof GatewayReadError || error instanceof WorkspaceScopeError ? error.message : 'WebUI mutation failed'); }
       });

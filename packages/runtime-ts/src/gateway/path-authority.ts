@@ -40,6 +40,13 @@ export class GatewayPathAuthority {
     await this.#pinned(); const path = await canonicalStoragePath(raw); if (path !== raw || ![this.#isolation.target.configRoot, this.#isolation.target.stateRoot].some(root => contains(root, path))) throw new GatewayReadError(403, 'managed state is outside the isolated pilot roots');
     try { const info = await lstat(path); if (!info.isFile() || info.nlink > 1) throw new GatewayReadError(403, 'managed state has shared or unsupported identity'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
+  /** Local-trigger metadata is managed state, not a general workspace or source-profile grant. */
+  async automation(raw: string): Promise<void> {
+    const root = join(this.#isolation.target.workspaceRoot, 'triggers');
+    if (!contains(root, raw)) return this.storage(raw);
+    await this.#pinned(); if (await canonicalStoragePath(raw) !== raw) throw new GatewayReadError(403, 'automation state has an aliased path');
+    try { const info = await lstat(raw); if (!info.isFile() || info.nlink !== 1) throw new GatewayReadError(403, 'automation state has shared or unsupported identity'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
   /** Dependency availability only; never grants content reads or process authority. */
   async command(raw: string): Promise<void> {
     await this.#pinned(); const path = await canonicalStoragePath(raw);
