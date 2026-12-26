@@ -1,3 +1,4 @@
+import type { GatewaySkillInstall } from './skill-install.ts';
 import type { GatewayAutomations } from './automations.ts';
 import { createHash } from 'node:crypto';
 import { object } from '../config/decoder.ts';
@@ -22,13 +23,13 @@ function canonical(value: Json): Json {
 }
 /** Internal trusted-WebUI request owner; deliberately not wired to the incomplete listener. */
 export class GatewayMutations {
-  readonly #automations?: GatewayAutomations;
+  readonly #skillInstall?: GatewaySkillInstall; readonly #automations?: GatewayAutomations;
   readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #workspaces?: GatewayWorkspaces; readonly #skills?: GatewaySkills; readonly #hasAutomations: (key: string) => Promise<boolean>;
   readonly #onSidebarUpdated?: (state: ConfigObject) => void;
   readonly #operations = new Map<string, Operation>();
   readonly #starPrompt?: GatewayStarPrompt; readonly #settings?: GatewaySettings;
   readonly #now: () => number;
-  constructor(chat: GatewayChat, options: { automations?: GatewayAutomations; onSidebarUpdated?: (state: ConfigObject) => void; admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#automations = options.automations; this.#onSidebarUpdated = options.onSidebarUpdated; this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
+  constructor(chat: GatewayChat, options: { skillInstall?: GatewaySkillInstall; automations?: GatewayAutomations; onSidebarUpdated?: (state: ConfigObject) => void; admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#skillInstall = options.skillInstall; this.#automations = options.automations; this.#onSidebarUpdated = options.onSidebarUpdated; this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
   async request(trustedWebui: boolean, envelope: ConfigObject, authority: { localBrowser?: boolean; peer?: object } = {}): Promise<ConfigObject> {
     const request = envelope.request_id;
     if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
@@ -114,6 +115,7 @@ export class GatewayMutations {
             if (!this.#starPrompt) throw new GatewayReadError(503, 'reminder owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#starPrompt.mutate(action === 'star_prompt.claim' ? 'claim' : 'dismiss', payload) };
           }
+          if (action === 'skill.install') { if (!this.#skillInstall) throw new GatewayReadError(503, 'skill installer unavailable'); return { event: 'webui_response', request_id: request, ok: true, result: await this.#skillInstall.install(payload, authority.localBrowser === true) }; }
           if (action === 'skill.update' || action === 'skill.delete') {
             if (!this.#skills) throw new GatewayReadError(503, 'skill owner unavailable');
             const result = action === 'skill.update' ? await this.#skills.update(payload) : await this.#skills.delete(payload, authority.localBrowser === true);

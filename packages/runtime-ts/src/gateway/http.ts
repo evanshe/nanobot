@@ -1,3 +1,4 @@
+import type { GatewaySkillsMarketplace } from './skills-marketplace.ts';
 import type { GatewayAutomations } from './automations.ts';
 import type { GatewayTranscription } from './transcription.ts';
 import type { GatewayLocalAttachments } from './local-attachments.ts';
@@ -17,7 +18,7 @@ import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import type { GatewayChat } from './chat.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { automations?: GatewayAutomations; transcription?: GatewayTranscription; maximumMessageBytes?: number; secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
+export type GatewayHttpOptions = { marketplace?: GatewaySkillsMarketplace; automations?: GatewayAutomations; transcription?: GatewayTranscription; maximumMessageBytes?: number; secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -139,6 +140,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.read()); return;
         }
+        if (['/api/webui/skills/search', '/api/webui/skills/trending', '/api/webui/skills/trends'].includes(parsed.pathname) && options.marketplace) { jsonResponse(response, 200, await (parsed.pathname.endsWith('/trends') ? options.marketplace.trends(parsed.searchParams, controller.signal) : options.marketplace.read(parsed.pathname.endsWith('/search') ? 'search' : 'trending', parsed.searchParams, controller.signal))); return; }
         if (parsed.pathname === '/api/webui/skills' || parsed.pathname.startsWith('/api/webui/skills/')) {
           if (!options.skills) throw new GatewayReadError(503, 'skill owner unavailable');
           const raw = parsed.pathname.slice('/api/webui/skills/'.length);

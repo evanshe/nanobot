@@ -4,10 +4,10 @@ import { open, rename, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-type NativeFiles = { lock(fd: number, release: boolean): boolean; setTimes(fd: number, accessNs: bigint, modifiedNs: bigint): void };
+type NativeFiles = { publishDirectory(from: number, source: string, to: number, target: string): boolean; lock(fd: number, release: boolean): boolean; setTimes(fd: number, accessNs: bigint, modifiedNs: bigint): void };
 const candidate: unknown = createRequire(import.meta.url)('../../native/build/Release/session_fs.node');
 function binding(value: unknown): value is NativeFiles {
-  return value !== null && typeof value === 'object' && 'lock' in value && typeof value.lock === 'function' && 'setTimes' in value && typeof value.setTimes === 'function';
+  return value !== null && typeof value === 'object' && 'lock' in value && typeof value.lock === 'function' && 'setTimes' in value && typeof value.setTimes === 'function' && 'publishDirectory' in value && typeof value.publishDirectory === 'function';
 }
 if (!binding(candidate)) throw new Error('Invalid session filesystem native binding; rebuild the package');
 export const sessionFiles: NativeFiles = candidate;

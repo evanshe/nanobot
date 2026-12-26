@@ -1,8 +1,14 @@
-// Narrow N-API bridge for the two filesystem contracts Node does not expose:
-// Python-compatible advisory locks and exact nanosecond backup timestamps.
+// Narrow N-API bridge for filesystem contracts Node does not expose.
 #include <node_api.h>
 #include <stdint.h>
 #include <string.h>
+#include <string>
+#include <vector>
+#ifdef __linux__
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/syscall.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
@@ -63,12 +69,38 @@ static napi_value set_times(napi_env env, napi_callback_info info) {
 #endif
   napi_value result; napi_get_undefined(env, &result); return result;
 }
+static bool entry_name(napi_env env, napi_value input, std::string* value) {
+  size_t size;
+  if (napi_get_value_string_utf8(env, input, nullptr, 0, &size) != napi_ok || size == 0 || size > 255) return false;
+  std::vector<char> buffer(size + 1);
+  if (napi_get_value_string_utf8(env, input, buffer.data(), buffer.size(), &size) != napi_ok) return false;
+  value->assign(buffer.data(), size);
+  return *value != "." && *value != ".." && value->find_first_of("/\\") == std::string::npos && value->find('\0') == std::string::npos;
+}
+static napi_value publish_directory(napi_env env, napi_callback_info info) {
+  napi_value args[4]; size_t argc = 4; int32_t from, to; std::string source, target;
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  if (argc != 4 || !descriptor(env, args[0], &from) || !entry_name(env, args[1], &source)
+      || !descriptor(env, args[2], &to) || !entry_name(env, args[3], &target)) return fail(env, "Expected directory descriptors and literal entry names");
+#ifdef __linux__
+  bool published = true;
+  if (syscall(SYS_renameat2, from, source.c_str(), to, target.c_str(), 1 /* RENAME_NOREPLACE */) != 0) {
+    if (errno == EEXIST || errno == ENOTEMPTY) published = false;
+    else return fail(env, strerror(errno));
+  }
+  napi_value result; napi_get_boolean(env, published, &result); return result;
+#else
+  return fail(env, "Atomic exclusive directory publication is verified only on Linux");
+#endif
+}
 static napi_value init(napi_env env, napi_value exports) {
   napi_value function;
   napi_create_function(env, "lock", NAPI_AUTO_LENGTH, lock, nullptr, &function);
   napi_set_named_property(env, exports, "lock", function);
   napi_create_function(env, "setTimes", NAPI_AUTO_LENGTH, set_times, nullptr, &function);
   napi_set_named_property(env, exports, "setTimes", function);
+  napi_create_function(env, "publishDirectory", NAPI_AUTO_LENGTH, publish_directory, nullptr, &function);
+  napi_set_named_property(env, exports, "publishDirectory", function);
   return exports;
 }
 NAPI_MODULE(NODE_GYP_MODULE_NAME, init)

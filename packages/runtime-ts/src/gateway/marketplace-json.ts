@@ -1,0 +1,6 @@
+import { object } from '../config/decoder.ts';
+import type { ConfigObject, Json } from '../config/decoder.ts';
+const floatFields = new WeakMap<object, Set<string>>();
+export function marketplaceJson(bytes: Buffer): ConfigObject { const text = new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(bytes), value: unknown = JSON.parse(text, function(this: object, key: string, value: unknown, context?: { source?: string }) { if (typeof value === 'number' && context?.source && !/^-?\d+$/.test(context.source)) { let fields = floatFields.get(this); if (!fields) floatFields.set(this, fields = new Set()); fields.add(key); } return value; }); return object(value) ? value : {}; }
+export function marketplaceInteger(parent: ConfigObject | Json[], key: string, allowBoolean = true): Json { const value = Array.isArray(parent) ? parent[Number(key)] : parent[key]; return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && !floatFields.get(parent)?.has(key) || allowBoolean && typeof value === 'boolean' ? value as Json : 0; }
+export function marketplaceHistory(value: Json | undefined): number[] { return Array.isArray(value) ? value.flatMap((item, index) => typeof item === 'number' && Number.isSafeInteger(item) && item >= 0 && !floatFields.get(value)?.has(String(index)) ? [item] : []) : []; }

@@ -69,12 +69,21 @@ async def main():
     workspace = root / "workspace"
     workspace.mkdir(mode=0o700, exist_ok=True)
     config_path = root / "config.json"
-    if args.get("mcpConfiguration") or args.get("installationMetadata"):
+    if args.get("mcpConfiguration") or args.get("installationMetadata") or args.get("marketplaceOrigin"):
         from nanobot.config.home import set_home_path
         from nanobot.config.loader import set_config_path
 
         set_home_path(root)
         set_config_path(config_path)
+    if args.get("marketplaceOrigin"):
+        import httpx
+        from marketplace_local_transport import LocalMarketplaceTransport
+
+        def marketplace_client():
+            return httpx.AsyncClient(transport=LocalMarketplaceTransport(args["marketplaceOrigin"]), follow_redirects=False, timeout=10)
+
+        network_guards.enter_context(patch("nanobot.webui.skills_marketplace._skills_client", marketplace_client))
+        network_guards.enter_context(patch("nanobot.webui.skills_marketplace._skillhub_client", marketplace_client))
     if args.get("cliCatalogSources"):
         from nanobot.apps.cli.service import _CATALOG_SOURCES
 
