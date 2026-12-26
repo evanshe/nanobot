@@ -1,3 +1,4 @@
+import { messageCapabilities } from "../../../packages/client-events/message-capabilities.mjs";
 import i18n from "i18next";
 import { resolveInitialLocale } from "../i18n/config";
 import { uploadAttachments, uploadCapability, type AttachmentReference, type UploadCapability } from "../../../packages/client-events/attachments";
@@ -184,6 +185,7 @@ export interface NanobotClientOptions {
   reconnect?: boolean;
   /** Maximum UTF-8 bytes accepted for one websocket message. */
   maxFrameBytes?: number;
+  capabilities?: readonly string[];
   /** Refresh authentication; discard side effects when the connection's signal aborts. */
   onReauth?: (signal: AbortSignal) => Promise<string | null>;
   socketFactory?: (url: string) => WebSocket;
@@ -245,6 +247,7 @@ function runObservation(event: InboundEvent): RunObservation | null {
  */
 export class NanobotClient {
   private socket: WebSocket | null = null;
+  private executionCapabilities = new Set<string>();
   private upload: UploadCapability | null = null;
   private receipts = new DeliveryReceipts();
   private statusHandlers = new Set<StatusHandler>();
@@ -290,6 +293,7 @@ export class NanobotClient {
   private intentionallyClosed = false;
 
   constructor(private options: NanobotClientOptions) {
+    this.updateCapabilities(options.capabilities ?? []);
     this.shouldReconnect = options.reconnect ?? true;
     this.maxBackoffMs = options.maxBackoffMs ?? 15_000;
     this.maxFrameBytes = this.normalizeMaxFrameBytes(options.maxFrameBytes);
@@ -782,10 +786,15 @@ export class NanobotClient {
     await this.requestMutation("background.update", { reference: attachment.reference });
   }
 
+  updateCapabilities(capabilities: readonly string[]): void { this.executionCapabilities = new Set(capabilities); }
+  supportsCapability(capability: string): boolean { return this.socket?.readyState === WS_OPEN && this.executionCapabilities.has(capability); }
+  private missingMessageCapability(options?: Parameters<NanobotClient["sendMessage"]>[3]): string | undefined { return messageCapabilities(options ?? {}).find(capability => !this.supportsCapability(capability)); }
+
   async sendAttachments(
     chatId: string, content: string, media: OutboundMedia[],
     options?: Parameters<NanobotClient["sendMessage"]>[3],
   ): Promise<void> {
+    const missing = this.missingMessageCapability(options); if (missing) throw new Error(`unsupported capability: ${missing}`);
     const socket = this.socket;
     const capability = this.upload;
     const turnId = options?.turnId ?? crypto.randomUUID();
@@ -849,6 +858,7 @@ export class NanobotClient {
       startsNewRun?: boolean;
     },
   ): boolean {
+    if (this.missingMessageCapability(options)) return false;
     if (options?.userShell && this.socket?.readyState !== WS_OPEN) return false;
     const temporary = this.temporaryChatIds.has(chatId);
     if (!temporary) this.knownChats.add(chatId);
@@ -1202,6 +1212,7 @@ export class NanobotClient {
   private handleClose(event?: { code?: number }): void {
     this.cancelReconnect();
     this.upload = null;
+    this.executionCapabilities.clear();
     this.receipts.close();
     this.socket = null;
     this.clearTemporaryChats();
@@ -1371,6 +1382,10 @@ export class NanobotClient {
 
   private rawSend(frame: Outbound): boolean {
     if (!this.socket) return false;
+    if (frame.type === "message") {
+      const missing = messageCapabilities({ userShell: frame.user_shell, cliApps: frame.cli_apps, mcpPresets: frame.mcp_presets, intent: frame.intent }).find(capability => !this.supportsCapability(capability));
+      if (missing) { if (frame.turn_id) { this.applyRunEffects(this.runs.transition({ kind: "reject", chatId: frame.chat_id, turnId: frame.turn_id })); this.emitError({ kind: "turn_rejected", chatId: frame.chat_id, turnId: frame.turn_id, detail: "unsupported_capability", reason: missing }); } return false; }
+    }
     try {
       this.socket.send(JSON.stringify(frame));
       this.lastSocketMessageSend = null;

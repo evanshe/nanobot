@@ -589,6 +589,7 @@ export class NanobotTui {
       return
     }
     if (visibleContent.startsWith("!")) {
+      if (!this.client.supportsCapability("webui.user-shell.v1")) { this.markSubmitUnsent(); this.status.content = "Shell commands are unavailable on this gateway."; return }
       this.sendGatewayCommand(visibleContent, "side_channel", false, { userShell: true })
       return
     }
@@ -2071,6 +2072,7 @@ export class NanobotTui {
         this.options.apiUrl,
         this.options.apiToken,
         this.apiReauthenticator,
+        { cliApps: this.client.supportsCapability("webui.cli-apps.execution.v1"), mcp: this.client.supportsCapability("webui.mcp.execution.v1") },
       )
       if (this.activeMentionQuery) this.syncComposerMenus()
     } catch {
@@ -2101,6 +2103,8 @@ export class NanobotTui {
       : ""
     return this.mentionCandidates.filter((candidate) => (
       candidate.session?.session_key !== currentKey
+      && (candidate.kind !== "cli" || this.client.supportsCapability("webui.cli-apps.execution.v1"))
+      && (candidate.kind !== "mcp" || this.client.supportsCapability("webui.mcp.execution.v1"))
     ))
   }
 

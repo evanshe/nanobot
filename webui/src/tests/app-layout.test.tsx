@@ -319,6 +319,7 @@ vi.mock("@/lib/nanobot-client", async (importOriginal) => {
     close = vi.fn();
     updateUrl = updateUrlSpy;
     updateMaxFrameBytes = vi.fn();
+    updateCapabilities = vi.fn();
   }
 
   return { ...actual, NanobotClient: MockClient };

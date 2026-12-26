@@ -1,14 +1,16 @@
 /** Fail-fast verification of the exact staged gateway tree, including unpushed commits. */
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), runtime = join(root, 'packages/runtime-ts'), python = join(root, '.venv/bin/python'), ruff = join(root, '.venv/bin/ruff');
-const fixtures = []; let browser = false, browserPattern, tui = false, full = false, readOnly = false, reportPath, bunPath, testConcurrency;
+const fixtures = []; let reuseWebuiPath; let browser = false, browserPattern, tui = false, full = false, readOnly = false, reportPath, bunPath, testConcurrency;
 for (let index = 2; index < process.argv.length; index++) {
   const argument = process.argv[index];
   if (argument === '--fixture') { const value = process.argv[++index]; if (!value || !/^test\/[A-Za-z0-9_.-]+\.(?:test|integration)\.ts$/.test(value)) throw new Error('explicit runtime test file required'); fixtures.push(value); }
+  else if (argument === '--reuse-webui') { reuseWebuiPath = process.argv[++index]; if (!reuseWebuiPath || !reuseWebuiPath.startsWith('/tmp/')) throw new Error('explicit prior WebUI evidence report required'); }
   else if (argument === '--browser') browser = true;
   else if (argument === '--browser-pattern') { browserPattern = process.argv[++index]; if (!browserPattern) throw new Error('browser pattern required'); }
   else if (argument === '--tui') tui = true;
@@ -20,7 +22,15 @@ for (let index = 2; index < process.argv.length; index++) {
   else throw new Error('unknown verification argument: ' + argument);
 }
 for (const fixture of fixtures) if (!existsSync(join(runtime, fixture))) throw new Error('explicit runtime test file does not exist: ' + fixture);
-const checks = [];
+const checks = [], inheritedEvidence = {};
+const webuiCheckNames = ['pinned WebUI Bun version', 'strict WebUI source', 'strict WebUI browser fixtures', 'WebUI import boundaries', 'WebUI import regression', 'WebUI CI script regression', 'complete WebUI regression', 'WebUI production build', 'WebUI lint'];
+function webuiArtifactDigest() {
+  const directory = join(root, 'nanobot/web/dist'), entries = [];
+  const visit = (path, prefix = '') => { for (const entry of readdirSync(path, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name, 'en'))) { const name = prefix + entry.name, file = join(path, entry.name); if (entry.isDirectory()) visit(file, name + '/'); else if (entry.isFile()) entries.push([name, createHash('sha256').update(readFileSync(file)).digest('hex')]); else throw new Error('WebUI artifact identity contains an unsupported file'); } };
+  visit(directory); if (!entries.some(([name]) => name === 'index.html')) throw new Error('complete production WebUI assets are required for evidence reuse');
+  return createHash('sha256').update(JSON.stringify(entries)).digest('hex');
+}
+
 function run(name, executable, args, cwd = root, capture = false, environment) {
   const result = spawnSync(executable, args, { cwd, stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8', env: environment, maxBuffer: 16 * 1024 * 1024 });
   checks.push({ name, exit_code: result.status, signal: result.signal });
@@ -40,6 +50,16 @@ const base = git('upstream checkpoint', ['rev-parse', '--verify', 'refs/remotes/
 run('fast-forward ancestry checkpoint', 'git', ['merge-base', '--is-ancestor', base, 'HEAD']);
 const files = git('entire unpublished file scope', ['diff', '--name-only', '-z', base, tree]).split('\0').filter(Boolean), existing = files.filter(file => existsSync(join(root, file)));
 run('entire unpublished diff check', 'git', ['diff', '--check', base, tree]);
+if (reuseWebuiPath) {
+  const evidence = JSON.parse(readFileSync(reuseWebuiPath, 'utf8'));
+  if (!evidence || evidence.webui_verified !== true || !/^[0-9a-f]{40}$/.test(evidence.staged_tree) || evidence.base_commit !== base || !Array.isArray(evidence.checks) || !webuiCheckNames.every(name => { const matches = evidence.checks.filter(check => check.name === name); return matches.length === 1 && matches[0].exit_code === 0 && matches[0].signal === null; })) throw new Error('prior passing WebUI source/build evidence is incomplete');
+  const differences = git('inherited WebUI dependency diff', ['diff', '--name-only', '-z', evidence.staged_tree, tree]).split('\0').filter(Boolean);
+  if (differences.some(file => !(file.startsWith('tui/') && file.endsWith('.test.ts')) && !file.startsWith('docs/typescript-runtime-') && file !== 'scripts/verify_ts_gateway_batch.mjs')) throw new Error('WebUI evidence cannot be reused after a frontend, shared, backend or dependency change');
+  if (evidence.artifacts_sha256 !== webuiArtifactDigest()) throw new Error('WebUI production assets changed after the recorded build');
+  inheritedEvidence.webui = { report: reuseWebuiPath, original_tree: evidence.staged_tree, intervening_files: differences, artifacts_sha256: evidence.artifacts_sha256, checks: webuiCheckNames, reason: 'Only TUI test files, migration documentation or the verification driver changed; WebUI/shared/backend/dependency sources and production asset bytes are unchanged.' };
+  checks.push({ name: 'inherited WebUI source and production build evidence', exit_code: 0, signal: null });
+}
+
 for (const file of existing.filter(file => file.endsWith('.json'))) JSON.parse(readFileSync(join(root, file), 'utf8'));
 for (const file of existing.filter(file => file.endsWith('.mjs'))) run('syntax ' + file, process.execPath, ['--check', join(root, file)]);
 const pythonFiles = existing.filter(file => file.endsWith('.py')); if (pythonFiles.length) run('changed Python Ruff', ruff, ['check', ...pythonFiles]);
@@ -48,7 +68,7 @@ if (files.some(file => file.startsWith('packages/runtime-ts/native/'))) run('nat
 run('strict runtime', 'npm', ['run', 'typecheck'], runtime);
 run('strict client/events', 'npm', ['run', 'typecheck:events'], runtime);
 run('client interface inventory', process.execPath, [join(root, 'scripts/inventory_ts_gateway_clients.mjs'), '--check']);
-if (files.some(file => file.startsWith('webui/'))) {
+if (files.some(file => file.startsWith('webui/')) && !reuseWebuiPath) {
   if (!bunPath) throw new Error('WebUI source changes require --bun for the pinned React/import checks');
   const webuiRoot = join(root, 'webui'), webuiHome = mkdtempSync(join(tmpdir(), 'nanobot-stage5-webui-source-')), webuiEnvironment = { PATH: [dirname(process.execPath), dirname(bunPath), '/usr/bin', '/bin'].join(':'), HOME: webuiHome, USERPROFILE: webuiHome, XDG_CONFIG_HOME: join(webuiHome, 'config'), XDG_CACHE_HOME: join(webuiHome, 'cache'), XDG_DATA_HOME: join(webuiHome, 'data'), TMPDIR: webuiHome, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TZ: 'UTC' };
   try {
@@ -61,6 +81,7 @@ if (files.some(file => file.startsWith('webui/'))) {
     run('complete WebUI regression', 'npm', ['test'], webuiRoot, false, webuiEnvironment);
     run('WebUI production build', 'npm', ['run', 'build'], webuiRoot, false, webuiEnvironment);
     run('WebUI lint', 'npm', ['run', 'lint'], webuiRoot, false, webuiEnvironment);
+    if (reportPath) writeFileSync(reportPath + '.webui.json', JSON.stringify({ webui_verified: true, scope: 'WebUI source and production build only', staged_tree: tree, base_commit: base, checks: checks.filter(check => webuiCheckNames.includes(check.name)), artifacts_sha256: webuiArtifactDigest() }, null, 2) + '\n', { mode: 0o600 });
   } finally { rmSync(webuiHome, { recursive: true, force: true }); }
 }
 if (files.some(file => file === 'nanobot/webui/client_contract.py' || file === 'tests/webui/test_client_contract.py')) run('same-version Python contract/runtime config', python, ['-m', 'pytest', 'tests/webui/test_client_contract.py', 'tests/webui/test_settings_runtime.py', '-q']);
@@ -81,6 +102,6 @@ if (full) { if (testConcurrency) run('complete runtime package regression (concu
 if (browser || browserPattern) run('actual Chromium acceptance', process.execPath, ['--test', ...(browserPattern ? ['--test-name-pattern=' + browserPattern] : []), 'test/gateway-browser.integration.ts', 'test/gateway-dream-capability.integration.ts'], runtime);
 if (tui) run('installed TUI acceptance', 'npm', ['run', 'test:gateway-tui'], runtime);
 if (checkpoint() !== tree) throw new Error('the staged tree changed during verification; re-run before committing');
-const report = { verified: true, ...(testConcurrency ? { test_concurrency: testConcurrency } : {}), staged_tree: tree, base_commit: base, staged_files: staged, unpublished_files: files, checks };
+const report = { verified: true, ...(Object.keys(inheritedEvidence).length ? { inherited_evidence: inheritedEvidence } : {}), ...(testConcurrency ? { test_concurrency: testConcurrency } : {}), staged_tree: tree, base_commit: base, staged_files: staged, unpublished_files: files, checks };
 if (reportPath) writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
 process.stdout.write(JSON.stringify(report) + '\n');

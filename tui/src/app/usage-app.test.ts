@@ -43,7 +43,8 @@ describe("TUI /usage", () => {
   async function mount(history: (init?: RequestInit) => Promise<Response> = async () => Response.json(page())) {
     const sent: string[] = []
     const client = {
-      activeChatId: "chat", connect() {}, close() {},
+      supportsCapability() { return true },
+    activeChatId: "chat", connect() {}, close() {},
       send(content: string) { sent.push(content); return "turn" },
       async sendAttachments(content: string) { return this.send(content) },
       async inspectAttachment(): Promise<never> { throw new Error("file not found") },

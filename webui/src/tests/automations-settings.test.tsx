@@ -1088,3 +1088,8 @@ describe("Automation task list and detail sheet", () => {
     expect(within(dialog).getByRole("button", { name: "Edit" })).toBeEnabled();
   });
 });
+
+it("keeps ordinary automation management visible while a host without automation chat omits creation", () => {
+  const onStartChat = vi.fn(); render(<Harness automationChatSupported={false} onStartChat={onStartChat} settingsSnapshot={modelSettings} />);
+  expect(screen.queryByRole("textbox", { name: "Describe an automation" })).not.toBeInTheDocument(); expect(onStartChat).not.toHaveBeenCalled(); expect(screen.getByRole("heading", { name: "Automations" })).toBeInTheDocument();
+});

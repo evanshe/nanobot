@@ -1,3 +1,4 @@
+import { rejectDeferredMessage } from './message-capabilities.ts';
 import { referenceNonImageAttachments } from '../agent/media.ts';
 import { canonicalDisplayFacts } from './history-backfill.ts';
 import type { GatewayLocalAttachments, AttachmentScopeGrant } from './local-attachments.ts';
@@ -183,6 +184,7 @@ export class GatewayChat {
   }
   async #dispatch(peer: ChatPeer, client: string, fallback: string, value: ConfigObject, authenticatedWebui: boolean): Promise<void> {
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
+    rejectDeferredMessage(value);
     this.connect(peer);
     const type = value.type ?? 'message';
     if (type !== 'attach') { try { this.#bus.admission.check(); } catch (error) { if (error instanceof RuntimeMaintenanceError) throw new GatewayReadError(503, error.message); throw error; } }

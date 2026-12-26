@@ -91,6 +91,12 @@ def run(chat=None, reference=None, replay_reference=False):
         wait_for("Ready")
         wait_for(args["version"])
         if not chat:
+            if args.get("messageCapabilities"):
+                command = b"!printf SYNTHETIC_NEVER_EXECUTE"
+                os.write(master, command + b"\r")
+                wait_for("Shell commands are unavailable on this gateway.")
+                wait_for(command.decode())
+                os.write(master, b"\x7f" * len(command))
             if args.get("helpSelection"):
                 os.write(master, b"/n")
                 wait_for("actual new menu", predicate=lambda: any("│ › /new" in row and "Reset this topic and start a new one." in row for row in screen.display))
@@ -192,4 +198,4 @@ if args.get("restart"):
     print(json.dumps({"stage5Phase": "restart", "chat_id": chat_id}), flush=True)
     args["url"] = json.loads(sys.stdin.readline())["url"]
 assert run(chat_id, replay_reference=bool(args.get("sessionReferenceSelection"))) == chat_id
-print(json.dumps({"chat_id": chat_id, "localAttachmentRecognized": bool(args.get("localAttachmentPath")), "firstRendered": True, "newRendered": bool(args.get("helpSelection")), "helpRendered": bool(args.get("helpSelection")), "statusRendered": bool(args.get("helpSelection")), "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart")), **({"fileActivityRendered": True} if args.get("fileActivity") else {})}))
+print(json.dumps({"chat_id": chat_id, "deferredShellRefused": bool(args.get("messageCapabilities")), "localAttachmentRecognized": bool(args.get("localAttachmentPath")), "firstRendered": True, "newRendered": bool(args.get("helpSelection")), "helpRendered": bool(args.get("helpSelection")), "statusRendered": bool(args.get("helpSelection")), "runtimeModelRendered": bool(args.get("runtimeModelChange")), "runtimeModelMenuRendered": bool(args.get("runtimeModelChange")), "sessionModelRendered": bool(args.get("sessionModelSelection")), "resumedRendered": True, "exitCodes": [0, 0, 0] if args.get("sessionReferenceSelection") else [0, 0], "sessionReferenceRendered": bool(args.get("sessionReferenceSelection")), "reference_source_chat_id": source_chat_id if args.get("sessionReferenceSelection") else None, "reference_name": reference_name, "backendRestarted": bool(args.get("restart")), **({"fileActivityRendered": True} if args.get("fileActivity") else {})}))

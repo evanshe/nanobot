@@ -29,6 +29,7 @@ export interface AppOptions {
 }
 
 export interface ChatClient {
+  supportsCapability(capability: string): boolean
   readonly activeChatId: string
   connect(): void
   close(): void

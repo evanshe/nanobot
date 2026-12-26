@@ -83,6 +83,7 @@ export function useLocalGateway(prefetchChat: () => void) {
     if (host.socketFactory) client.updateUrl(url, host.socketFactory);
     else client.updateUrl(url);
     client.updateMaxFrameBytes(boot.limits?.transport.max_frame_bytes);
+    client.updateCapabilities(credentials.webuiCapabilities);
     setState((current) => current.status === "ready" && current.client === client ? {
       ...current,
       ...credentials,
@@ -109,6 +110,7 @@ export function useLocalGateway(prefetchChat: () => void) {
         const client: NanobotClient = new NanobotClient({
           url,
           maxFrameBytes: boot.limits?.transport.max_frame_bytes,
+          capabilities: credentials.webuiCapabilities,
           socketFactory: host.socketFactory,
           onReauth: async (signal) => {
             try {

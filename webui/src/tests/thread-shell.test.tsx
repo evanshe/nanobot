@@ -148,7 +148,7 @@ function wrap(
   children: ReactNode,
   modelName?: string | null,
   token = "tok",
-  webuiCapabilities: string[] = [],
+  webuiCapabilities: string[] = ["webui.user-shell.v1", "webui.cli-apps.execution.v1", "webui.mcp.execution.v1"],
 ) {
   return (
     <ClientProvider

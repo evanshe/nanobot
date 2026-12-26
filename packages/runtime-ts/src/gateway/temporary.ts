@@ -1,3 +1,4 @@
+import { rejectDeferredMessage } from './message-capabilities.ts';
 import { referenceNonImageAttachments } from '../agent/media.ts';
 import type { SessionRecord } from '../session/records.ts';
 import { GatewayHelpCommands } from './help-command.ts';
@@ -131,6 +132,7 @@ export class GatewayTemporaryChats {
         await this.discard(peer, chat); return;
       }
       if (envelope.type !== 'message') throw new GatewayReadError(501, 'temporary chat action is not implemented');
+      rejectDeferredMessage(envelope);
       if (Object.keys(envelope).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'locale', 'workspace_scope', 'session_mentions', 'quoted_context', 'media'].includes(name))) throw new GatewayReadError(501, 'temporary message options are not implemented');
       if (envelope.locale !== undefined && (typeof envelope.locale !== 'string' || !envelope.locale || envelope.locale.length > 64)) throw new GatewayReadError(400, 'invalid command locale');
       if (envelope.workspace_scope !== undefined) {

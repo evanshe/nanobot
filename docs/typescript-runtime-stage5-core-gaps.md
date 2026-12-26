@@ -40,6 +40,8 @@ There is no existing optional name here for all settings, all remote profiles, g
 
 The isolated account reader now projects real explicit instance-owned OAuth status and dependency availability, and direct model discovery accepts only immutable launch-approved HTTPS/loopback services through the shared scoped transport (5.3cf). This does not claim OAuth login/refresh, account hybrid catalog/cache, proxy execution or installed pilot admission. Source-profile credentials and implicit Codex imports are never authorized by a metadata read.
 
+Chat execution extensions now have real SDK/upload, persistent/private/terminal ingress and visible composer/mention/automation-creation gates (5.3cg). Python advertises its existing user Shell, CLI and MCP engines; TS omits them. Settings/package/MCP/OAuth/channel/feature action controls still need their matching gates; ordinary settings and automation management remain mandatory independently.
+
 ## Quantitative scope
 
 The corrected generated inventory contains **176 provenance references: 51 HTTP paths, 62 mutation calls/wrappers, 47 inbound-event declarations and 16 outbound-action declarations**. It preserves repeated consumers and dynamic wrappers. URL-root API/WebUI/auth expressions are included; development gallery fixture data and executable module import/glob paths are excluded. The earlier 211 count included 34 module/asset references and one gallery fixture and must not be used as a core endpoint denominator.

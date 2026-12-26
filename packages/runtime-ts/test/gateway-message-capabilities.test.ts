@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { WebSocket } from 'ws';
+import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
+import { startInternalWebUIBridge } from './gateway-webui-bridge.ts';
+import type { ConfigObject } from '../src/config/decoder.ts';
+async function until(check: () => boolean): Promise<void> { const deadline = Date.now() + 4000; while (!check()) { if (Date.now() > deadline) throw new Error('capability receipt timeout'); await new Promise(resolve => setTimeout(resolve, 5)); } }
+test('real persistent, private and terminal ingress refuses deferred engines before uploads, receipts or model execution', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-message-gates-')), root = fileURLToPath(new URL('../../../', import.meta.url)), source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') }, target = { configRoot: join(directory, 'target-config'), stateRoot: join(directory, 'target-state'), workspaceRoot: join(directory, 'target-workspace') }; for (const path of Object.values(source)) await mkdir(path); let requests = 0;
+  const service = createServer((_request, response) => { requests++; response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.end('data: {"choices":[{"delta":{"content":"Synthetic ordinary reply"},"finish_reason":null}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'); }); service.listen(0, '127.0.0.1'); await once(service, 'listening'); const address = service.address(); assert.ok(address && typeof address !== 'string'); const runtime = await startIsolatedDevelopmentGateway({ enabled: true, source, target, providerBase: `http://127.0.0.1:${address.port}/v1`, version: '0.4.2', model: 'synthetic', secret: 'synthetic' }), bridge = await startInternalWebUIBridge(runtime), sockets: WebSocket[] = [];
+  async function connect(base: string, internal: boolean) { const issued = await (await fetch(base + (internal ? '/webui/bootstrap' : '/auth/token'), { headers: { Authorization: 'Bearer synthetic' } })).json() as { token: string; api_token: string }; const socket = new WebSocket(base.replace('http:', 'ws:') + '/ws?token=' + issued.token), frames: ConfigObject[] = []; sockets.push(socket); socket.on('message', bytes => frames.push(JSON.parse(bytes.toString()))); await until(() => frames.some(frame => frame.event === 'ready')); return { socket, frames, headers: { Authorization: `Bearer ${issued.api_token}` } }; }
+  try {
+    const owner = await connect(bridge.url, true); owner.socket.send(JSON.stringify({ type: 'new_temporary_chat', request_id: 'private' })); await until(() => owner.frames.some(frame => frame.event === 'attached' && frame.request_id === 'private')); const privateChat = owner.frames.find(frame => frame.event === 'attached' && frame.request_id === 'private')!.chat_id, terminal = await connect(runtime.gateway.url, false);
+    const variants: [ConfigObject, string][] = [[{ user_shell: true }, 'webui.user-shell.v1'], [{ cli_apps: [{ name: 'never-run' }] }, 'webui.cli-apps.execution.v1'], [{ mcp_presets: [{ name: 'never-connect' }] }, 'webui.mcp.execution.v1'], [{ intent: 'create_automation' }, 'webui.automation-chat.v1']]; let count = 0;
+    for (const client of [owner, terminal]) for (const chat of client === owner ? ['ordinary', privateChat] : ['terminal']) for (const [extension, capability] of variants) {
+      const turn = `refused:${count++}`; client.socket.send(JSON.stringify({ type: 'message', chat_id: chat, turn_id: turn, content: 'Synthetic extension must not execute', media: [{ reference: 'never-adopt' }], ...extension, webui: client === owner })); await until(() => client.frames.some(frame => frame.event === 'error' && frame.turn_id === turn)); assert.match(String(client.frames.find(frame => frame.event === 'error' && frame.turn_id === turn)!.detail), new RegExp(capability.replaceAll('.', '\\.'))); assert.equal(client.frames.some(frame => frame.event === 'message_accepted' && frame.turn_id === turn), false);
+    }
+    assert.equal(requests, 0); const sessions = await (await fetch(bridge.url + '/api/sessions', { headers: owner.headers })).json() as { sessions: unknown[] }; assert.deepEqual(sessions.sessions, []);
+    owner.socket.send(JSON.stringify({ type: 'message', chat_id: 'ordinary', turn_id: 'normal', content: 'Ordinary scoped chat still runs', webui: true })); await until(() => owner.frames.some(frame => frame.event === 'turn_end' && frame.turn_id === 'normal')); assert.equal(requests, 1); assert.deepEqual(runtime.gateway.identity.webui.capabilities, []);
+    const sourceContract = spawnSync(join(root, '.venv/bin/python'), ['-c', 'import json; from nanobot.webui.client_contract import webui_contract; print(json.dumps(webui_contract()))'], { cwd: directory, env: { PATH: '', HOME: directory, PYTHONPATH: root }, encoding: 'utf8' }); assert.equal(sourceContract.status, 0, sourceContract.stderr); const capabilities = JSON.parse(sourceContract.stdout).capabilities as string[]; for (const [, capability] of variants) assert.ok(capabilities.includes(capability)); t.diagnostic(`${count} real wire refusals, zero deferred engine/model requests, one subsequent ordinary turn; actual Source full contract retained`);
+  } finally { for (const socket of sockets) socket.terminate(); await bridge.close(); await runtime.close(); service.closeAllConnections(); await new Promise<void>(resolve => service.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
+});

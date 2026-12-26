@@ -447,7 +447,7 @@ export function ThreadShell({
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([]);
   const [mentionCatalogRequestCount, setMentionCatalogRequestCount] = useState(0);
   const requestMentionCatalogs = useCallback(() => setMentionCatalogRequestCount((count) => count + 1), []);
-  const cliApps = useInstalledSettingItems({
+  const cliAppsCatalog = useInstalledSettingItems({
     requestCount: mentionCatalogRequestCount,
     getToken,
     eventName: CLI_APPS_CHANGED_EVENT,
@@ -455,9 +455,10 @@ export function ThreadShell({
     isPayload: isCliAppsPayload,
     selectItems: installedCliAppsFromPayload,
   });
+  const cliApps = webuiCapabilities.includes("webui.cli-apps.execution.v1") ? cliAppsCatalog : [];
   const toolsCatalog = getToolsCatalog(client, token);
   const mcpPayload = useMcpPresetCatalog(toolsCatalog, mentionCatalogRequestCount, true);
-  const mcpPresets = useMemo(() => mcpPayload ? installedMcpPresetsFromPayload(mcpPayload) : [], [mcpPayload]);
+  const mcpPresets = useMemo(() => mcpPayload && webuiCapabilities.includes("webui.mcp.execution.v1") ? installedMcpPresetsFromPayload(mcpPayload) : [], [mcpPayload, webuiCapabilities]);
   const [settings, setSettings] = useState<SettingsPayload | null>(settingsSnapshot);
   const [modelFallback, setModelFallback] = useState<{
     chatId: string;
@@ -1241,6 +1242,7 @@ export function ThreadShell({
       <SubagentTaskDock inputKey={latestSubagentInputKey(displayMessages)} />
       {session ? (
         <ThreadComposer
+          userShellSupported={webuiCapabilities.includes("webui.user-shell.v1")}
           key={`${draftKey}:${restoredFirstDraft?.chatId === chatId ? restoredFirstDraft.revision : 0}`}
           draftKey={draftKey}
           draftStore={draftStore}
@@ -1301,6 +1303,7 @@ export function ThreadShell({
         />
       ) : (
         <ThreadComposer
+          userShellSupported={webuiCapabilities.includes("webui.user-shell.v1")}
           key={draftKey}
           draftKey={draftKey}
           draftStore={draftStore}

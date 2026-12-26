@@ -110,6 +110,7 @@ describe("NanobotClient", () => {
   it("omits model options for Temporary Chats and shell commands", async () => {
     const client = new NanobotClient({ url: "ws://test", reconnect: false,
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket });
+    client.updateCapabilities(["webui.user-shell.v1", "webui.cli-apps.execution.v1", "webui.mcp.execution.v1", "webui.automation-chat.v1"]);
     client.connect();
     const socket = lastSocket();
     socket.fakeOpen();
@@ -1131,6 +1132,7 @@ describe("NanobotClient", () => {
 
   it("sends bang commands with a receipt without taking over an active run or replaying on reconnect", async () => {
     const client = new NanobotClient({ url: "ws://test", socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket });
+    client.updateCapabilities(["webui.user-shell.v1"]);
     client.connect();
     const socket = lastSocket();
     socket.fakeOpen();
@@ -1151,6 +1153,7 @@ describe("NanobotClient", () => {
 
   it.each(["disconnected", "write failure"])("does not queue a failed bang command for reconnect: %s", async (failure) => {
     const client = new NanobotClient({ url: "ws://test", socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket });
+    client.updateCapabilities(["webui.user-shell.v1"]);
     client.connect();
     const socket = lastSocket();
     if (failure === "write failure") {
@@ -1168,6 +1171,7 @@ describe("NanobotClient", () => {
 
   it("reports a gateway-rejected bang command to its receipt waiter", async () => {
     const client = new NanobotClient({ url: "ws://test", socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket });
+    client.updateCapabilities(["webui.user-shell.v1"]);
     client.connect();
     const socket = lastSocket();
     socket.fakeOpen();
@@ -2667,6 +2671,7 @@ describe("NanobotClient", () => {
       reconnect: false,
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
     });
+    client.updateCapabilities(["webui.user-shell.v1", "webui.cli-apps.execution.v1", "webui.mcp.execution.v1", "webui.automation-chat.v1"]);
     client.connect();
     lastSocket().fakeOpen();
 
@@ -2691,6 +2696,7 @@ describe("NanobotClient", () => {
       reconnect: false,
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
     });
+    client.updateCapabilities(["webui.user-shell.v1", "webui.cli-apps.execution.v1", "webui.mcp.execution.v1", "webui.automation-chat.v1"]);
     client.connect();
     lastSocket().fakeOpen();
 
@@ -2734,6 +2740,7 @@ describe("NanobotClient", () => {
       reconnect: false,
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
     });
+    client.updateCapabilities(["webui.user-shell.v1", "webui.cli-apps.execution.v1", "webui.mcp.execution.v1", "webui.automation-chat.v1"]);
     client.connect();
     lastSocket().fakeOpen();
 
@@ -3117,5 +3124,25 @@ describe("binary attachment transport", () => {
       expect(client.getRunState("chat").active).toBe(false);
       expect(socket.sent.filter((frame) => JSON.parse(frame).type === "message")).toHaveLength(0);
     } finally { client.close(); vi.unstubAllGlobals(); }
+  });
+});
+
+
+describe("message execution capabilities", () => {
+  it("blocks optional extensions before uploads or admission and discards grants on disconnect", async () => {
+    const client = new NanobotClient({ url: "ws://test", reconnect: false, socketFactory: url => new FakeSocket(url) as unknown as WebSocket });
+    client.connect(); const socket = lastSocket(); socket.fakeOpen();
+    const options: NonNullable<Parameters<NanobotClient["sendMessage"]>[3]>[] = [{ userShell: true }, { cliApps: [{ name: "synthetic" }] }, { mcpPresets: [{ name: "synthetic" }] }, { intent: "create_automation" }];
+    const upload = vi.spyOn(globalThis, "fetch");
+    try {
+      for (const option of options) { expect(client.sendMessage("blocked", "synthetic extension", undefined, option)).toBe(false); await expect(client.sendAttachments("blocked", "synthetic extension", [], option)).rejects.toThrow("unsupported capability"); }
+      expect(upload).not.toHaveBeenCalled(); expect(socket.sent).toEqual([]); expect(client.hasUnsettledRun("blocked")).toBe(false);
+      expect(client.sendMessage("normal", "ordinary chat remains available")).toBe(true);
+      client.updateCapabilities(["webui.user-shell.v1", "webui.cli-apps.execution.v1", "webui.mcp.execution.v1", "webui.automation-chat.v1"]);
+      for (const option of options) expect(client.sendMessage("supported", "synthetic extension", undefined, option)).toBe(true);
+      socket.close(); client.connect(); lastSocket().fakeOpen();
+      for (const option of options) expect(client.sendMessage("reconnected", "synthetic extension", undefined, option)).toBe(false);
+      client.updateCapabilities(["webui.user-shell.v1"]); expect(client.sendMessage("fresh", "synthetic shell", undefined, { userShell: true })).toBe(true);
+    } finally { upload.mockRestore(); client.close(); }
   });
 });

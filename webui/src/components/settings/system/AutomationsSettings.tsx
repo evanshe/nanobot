@@ -62,6 +62,7 @@ const EMPTY_SESSIONS: ChatSummary[] = [];
 
 export function AutomationsSettings({
   token = "",
+  automationChatSupported = true,
   payload, loading, filter, actionKey, error,
   titleOverrides = EMPTY_TITLE_OVERRIDES,
   sessions = EMPTY_SESSIONS,
@@ -72,6 +73,7 @@ export function AutomationsSettings({
   onChangeChat,
 }: {
   token?: string;
+  automationChatSupported?: boolean;
   payload: AutomationsPayload | null;
   titleOverrides?: Record<string, string>;
   sessions?: ChatSummary[];
@@ -192,7 +194,7 @@ export function AutomationsSettings({
     content: string,
     images?: SendAttachment[],
     options?: SendOptions,
-  ) => onStartChat?.(
+  ) => automationChatSupported && onStartChat?.(
     content.trim(),
     images,
     { ...options, intent: "create_automation" },
@@ -235,7 +237,7 @@ export function AutomationsSettings({
       </header>
 
       <div className="settings-stack">
-        {onStartChat ? (
+        {onStartChat && automationChatSupported ? (
           <div
             className="automation-create-composer"
             aria-label={tx("settings.automations.create", "Create automation")}

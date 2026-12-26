@@ -178,6 +178,7 @@ interface ThreadComposerProps {
   variant?: "thread" | "hero";
   slashCommands?: SlashCommand[];
   onMentionSearch?: () => void;
+  userShellSupported?: boolean;
   cliApps?: CliAppInfo[];
   mcpPresets?: McpPresetInfo[];
   sessions?: ChatSummary[];
@@ -474,6 +475,7 @@ export function ThreadComposer({
   variant = "thread",
   slashCommands = [],
   onMentionSearch,
+  userShellSupported = true,
   cliApps = [],
   mcpPresets = [],
   sessions = [],
@@ -803,6 +805,7 @@ export function ThreadComposer({
   const hasComposerContent = value.trim().length > 0 || readyImages.length > 0;
   const canSend =
     !sendDisabled
+    && (!isUserShell || userShellSupported)
     && !requiresModelSetup
     && !encoding
     && !hasErrors

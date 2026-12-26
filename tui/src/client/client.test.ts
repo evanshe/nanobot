@@ -140,6 +140,7 @@ describe("gateway protocol", () => {
         ws_url: "ws://nanobot.test/ws?mode=local",
         token: "socket token",
         api_token: "api-token",
+        terminal: { webui: { capabilities: ["webui.user-shell.v1", "webui.mcp.execution.v1"] } },
       }))
     }) as typeof fetch
 
@@ -155,6 +156,7 @@ describe("gateway protocol", () => {
         wsUrl: "ws://nanobot.test/ws?mode=local&token=socket+token&client_id=tui-42",
         apiUrl: "http://nanobot.test",
         apiToken: "api-token",
+        capabilities: ["webui.user-shell.v1", "webui.mcp.execution.v1"],
       })
     } finally {
       globalThis.fetch = original
@@ -550,6 +552,7 @@ describe("gateway protocol", () => {
     try {
       const events: InboundEvent[] = []
       const client = new NanobotClient({
+        capabilities: ["webui.user-shell.v1", "webui.cli-apps.execution.v1"],
         url: "ws://nanobot.test/ws",
         chatId: "terminal",
         initialWorkspaceScope: {
@@ -1390,7 +1393,7 @@ describe("gateway protocol", () => {
     }) as typeof fetch
 
     try {
-      expect(await fetchMentionCandidates("http://nanobot.test", "secret")).toEqual([
+      expect(await fetchMentionCandidates("http://nanobot.test", "secret", undefined, { cliApps: true, mcp: true })).toEqual([
         {
           kind: "cli",
           name: "github",
@@ -1443,7 +1446,7 @@ describe("gateway protocol", () => {
     }) as typeof fetch
 
     try {
-      const before = await fetchMentionCandidates("http://nanobot.test", "secret")
+      const before = await fetchMentionCandidates("http://nanobot.test", "secret", undefined, { cliApps: true, mcp: true })
       expect(before.map(({ kind, name, targetName }) => ({ kind, name, targetName }))).toEqual([
         { kind: "cli", name: "luma-2", targetName: "luma" },
         { kind: "mcp", name: "LUMA-3", targetName: "LUMA" },
@@ -1454,7 +1457,7 @@ describe("gateway protocol", () => {
         .toEqual(["Same title", "Same title"])
 
       renamed = true
-      const after = await fetchMentionCandidates("http://nanobot.test", "secret")
+      const after = await fetchMentionCandidates("http://nanobot.test", "secret", undefined, { cliApps: true, mcp: true })
       expect(after.filter((item) => item.kind === "session").map((item) => item.session)).toEqual([
         { id: "handle_notes", name: "bime", session_key: "websocket:notes", title: "Same title" },
         { id: "handle_plan", name: "luma", session_key: "websocket:plan", title: "Renamed chat" },
@@ -1485,7 +1488,7 @@ describe("gateway protocol", () => {
         ["websocket:invalid", "Invalid handle", undefined],
         ["websocket:alias", "Old alias", undefined],
       ])
-      expect(await fetchMentionCandidates("http://nanobot.test", "secret")).toEqual([])
+      expect(await fetchMentionCandidates("http://nanobot.test", "secret", undefined, { cliApps: true, mcp: true })).toEqual([])
     } finally {
       globalThis.fetch = original
     }
@@ -1532,4 +1535,26 @@ test("uploads clipboard bytes over HTTP, sends only a reference, and awaits acce
     globalThis.fetch = originalFetch
     Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: originalSocket })
   }
+})
+
+test("fresh bootstrap execution grants gate attachments and sends and are discarded on disconnect", async () => {
+  const original = globalThis.WebSocket, originalFetch = globalThis.fetch
+  let socket: FakeSocket | undefined, uploads = 0
+  let grants: string[] = []
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: class extends FakeSocket { constructor() { super(); socket = this } } })
+  globalThis.fetch = Object.assign(async () => { uploads++; throw new Error("must not upload") }, { preconnect() { uploads++; throw new Error("must not preconnect") } })
+  const client = new NanobotClient({ reconnect: false, resolveConnection: async () => ({ wsUrl: "ws://nanobot.test/ws", apiUrl: "http://nanobot.test", apiToken: "synthetic", capabilities: grants }), onEvent() {}, onStatus() {} })
+  try {
+    client.connect(); await waitUntil(() => !!socket); socket!.emit("message", { data: JSON.stringify({ event: "attached", chat_id: "synthetic" }) })
+    const options = [{ userShell: true }, { cliApps: [{ name: "synthetic" }] }, { mcpPresets: [{ name: "synthetic" }] }]
+    for (const option of options) { expect(() => client.send("extension", option)).toThrow("unsupported capability"); await expect(client.sendAttachments("extension", option)).rejects.toThrow("unsupported capability") }
+    expect(uploads).toBe(0); expect(socket!.sent).toEqual([]); client.send("ordinary chat")
+    grants = ["webui.user-shell.v1", "webui.cli-apps.execution.v1", "webui.mcp.execution.v1"]
+    client.close(); socket = undefined; client.connect(); await waitUntil(() => !!socket); socket!.emit("message", { data: JSON.stringify({ event: "attached", chat_id: "synthetic" }) })
+    for (const option of options) client.send("extension", option)
+    expect(socket!.sent.length).toBe(3)
+    grants = []; client.close(); socket = undefined; client.connect(); await waitUntil(() => !!socket)
+    for (const option of options) expect(() => client.send("stale extension", option)).toThrow("unsupported capability")
+    expect(socket!.sent).toEqual([])
+  } finally { client.close(); globalThis.fetch = originalFetch; Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original }) }
 })

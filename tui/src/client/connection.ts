@@ -1,3 +1,4 @@
+import { gatewayCapabilities } from "../../../packages/client-events/message-capabilities.mjs"
 import type { GatewayConnection, GatewayHealthStatus } from "./types"
 import { isRecord } from "./validation"
 
@@ -52,6 +53,7 @@ export async function fetchGatewayConnection(
   wsUrl.searchParams.append("client_id", clientId)
   return {
     wsUrl: wsUrl.toString(),
+    capabilities: gatewayCapabilities(payload.terminal),
     apiUrl,
     apiToken: typeof payload.api_token === "string" ? payload.api_token : "",
   }

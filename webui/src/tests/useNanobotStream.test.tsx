@@ -74,8 +74,9 @@ function normalizeProjection(messages: UIMessage[]): Array<Record<string, unknow
   });
 }
 
-function fakeClient() {
+function fakeClient(capabilities: readonly string[] = []) {
   const { client: lifecycle, receive } = createStreamClient();
+  lifecycle.updateCapabilities(capabilities);
   const statusHandlers = new Set<(status: ConnectionStatus) => void>();
   const errorHandlers = new Set<(error: StreamError) => void>();
   const requestMutation = vi.fn().mockResolvedValue({});
@@ -3212,7 +3213,7 @@ describe("useNanobotStream", () => {
   });
 
   it("delivers bang output separately while the active Agent answer continues", async () => {
-    const fake = fakeClient();
+    const fake = fakeClient(["webui.user-shell.v1"]);
     const { result } = renderHook(() => useNanobotStream("shell", EMPTY_MESSAGES), { wrapper: wrap(fake.client) });
     act(() => { result.current.send("long task"); });
     const activeTurnId = fake.client.sendMessage.mock.calls.at(-1)![3]!.turnId!;

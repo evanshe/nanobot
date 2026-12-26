@@ -454,17 +454,18 @@ export async function fetchMentionCandidates(
   apiUrl: string,
   apiToken: string,
   reauthenticate?: ApiReauthenticator,
+  execution: { cliApps: boolean; mcp: boolean } = { cliApps: false, mcp: false },
 ): Promise<MentionCandidate[]> {
   if (!apiUrl || !apiToken) return []
   const [sessions, appsResponse, mcpResponse] = await Promise.all([
     fetchSessions(apiUrl, apiToken, reauthenticate),
-    fetchApi(
+    execution.cliApps ? fetchApi(
       apiUrl,
       apiToken,
       "/api/settings/cli-apps?installed_only=1",
       reauthenticate,
-    ).catch(() => null),
-    fetchApi(apiUrl, apiToken, "/api/settings/mcp-presets", reauthenticate).catch(() => null),
+    ).catch(() => null) : null,
+    execution.mcp ? fetchApi(apiUrl, apiToken, "/api/settings/mcp-presets", reauthenticate).catch(() => null) : null,
   ])
   const sessionCandidates = sessions.flatMap<MentionCandidate>((session) => session.handle ? [{
     kind: "session",

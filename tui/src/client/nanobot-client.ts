@@ -1,3 +1,4 @@
+import { gatewayCapabilities, messageCapabilities } from "../../../packages/client-events/message-capabilities.mjs"
 import { terminalLocale } from "../platform/locale"
 import { uploadAttachments, uploadCapability, isLocalAttachment, type AttachmentReference, type UploadCapability } from "../../../packages/client-events/attachments"
 import { DeliveryReceipts } from "../../../packages/client-events/delivery"
@@ -20,6 +21,7 @@ import type {
 import { decodeInboundEvent, decodeWebUIResponse, isRecord } from "./validation"
 
 export class NanobotClient {
+  private executionCapabilities = new Set<string>()
   private upload: UploadCapability | null = null
   private uploadBase = ""
   private receipts = new DeliveryReceipts()
@@ -47,6 +49,7 @@ export class NanobotClient {
   }>()
 
   constructor(private readonly options: ClientOptions) {
+    this.executionCapabilities = new Set(options.capabilities ?? [])
     this.endpoint = options.targetEndpoint || connectionEndpoint(options.url)
   }
 
@@ -77,6 +80,7 @@ export class NanobotClient {
       if (this.options.resolveConnection) {
         const connection = await this.options.resolveConnection()
         if (this.closedByClient) return
+        this.executionCapabilities = new Set(connection.capabilities ?? [])
         this.options.onConnection?.(connection)
         url = connection.wsUrl
       }
@@ -139,6 +143,7 @@ export class NanobotClient {
       if (this.socket !== socket) return
       this.socket = null
       this.upload = null
+      this.executionCapabilities.clear()
       this.receipts.close()
       this.lastFailure = event.code
         ? `connection closed (${event.code}${event.reason ? `: ${event.reason}` : ""})`
@@ -161,6 +166,7 @@ export class NanobotClient {
 
   close(): void {
     this.upload = null
+    this.executionCapabilities.clear()
     this.receipts.close()
     if (this.handshakeTimer) clearTimeout(this.handshakeTimer)
     this.handshakeTimer = null
@@ -174,7 +180,15 @@ export class NanobotClient {
     this.rejectPendingMutations("gateway connection closed")
   }
 
+  supportsCapability(capability: string): boolean { return this.socket?.readyState === WebSocket.OPEN && this.executionCapabilities.has(capability) }
+
+  private requireMessageCapabilities(options: MessageOptions): void {
+    const missing = messageCapabilities(options).find(capability => !this.supportsCapability(capability))
+    if (missing) throw new Error(`unsupported capability: ${missing}`)
+  }
+
   async sendAttachments(content: string, options: MessageOptions): Promise<string> {
+    this.requireMessageCapabilities(options)
     const socket = this.socket
     const chatId = this.chatId
     const upload = this.upload
@@ -189,6 +203,7 @@ export class NanobotClient {
   }
 
   send(content: string, options: MessageOptions = {}, references?: AttachmentReference[], turnId = crypto.randomUUID()): string {
+    this.requireMessageCapabilities(options)
     if (!this.chatId) throw new Error("chat is not ready")
     if (options.media?.length && !references) throw new Error("Attachments require HTTP upload")
     this.write({
@@ -351,6 +366,7 @@ export class NanobotClient {
 
     this.receipts.event(event)
     if (event.event === "ready") {
+      if (isRecord(value) && isRecord(value.terminal)) this.executionCapabilities = new Set(gatewayCapabilities(value.terminal))
       this.upload = uploadCapability(isRecord(value) ? value.upload : null)
       const requestedChatId = this.chatId || this.options.chatId
       if (requestedChatId) {

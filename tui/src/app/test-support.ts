@@ -58,6 +58,7 @@ export function client(
   scopes: WorkspaceScopePayload[] = [],
 ) {
   return {
+    supportsCapability() { return true },
     activeChatId: "chat",
     connect() {},
     close() {},

@@ -600,6 +600,7 @@ export function SettingsPage({
         return (
           <div className="settings-stack">
             <AutomationsSettings
+              automationChatSupported={webuiCapabilities.includes("webui.automation-chat.v1")}
               token={token}
               payload={systemState.automations}
               titleOverrides={titleOverrides}

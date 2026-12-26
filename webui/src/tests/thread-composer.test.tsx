@@ -4423,3 +4423,10 @@ describe("session composer drafts", () => {
     })], { quotedContext: "quoted answer" });
   });
 });
+
+it("retains shell input and disables both click and Enter submission when this host lacks shell execution", () => {
+  const onSend = vi.fn(); render(<ThreadComposer onSend={onSend} userShellSupported={false} />);
+  const input = screen.getByLabelText("Message input"); fireEvent.change(input, { target: { value: "!printf SYNTHETIC_NEVER_EXECUTE" } });
+  const button = screen.getByRole("button", { name: "Run Shell command" }); expect(button).toBeDisabled(); fireEvent.click(button); fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+  expect(onSend).not.toHaveBeenCalled(); expect(input).toHaveValue("!printf SYNTHETIC_NEVER_EXECUTE");
+});

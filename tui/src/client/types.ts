@@ -201,6 +201,7 @@ export type OutboundEvent =
     }
 
 export interface ClientOptions {
+  capabilities?: readonly string[]
   expectedGatewayId?: string
   reconnect?: boolean
   url?: string
@@ -223,6 +224,7 @@ export interface GatewayApiConnection {
 }
 
 export interface GatewayConnection extends GatewayApiConnection {
+  capabilities?: string[]
   wsUrl: string
 }
 
