@@ -9,10 +9,10 @@ import type { GatewaySessionCommands } from './session-commands.ts';
 import { gatewayCommandRequest } from './help-command.ts';
 import type { GatewayCommandRequest, GatewayHelpCommands } from './help-command.ts';
 import { webuiQuoteRuntimeContext } from '../session/quote.ts';
-import { basename } from 'node:path';
 import { InboundMessage } from '../bus/index.ts';
 import { object } from '../config/decoder.ts';
-import type { GatewayAttachments, StagedAttachment } from './attachments.ts';
+import { parseGatewayMessageAttachments } from './attachments.ts';
+import type { GatewayMessageAttachment as ChatAttachment, GatewayAttachments, StagedAttachment } from './attachments.ts';
 import { validateGatewayAttachmentBatch } from './media.ts';
 import type { GatewayMedia } from './media.ts';
 import { randomUUID } from 'node:crypto';
@@ -40,7 +40,6 @@ import type { ConfigObject } from '../config/decoder.ts';
 class GatewayWorkspaceError extends GatewayReadError {}
 type StreamTurn = { turn: string; generation: string; sequence: number; answer: string; reasoning: string; answerStart: number | null; reasoningStart: number | null; ended: boolean; segment: number; sources: GatewayResponseSources; inputIds: readonly string[]; error?: unknown };
 type QueuedInput = { turn: string; controller: AbortController; task?: Promise<void>; ready: Promise<void>; admit: () => void };
-type ChatAttachment = Readonly<{ reference: string; path?: never } | { path: string; reference?: never }>;
 type PreparedChatInput = { localPaths: readonly string[]; session: SessionRecord; media: readonly StagedAttachment[]; mentions: ConfigObject[]; mediaUrls: Awaited<ReturnType<GatewayMedia['descriptors']>> };
 type QueuedCompact = { turn: string; controller: AbortController; task?: Promise<void> };
 type ChatPresentation = Readonly<{ authenticatedWebui: boolean; modelControl: boolean; sessionMentions: unknown; quotedContext: ReturnType<typeof webuiQuoteRuntimeContext> }>;
@@ -241,7 +240,7 @@ export class GatewayChat {
         if (header) {
           const current = await this.#workspaceScope(header.metadata.workspace_scope);
           if (current?.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
-          await this.#state.updateMetadata(key, { workspace_scope: scope.metadata() }, { expectedGeneration: header.generation });
+          await this.#state.updateMetadata(key, { workspace_scope: scope.metadata() }, { expectedGeneration: header.generation }); await this.#media?.revokeSession(key);
         } else { if (!this.#draftScopes.has(chat) && this.#draftScopes.size >= 256) throw new GatewayReadError(503, 'staged chat capacity exceeded'); this.#draftScopes.delete(chat); this.#draftScopes.set(chat, scope.metadata()); }
         this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' }, peer);
         peer.send({ event: 'session_updated', chat_id: chat, scope: 'metadata', workspace_scope: scope.payload() }); return;
@@ -253,18 +252,10 @@ export class GatewayChat {
     if (value.quoted_context !== undefined && (!authenticatedWebui || value.webui !== true)) throw new GatewayReadError(403, 'quoted context requires an authenticated WebUI presentation');
     const requestedScope = value.workspace_scope === undefined ? undefined : await this.#workspaceScope(value.workspace_scope);
     if (value.locale !== undefined && (typeof value.locale !== 'string' || !value.locale || value.locale.length > 64)) throw new GatewayReadError(400, 'invalid command locale');
-    const attachments: ChatAttachment[] = [];
-    if (value.media !== undefined) {
-      if (!this.#uploads || !this.#media) throw new GatewayReadError(501, 'message attachments are not implemented');
-      if (!Array.isArray(value.media) || value.media.length > 5) throw new GatewayReadError(400, 'invalid message attachments');
-      for (const item of value.media) {
-        if (!object(item) || Object.keys(item).some(name => !['reference', 'path', 'name'].includes(name)) || item.name !== undefined && typeof item.name !== 'string' || (item.path === undefined) === (item.reference === undefined)) throw new GatewayReadError(400, 'invalid attachment reference');
-        if (item.path !== undefined) { if (!this.#localAttachments || typeof item.path !== 'string' || !item.path || [...item.path].length > 4096) throw new GatewayReadError(400, 'invalid local attachment path'); attachments.push({ path: item.path }); }
-        else { if (typeof item.reference !== 'string' || !/^attachment_[a-f0-9]{48}$/.test(item.reference)) throw new GatewayReadError(400, 'invalid attachment reference'); attachments.push({ reference: item.reference }); }
-      }
-      const uploaded = attachments.flatMap(item => item.reference === undefined ? [] : [item.reference]);
-      const entries = await this.#media.validateUploaded(this.#uploads, peer, uploaded);
-      let index = 0; for (const item of value.media) if (object(item) && item.reference !== undefined) { if (typeof item.name === 'string' && [...basename(item.name.replaceAll('\\', '/')).replace(/[\x00-\x1f\x7f]/g, '')].slice(0, 160).join('') !== entries[index].name) throw new GatewayReadError(501, 'attachment display renaming is not implemented'); index++; }
+    const attachments = parseGatewayMessageAttachments(value.media);
+    if (attachments.length) {
+      if (!this.#uploads || !this.#media || attachments.some(item => item.path !== undefined) && !this.#localAttachments) throw new GatewayReadError(501, 'message attachment owner unavailable');
+      await this.#media.validateUploaded(this.#uploads, peer, attachments.flatMap(item => item.reference === undefined ? [] : [item.reference]));
     }
     if (value.webui !== undefined && typeof value.webui !== 'boolean') throw new GatewayReadError(400, 'invalid presentation flag');
     if (typeof value.content !== 'string' || !value.content.trim() && !attachments.length || value.content.length > 256_000) throw new GatewayReadError(400, 'invalid message content');
@@ -381,7 +372,7 @@ export class GatewayChat {
       const queries = [...this.#priority.values()].filter(query => query.chat === chat); for (const query of queries) query.controller.abort(new AgentLoopCancellation('Session reset', false));
       await this.#loop.stopSession(key, header ? { expectedGeneration: header.generation } : {}); await Promise.allSettled([this.#active.get(chat), ...compacts, ...queries.map(query => query.task)]); signal.throwIfAborted();
       const session = await this.#state.read(key, signal) ?? newSession(key); if (scope) session.metadata.workspace_scope = scope.metadata();
-      const display = await this.#sessionCommands!.reset(session, turn, locale, signal); await this.#localAttachments?.revokeSession(key); this.#draftScopes.delete(chat);
+      const display = await this.#sessionCommands!.reset(session, turn, locale, signal); if (this.#media) await this.#media.revokeSession(key); else await this.#localAttachments?.revokeSession(key); this.#draftScopes.delete(chat);
       if (this.#closed || signal.aborted || !this.#connections.has(peer)) return;
       this.attach(peer, chat); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false }); this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); this.#sessionUpdated(chat, 'thread');
     } finally { this.#resetControllers.delete(chat); this.#controls.delete(chat); release(); }
@@ -470,6 +461,7 @@ export class GatewayChat {
     if (uploadedReferences.length) media = ordered(await this.#media!.adopt(this.#uploads!, peer, uploadedReferences, key, session.generation, uploaded => input(ordered(uploaded))));
     else { media = locals; await this.#state.appendHistory(key, input(media), session.generation); }
     const mediaUrls = media.length ? await this.#media!.descriptors(key, session.generation, await this.#state.readMetadata(key) ?? {}, media.map(item => item.path), localPaths) : [];
+    for (let index = 0; index < mediaUrls.length; index++) if (attachments[index].name) mediaUrls[index].name = attachments[index].name!;
     return { session, media, mentions, mediaUrls, localPaths };
   }
   async #execute(peer: ChatPeer, client: string, chat: string, key: string, turn: string, content: string, attachments: readonly ChatAttachment[], signal: AbortSignal, requestedScope: WorkspaceScope | null | undefined, presentation: ChatPresentation): Promise<void> {
@@ -515,11 +507,11 @@ export class GatewayChat {
       this.#turnControllers.get(chat)?.abort(new AgentLoopCancellation('Session deleted', false));
       const queries = [...this.#priority.values()].filter(query => query.chat === chat); for (const query of queries) query.controller.abort(new AgentLoopCancellation('Session deleted', false)); await Promise.allSettled(queries.map(query => query.task));
       const header = await this.#state.readHeader(key);
-      if (!header) { this.#draftScopes.delete(chat); await this.#localAttachments?.revokeSession(key); return { deleted: false }; }
+      if (!header) { this.#draftScopes.delete(chat); if (this.#media) await this.#media.revokeSession(key); else await this.#localAttachments?.revokeSession(key); return { deleted: false }; }
       if (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
       await this.#loop.stopSession(key, { expectedGeneration: header.generation });
       await Promise.allSettled([this.#active.get(chat), ...compacts]);
-      const deleted = await this.#state.delete(key, { expectedGeneration: header.generation }); await this.#localAttachments?.revokeSession(key); this.#draftScopes.delete(chat); return { deleted };
+      const deleted = await this.#state.delete(key, { expectedGeneration: header.generation }); if (this.#media) await this.#media.revokeSession(key); else await this.#localAttachments?.revokeSession(key); this.#draftScopes.delete(chat); return { deleted };
     } finally { this.#controls.delete(chat); release(); }
   }
   async close(): Promise<void> { this.#closed = true; for (const chat of this.#inputs.keys()) this.#cancelInputs(chat, new AgentLoopCancellation('Gateway shutdown', false)); for (const chat of this.#compacts.keys()) this.#cancelCompacts(chat, new AgentLoopCancellation('Gateway shutdown', false)); for (const controller of this.#resetControllers.values()) controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); for (const query of this.#priority.values()) query.controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); for (const controller of this.#turnControllers.values()) controller.abort(new AgentLoopCancellation('Gateway shutdown', false)); await Promise.allSettled([...this.#active.keys()].map(chat => this.#loop.stopSession(`websocket:${chat}`))); await Promise.allSettled([...this.#operations]); this.#detachModelEvents(); this.#controller.abort(); await this.#pump; this.#connections.clear(); this.#subscribers.clear(); this.#draftScopes.clear(); this.#detachPendingWork(); }

@@ -3,11 +3,25 @@ import { mkdir, open, opendir, realpath, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import { fsyncDirectory } from '../session/files.ts';
+import { object } from '../config/decoder.ts';
+import { stripPythonWhitespace } from '../python-text.ts';
 import { GatewayReadError } from './reads.ts';
 export const images = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 export const videos = ['video/mp4', 'video/webm', 'video/quicktime'];
 export const documents = ['application/json', 'application/pdf', 'application/toml', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/x-yaml', 'application/xhtml+xml', 'application/xml', 'application/yaml', 'text/csv', 'text/html', 'text/markdown', 'text/plain', 'text/xml', 'text/yaml'];
 const allowed = new Set([...images, ...videos, ...documents]);
+export type GatewayMessageAttachment = Readonly<({ reference: string; path?: never } | { path: string; reference?: never }) & { name?: string }>;
+export function parseGatewayMessageAttachments(raw: unknown): GatewayMessageAttachment[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 5) throw new GatewayReadError(400, 'invalid message attachments');
+  return raw.map(item => {
+    if (!object(item) || Object.keys(item).some(key => !['reference', 'path', 'name'].includes(key)) || (item.path === undefined) === (item.reference === undefined)) throw new GatewayReadError(400, 'invalid attachment reference');
+    const name = typeof item.name === 'string' ? stripPythonWhitespace(item.name.replace(/[<>:"/\\|?*]/g, '_')) : '';
+    if (item.path !== undefined) { if (typeof item.path !== 'string' || !item.path || [...item.path].length > 4096) throw new GatewayReadError(400, 'invalid local attachment path'); return { path: item.path, ...(name ? { name } : {}) }; }
+    if (typeof item.reference !== 'string' || !/^attachment_[a-f0-9]{48}$/.test(item.reference)) throw new GatewayReadError(400, 'invalid attachment reference');
+    return { reference: item.reference, ...(name ? { name } : {}) };
+  });
+}
 export type StagedAttachment = Readonly<{ path: string; mime: string; size: number; name: string }>;
 type Entry = StagedAttachment & { owner: object; expires: number };
 type Reservation = { owner: object; mime: string; size: number; request: IncomingMessage; task: Promise<string> };
