@@ -81,6 +81,13 @@ async def main():
         sources = tuple((name, url, raw, required) for (name, _, raw, required), url in zip(_CATALOG_SOURCES, args["cliCatalogSources"], strict=True))
         assert all(urlsplit(url).scheme == "http" and urlsplit(url).hostname == "127.0.0.1" for _, url, _, _ in sources)
         network_guards.enter_context(patch("nanobot.apps.cli.service._CATALOG_SOURCES", sources))
+    if args.get("releaseMetadataOrigin"):
+        from release_local_transport import LocalReleaseTransport
+
+        from nanobot.release_feed import ReleaseFeed
+
+        origin = args["releaseMetadataOrigin"]
+        network_guards.enter_context(patch("nanobot.webui.version_check.ReleaseFeed", lambda directory: ReleaseFeed(directory, transport=LocalReleaseTransport(origin))))
     config = Config.model_validate({
         "agents": {"defaults": {"workspace": str(workspace), "model": "synthetic-model"}},
         "modelPresets": args.get("modelPresets", {}),

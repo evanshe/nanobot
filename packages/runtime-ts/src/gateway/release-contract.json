@@ -1,0 +1,20 @@
+{
+  "catalogue_url": "https://raw.githubusercontent.com/HKUDS/nanobot/release-index/catalogue.json",
+  "pypi_url": "https://pypi.org/pypi/nanobot-ai",
+  "metadata_hosts": [
+    "files.pythonhosted.org",
+    "github.com",
+    "objects.githubusercontent.com",
+    "pypi.org",
+    "raw.githubusercontent.com",
+    "release-assets.githubusercontent.com"
+  ],
+  "platforms": {
+    "darwin-arm64": "macosx_13_0_arm64",
+    "darwin-x64": "macosx_13_0_x86_64",
+    "linux-arm64": "manylinux_2_17_aarch64",
+    "linux-x64": "manylinux_2_17_x86_64",
+    "win32-x64": "win_amd64"
+  },
+  "release_download": "https://github.com/HKUDS/nanobot/releases/download"
+}

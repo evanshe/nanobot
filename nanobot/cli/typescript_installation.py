@@ -7,17 +7,49 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import platform
 import shutil
 import sys
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from packaging.tags import sys_tags
 
+import nanobot
 from nanobot import __version__
+from nanobot.installation_receipt import RECEIPT_NAME
 from nanobot.optional_features import extra_installed
 from nanobot.update_channel import read_update_channel
+from nanobot.update_manager import read_manager_policy
+
+
+def _installation_method() -> str | None:
+    """Classify verified local installation receipts without invoking a manager."""
+    root = Path(nanobot.__file__).resolve().parent.parent
+    if Path("/.dockerenv").exists() or os.environ.get("RENDER") == "true":
+        return "container"
+    if (root / "pyproject.toml").is_file() and (root / "tui/package.json").is_file():
+        return "source"
+    prefix = Path(sys.prefix).resolve()
+    for manager, filename in (("uv", "uv-receipt.toml"), ("pipx", "pipx_metadata.json")):
+        path = prefix / filename
+        if path.exists():
+            try:
+                if path.is_symlink() or path.stat().st_nlink > 1:
+                    return None
+                with path.open("rb") as stream:
+                    raw = stream.read(1024 * 1024 + 1)
+                if len(raw) > 1024 * 1024:
+                    return None
+                read_manager_policy(prefix, manager, hashlib.sha256(raw).hexdigest())
+                return manager
+            except (OSError, ValueError):
+                return None
+    if sys.prefix == sys.base_prefix:
+        return "system"
+    return "managed" if (prefix / RECEIPT_NAME).is_file() else "pip"
 
 
 def inspect_typescript_installation(
@@ -37,6 +69,7 @@ def inspect_typescript_installation(
     return {
         "schema_version": 1,
         "version": __version__,
+        "installation_method": _installation_method(),
         "python_version": platform.python_version(),
         "python_executable_sha256": hashlib.sha256(sys.executable.encode()).hexdigest(),
         "supported_tags": [str(tag) for tag in sys_tags()],

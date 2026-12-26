@@ -112,6 +112,10 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.pairing()); return;
         }
+        if (parsed.pathname === '/api/settings/version-check') {
+          if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
+          jsonResponse(response, 200, await options.settings.versionCheck(parsed.searchParams, controller.signal)); return;
+        }
         if (parsed.pathname === '/api/settings/nanobot-features') {
           if (!options.settings) throw new GatewayReadError(503, 'settings owner unavailable');
           jsonResponse(response, 200, await options.settings.features()); return;

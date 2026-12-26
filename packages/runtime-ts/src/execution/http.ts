@@ -5,7 +5,7 @@ import { isIP } from 'node:net';
 import { OutboundNetworkPolicy } from '../security/network.ts';
 
 export class RedirectLimitError extends Error {}
-export interface HttpRequestOptions { signal?: AbortSignal; maxBytes?: number; timeoutMs?: number; allowLoopback?: boolean; method?: 'GET' | 'POST' | 'DELETE'; headers?: Readonly<Record<string, string>>; body?: string; stopWhen?: (chunk: Buffer) => boolean }
+export interface HttpRequestOptions { signal?: AbortSignal; maxBytes?: number; timeoutMs?: number; allowLoopback?: boolean; followRedirects?: boolean; skipBodyForStatus?: readonly number[]; method?: 'GET' | 'POST' | 'DELETE'; headers?: Readonly<Record<string, string>>; body?: string; stopWhen?: (chunk: Buffer) => boolean }
 export interface HttpGetResult { status: number; headers: IncomingMessage['headers']; body: Buffer; chain: readonly string[] }
 /** Direct requests pin the validated DNS answer. Environment proxies are deliberately not inherited. */
 export class ScopedHttpClient {
@@ -43,12 +43,13 @@ export class ScopedHttpClient {
         });
         try {
           const location = response.headers.location;
-          if ((options.method === undefined || options.method === 'GET') && [301, 302, 303, 307, 308].includes(response.statusCode ?? 0) && location) {
+          if (options.followRedirects !== false && (options.method === undefined || options.method === 'GET') && [301, 302, 303, 307, 308].includes(response.statusCode ?? 0) && location) {
             const next = new URL(location, url);
             if (next.origin !== url.origin) for (const key of Object.keys(headers)) if (['authorization', 'cookie', 'proxy-authorization'].includes(key.toLowerCase())) delete headers[key];
             chain.push(next.href);
             continue;
           }
+          if (options.skipBodyForStatus?.includes(response.statusCode ?? 0)) return { status: response.statusCode ?? 0, headers: response.headers, body: Buffer.alloc(0), chain };
           const chunks: Buffer[] = [];
           let size = 0;
           for await (const chunk of response) {
