@@ -56,6 +56,7 @@ export class GatewayPathAuthority {
     if (!this.projectRoots.some(root => contains(root, path))) throw new GatewayReadError(403, 'project is outside the isolated pilot roots');
     if ([...Object.values(this.#isolation.source), this.#isolation.target.configRoot, this.#isolation.target.stateRoot].some(root => overlaps(root, path))) throw new GatewayReadError(403, 'project overlaps protected instance data');
   }
+  async write(raw: string): Promise<void> { await this.project(raw); await this.read(raw); }
   async read(raw: string): Promise<void> {
     await this.#pinned(); const path = await canonicalStoragePath(raw);
     if (Object.values(this.#isolation.source).some(root => contains(root, path)) || ![...this.projectRoots, this.#media].some(root => contains(root, path))) throw new GatewayReadError(403, 'file is outside the isolated pilot roots');

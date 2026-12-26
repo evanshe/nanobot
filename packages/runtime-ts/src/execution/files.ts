@@ -18,6 +18,7 @@ export async function withFileExclusions<T>(paths: readonly string[], operation:
 const excluded = (path: string, roots: readonly string[]) => roots.some(root => within(path, root));
 function visible(path: string, roots = exclusions.getStore()?.all ?? []): string { if (excluded(path, roots)) throw new WorkspaceBoundaryError('This path is not available in this session.'); return path; }
 export type WorkspaceFilesOptions = {
+  authorizeRead?: (path: string) => Promise<void>; authorizeWrite?: (path: string) => Promise<void>; authorizeBuiltinRead?: (path: string) => Promise<void>;
   workspace?: string | null; allowedDirectory?: string | null; restrictToWorkspace?: boolean; sandboxRestrictsWorkspace?: boolean;
   extraAllowedDirectories?: readonly string[]; extraReadAllowedDirectories?: readonly string[]; extraReadAllowedFiles?: readonly string[];
   extraWriteAllowedDirectories?: readonly string[]; extraWriteAllowedFiles?: readonly string[];
@@ -42,7 +43,7 @@ export class WorkspaceFiles {
       extra.push(options.mediaDirectory, ...options.extraReadAllowedDirectories ?? []);
       if (options.workspace && options.pluginSkillRoots) try { extra.push(...await options.pluginSkillRoots(options.workspace, await resolvePolicyPath(path, { workspace }))); } catch (error) { if (!(error instanceof Error)) throw error; }
     }
-    return visible(await resolveAllowedPath(path, { workspace, allowedRoot: root, extraAllowedRoots: extra, extraAllowedFiles: root !== null && includeFileGrants ? options.extraReadAllowedFiles : [] }), authorization?.excluded);
+    const target = visible(await resolveAllowedPath(path, { workspace, allowedRoot: root, extraAllowedRoots: extra, extraAllowedFiles: root !== null && includeFileGrants ? options.extraReadAllowedFiles : [] }), authorization?.excluded); await options.authorizeRead?.(target); return target;
   }
   async editTarget(path: string): Promise<WritableFile> {
     const options = this.#options, { workspace, root } = await this.#roots(), target = await resolveAllowedPath(path, { workspace, allowedRoot: root, extraAllowedRoots: root === null ? [] : options.extraWriteAllowedDirectories, extraAllowedFiles: options.extraWriteAllowedFiles });
@@ -51,6 +52,7 @@ export class WorkspaceFiles {
       const agent = await resolvePolicyPath(options.workspace);
       for (const name of ['memory/history.jsonl', 'memory/.cursor', 'memory/.dream_cursor']) { const managed = join(agent, name); if (target === managed || target === await resolvePolicyPath(managed)) throw new WorkspaceBoundaryError(`${name} is managed by the runtime and is read-only to file tools.`); }
     }
+    await options.authorizeWrite?.(target);
     try { if (!(await stat(target)).isFile()) throw new NotRegularFileError(`Not a regular file: ${path}`); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     return new WritableFile(target);
   }
@@ -60,7 +62,7 @@ export class WorkspaceFiles {
       const parts = path.split(sep).filter(part => part && part !== '.');
       if (!isAbsolute(path) && parts.length >= 2 && parts[0] === 'skills') {
         const builtin = await resolvePolicyPath(this.#options.builtinSkillsDirectory), candidate = await resolvePolicyPath(join(builtin, ...parts.slice(1)));
-        if (within(candidate, builtin)) try { if ((await stat(candidate)).isFile()) target = visible(candidate); } catch (error) { if (!missing(error)) throw error; }
+        if (within(candidate, builtin)) try { if ((await stat(candidate)).isFile()) { await this.#options.authorizeBuiltinRead?.(candidate); target = visible(candidate); } } catch (error) { if (!missing(error)) throw error; }
       }
     }
     if (!await exists(target)) { await rejectDevice(target, true); const error = new Error(`No such file: ${path}`) as NodeJS.ErrnoException; error.code = 'ENOENT'; throw error; }

@@ -36,7 +36,7 @@ export class FileSearch {
   readonly root: string; readonly isDirectory: boolean; readonly #authorize: (path: string) => Promise<string>; readonly #excluded: readonly string[];
   constructor(root: string, isDirectory: boolean, authorizeRead: (path: string) => Promise<string>, excluded: readonly string[] = []) { this.root = root; this.isDirectory = isDirectory; this.#authorize = authorizeRead; this.#excluded = [...excluded]; Object.freeze(this); }
   #visible(path: string): string { if (this.#excluded.some(root => within(path, root))) throw new WorkspaceBoundaryError('This path is not available in this session.'); return path; }
-  async #candidate(path: string): Promise<string> { const target = await resolvePolicyPath(path, { strict: true }); return target === this.root || this.isDirectory && within(target, this.root) ? this.#visible(target) : this.#authorize(path); }
+  async #candidate(path: string): Promise<string> { const target = await resolvePolicyPath(path, { strict: true }); this.#visible(target); return this.#authorize(path); }
   async readFile(path: string): Promise<ReadableFile> { const target = await this.#candidate(path); await rejectFileDevice(target, true); const info = await stat(target); if (!info.isFile()) throw new NotRegularFileError(); return new ReadableFile(target, info, extname(path).toLowerCase()); }
   async *entries(directory: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<SearchEntry> {
     options.signal?.throwIfAborted(); if (!this.isDirectory || !within(directory, this.root) || this.#excluded.some(root => within(directory, root)) || await resolvePolicyPath(directory) !== directory) return;
@@ -56,7 +56,7 @@ export class FileSearch {
   async #bytes(path: string, limit: number, session: DirectorySession | null, signal?: AbortSignal): Promise<SearchBytes | null> {
     signal?.throwIfAborted();
     try {
-      this.#visible(path); let file: ReadableFile;
+      await this.#candidate(path); let file: ReadableFile;
       if (session) {
         const relativePath = `${session.descriptorPath}/${basename(path)}`, info = await lstat(relativePath);
         if (info.isSymbolicLink()) file = await this.readFile(path);
@@ -90,7 +90,7 @@ export class FileSearch {
     let session: DirectorySession;
     try { session = await DirectorySession.open(this.root, directory); } catch (error) { if (!ioError(error)) throw error; for (const name of names) { options.signal?.throwIfAborted(); result.push(await this.modified(`${directory}${sep}${name}`)); } return result; }
     try {
-      for (const name of names) { options.signal?.throwIfAborted(); try { const info = await lstat(`${session.descriptorPath}/${name}`); result.push(info.isSymbolicLink() ? await this.modified(`${directory}${sep}${name}`) : info.mtimeMs / 1000); } catch (error) { if (!ioError(error)) throw error; result.push(0); } }
+      for (const name of names) { options.signal?.throwIfAborted(); try { await this.#candidate(`${directory}${sep}${name}`); const info = await lstat(`${session.descriptorPath}/${name}`); result.push(info.isSymbolicLink() ? await this.modified(`${directory}${sep}${name}`) : info.mtimeMs / 1000); } catch (error) { if (!ioError(error)) throw error; result.push(0); } }
       await session.verify(); options.signal?.throwIfAborted(); return result;
     } finally { await session.close(); }
   }
