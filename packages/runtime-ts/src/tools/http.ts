@@ -16,14 +16,14 @@ function markdown(html: string): string {
   content = content.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_match, value: string) => `\n- ${stripTags(value)}`);
   return normalize(stripTags(content.replace(/<\/(p|div|section|article)>/gi, '\n\n').replace(/<(br|hr)\s*\/?>/gi, '\n')));
 }
-export function createHttpTool(options: { policy?: OutboundNetworkPolicy; maxBytes?: number; timeoutMs?: number } = {}): RuntimeTool {
+export function createHttpTool(options: { policy?: OutboundNetworkPolicy; maxBytes?: number; timeoutMs?: number; headers?: Readonly<Record<string, string>> } = {}): RuntimeTool {
   const client = new ScopedHttpClient(options.policy);
   return {
     name: 'web_fetch', description: 'Fetch a URL directly and extract readable markdown or text. Redirects and every resolved address pass outbound network policy.', concurrencySafe: true,
     parameters: { type: 'object', properties: { url: { type: 'string' }, extractMode: { type: 'string', enum: ['markdown', 'text'] }, maxChars: { type: 'integer', minimum: 100, maximum: 1000000 } }, required: ['url'], additionalProperties: false },
     async execute(args, signal) {
       const url = (args.url as string).replace(/^[ \t\r\n`"']+|[ \t\r\n`"']+$/g, '');
-      const response = await client.get(url, { signal, maxBytes: options.maxBytes, timeoutMs: options.timeoutMs });
+      const response = await client.get(url, { signal, maxBytes: options.maxBytes, timeoutMs: options.timeoutMs, headers: options.headers });
       if (response.status >= 400) throw new Error(`HTTP ${response.status}`);
       const charset = /charset\s*=\s*["']?([^\s;"']+)/i.exec(String(response.headers['content-type'] ?? ''))?.[1] ?? 'utf-8';
       const raw = new TextDecoder(charset).decode(response.body);
