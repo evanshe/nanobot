@@ -276,7 +276,7 @@ export class GatewayChat {
     }
     if (this.#inputs.get(chat)?.some(entry => entry.turn === turn) || this.#compacts.get(chat)?.some(entry => entry.turn === turn) || this.#priority.has(`${chat}\0${turn}`) || this.#activeTurns.get(chat) === turn) throw new GatewayReadError(409, 'turn_id is already being admitted');
     let command: GatewayCommandRequest | InvalidMediaCommand | null = gatewayCommandRequest(value.content);
-    if (command && attachments.length && command.kind !== 'status') {
+    if (command && attachments.length && command.kind !== 'status' && !(this.#active.has(chat) && (command.kind === 'help' || command.kind === 'model'))) {
       const header = await this.#state.readHeader(key), scope = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat), authenticatedWebui);
       const paths: string[] = [];
       for (const item of attachments) {
@@ -292,6 +292,7 @@ export class GatewayChat {
     if (command?.kind === 'compact') { await this.#compact(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, structuredClone(value.session_mentions ?? null), attachments); return; }
     if (command?.kind === 'new') { await this.#reset(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, attachments); return; }
     if (command?.kind === 'status') { await this.#status(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, structuredClone(value.session_mentions ?? null), attachments); return; }
+    if ((command?.kind === 'help' || command?.kind === 'model' || command?.kind === 'invalid') && this.#active.has(chat)) { await this.#status(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, structuredClone(value.session_mentions ?? null), attachments, command, authenticatedWebui && value.webui === true && turn.startsWith('webui-system:') && attachments.length === 0 && command.kind === 'model'); return; }
     if (command === null && this.#running.has(chat) && !this.#compacts.has(chat) && !this.#controls.has(chat)) { const presentation: ChatPresentation = { authenticatedWebui, modelControl: false, sessionMentions: structuredClone(value.session_mentions ?? null), quotedContext: webuiQuoteRuntimeContext(value.quoted_context) }; await this.#followup(peer, client, chat, key, turn, value.content, attachments, requestedScope, presentation); return; }
     if (this.#active.has(chat) || this.#compacts.has(chat) || this.#inputs.has(chat) || this.#controls.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
     // Reserve before storage awaits so concurrent peers cannot admit two executions.
@@ -394,7 +395,7 @@ export class GatewayChat {
       this.attach(peer, chat); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) }); this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) }, peer); this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); this.#sessionUpdated(chat, 'thread');
     } finally { this.#resetControllers.delete(chat); this.#controls.delete(chat); release(); }
   }
-  async #status(peer: ChatPeer, chat: string, key: string, turn: string, content: string, locale: string | undefined, requestedScope: WorkspaceScope | null | undefined, authenticatedWebui: boolean, sessionMentions: unknown, attachments: readonly ChatAttachment[] = []): Promise<void> {
+  async #status(peer: ChatPeer, chat: string, key: string, turn: string, content: string, locale: string | undefined, requestedScope: WorkspaceScope | null | undefined, authenticatedWebui: boolean, sessionMentions: unknown, attachments: readonly ChatAttachment[] = [], command?: Exclude<GatewayCommandRequest, { kind: 'status' | 'new' | 'compact' }> | InvalidMediaCommand, hidden = false): Promise<void> {
     const id = `${chat}\0${turn}`;
     if (this.#controls.has(chat) || this.#priority.has(id)) throw new GatewayReadError(409, 'session control or status input is active');
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
@@ -409,16 +410,16 @@ export class GatewayChat {
       const duplicate = await this.#state.snapshot(snapshot => snapshot.all("SELECT 1 FROM history_entries WHERE session_key=? AND (json_extract(record,'$.turn_id')=? OR json_extract(record,'$.content.input_id')=?) LIMIT 1", [key, turn, `user:${turn}`]), signal);
       if (duplicate.length) throw new GatewayReadError(409, 'turn_id was already accepted; recover committed history before submitting again');
       const mentions = sessionMentions === null ? [] : await this.#sessionAccess!.normalizeMentions(sessionMentions, key, signal), draft = existing ?? newSession(key); if (scope) draft.metadata.workspace_scope = scope.metadata();
-      const prepared = await this.#statusCommands!.prepare(draft, this.#active.has(chat) ? 1 : 0, locale, signal); signal.throwIfAborted();
+      let prepared = command?.kind === 'invalid' ? this.#helpCommands!.invalid(command.command, command.acceptsArguments, locale) : command?.kind === 'model' ? await this.#modelCommands!.prepare(draft.metadata, command.args, locale) : command?.kind === 'help' ? await this.#helpCommands!.prepare(locale) : await this.#statusCommands!.prepare(draft, this.#active.has(chat) ? 1 : 0, locale, signal); signal.throwIfAborted();
       if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
       if (this.#connections.has(peer)) this.attach(peer, chat);
       const session = existing ?? await this.#state.getWithInitialMetadata(key, scope ? { workspace_scope: scope.metadata() } : {}, signal);
       const input = attachments.length ? await this.#prepareChatInput(peer, chat, key, turn, content, attachments, signal, requestedScope, { authenticatedWebui, modelControl: false, sessionMentions, quotedContext: null }) : null;
-      const reply = await commitStatusDisplay(this.#state, session, prepared, content, turn, signal, mentions, input !== null); this.#draftScopes.delete(chat); signal.throwIfAborted();
+      const reply = await commitStatusDisplay(this.#state, session, prepared, content, turn, signal, mentions, input !== null, !hidden); this.#draftScopes.delete(chat); signal.throwIfAborted();
       if (this.#closed || !this.#connections.has(peer)) return;
       peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false, ...(input?.mediaUrls.length ? { media_urls: input.mediaUrls } : {}) });
-      this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false, ...(mentions.length ? { session_mentions: mentions } : {}), ...(input?.mediaUrls.length ? { media_urls: input.mediaUrls } : {}) }, peer);
-      this.#broadcast(chat, reply); this.#sessionUpdated(chat, 'thread');
+      if (!hidden) this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false, ...(mentions.length ? { session_mentions: mentions } : {}), ...(input?.mediaUrls.length ? { media_urls: input.mediaUrls } : {}) }, peer);
+      this.#broadcast(chat, reply); this.#sessionUpdated(chat, hidden ? 'metadata' : 'thread');
     })();
     try { await query.task; } finally { this.#priority.delete(id); release(); }
   }

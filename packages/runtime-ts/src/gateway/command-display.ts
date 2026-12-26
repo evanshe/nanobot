@@ -20,15 +20,16 @@ export async function commitCommandDisplay(state: SessionState, session: Session
   return { reply: { event: 'message', ...answer, turn_id: turn, turn_phase: 'answer', turn_seq: sequence, ...(prepared.event.switchedPreset === undefined || prepared.event.switchedPreset === null ? {} : { command_result: { command: prepared.event.command, switched_preset: prepared.event.switchedPreset } }) }, end: { event: 'turn_end', ...completion, turn_id: turn, turn_phase: 'complete', turn_seq: sequence + 1 } };
 }
 
-/** Priority status has display-only input/answer facts, no model exchange or completion. */
-export async function commitStatusDisplay(state: SessionState, session: SessionRecord, prepared: PreparedCommand, content: string, turn: string, signal: AbortSignal, sessionMentions: readonly ConfigObject[] = [], inputRecorded = false): Promise<ConfigObject> {
+/** Priority controls have display-only input/answer facts, no model exchange or completion. */
+export async function commitStatusDisplay(state: SessionState, session: SessionRecord, prepared: PreparedCommand, content: string, turn: string, signal: AbortSignal, sessionMentions: readonly ConfigObject[] = [], inputRecorded = false, recordDisplay = true): Promise<ConfigObject> {
   signal.throwIfAborted();
-  const created = Date.now(), answer = { text: prepared.text, side_channel: true }, sequence = session.policy.persist ? 2 : 1;
-  if (session.policy.persist) {
+  const created = Date.now(), answer = { text: prepared.text, side_channel: true, ...(prepared.event.command === '/help' ? { render_as: 'text' } : {}) }, sequence = session.policy.persist && recordDisplay ? 2 : 1;
+  if (!recordDisplay && prepared.selection) await state.mutateMetadata(session.key, metadata => { for (const key of SESSION_MODEL_KEYS) delete metadata[key]; Object.assign(metadata, sessionModelSelectionMetadata(prepared.selection!)); }, { expectedGeneration: session.generation, signal });
+  if (session.policy.persist && recordDisplay) {
     const facts = [...(inputRecorded ? [] : [new HistoryFact('input', { text: content, input_id: `user:${turn}`, ...(sessionMentions.length ? { session_mentions: structuredClone([...sessionMentions]) } : {}) }, { turnId: turn, phase: 'user', sequence: 1, createdAtMs: created })]), new HistoryFact('answer', answer, { turnId: turn, phase: 'answer', sequence, createdAtMs: created })];
-    if (session.metadata._webui_preset_draft) await state.appendHistoryAndMutateMetadata(session.key, facts, metadata => { delete metadata._webui_preset_draft; }, session.generation);
+    if (session.metadata._webui_preset_draft || prepared.selection) await state.appendHistoryAndMutateMetadata(session.key, facts, metadata => { delete metadata._webui_preset_draft; if (prepared.selection) { for (const key of SESSION_MODEL_KEYS) delete metadata[key]; Object.assign(metadata, sessionModelSelectionMetadata(prepared.selection)); } }, session.generation, { signal });
     else await state.appendHistory(session.key, facts, session.generation, { signal });
   }
   signal.throwIfAborted();
-  return { event: 'message', ...answer, turn_id: turn, turn_phase: 'answer', turn_seq: sequence };
+  return { event: 'message', ...answer, turn_id: turn, turn_phase: 'answer', turn_seq: sequence, ...(prepared.event.switchedPreset == null ? {} : { command_result: { command: prepared.event.command, switched_preset: prepared.event.switchedPreset } }) };
 }

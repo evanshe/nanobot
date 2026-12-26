@@ -306,7 +306,7 @@ export class SessionState {
     if ([...Object.keys(frozen), ...removed].some(key => ['pending_user_turn', 'runtime_checkpoint', 'pending_user_followups'].includes(key))) throw new Error('turn state must be changed through turn operations');
     return this.mutateMetadata(key, metadata => { for (const name of removed) delete metadata[name]; for (const [name, value] of Object.entries(frozen)) put(metadata, name, value); }, options).then(() => {});
   }
-  appendHistoryAndMutateMetadata(key: string, facts: readonly HistoryFact[], change: (metadata: ConfigObject) => void, expectedGeneration: string): Promise<void> {
+  appendHistoryAndMutateMetadata(key: string, facts: readonly HistoryFact[], change: (metadata: ConfigObject) => void, expectedGeneration: string, options: { signal?: AbortSignal } = {}): Promise<void> {
     const encoded = encodeFacts(facts).encoded;
     return this.#submit([key], async () => {
       const current = await this.#repository.driver.write(async transaction => {
@@ -316,7 +316,7 @@ export class SessionState {
         await this.#repository.writeMetadataTo(transaction, key, value.metadata); value.revision++;
         await this.#repository.appendHistoryTo(transaction, key, encoded, expectedGeneration); return value;
       }); this.#publishHeader(current);
-    });
+    }, { signal: options.signal });
   }
   appendHistory(key: string, facts: readonly HistoryFact[], expectedGeneration: string | null, options: { skipInvalid?: boolean; signal?: AbortSignal } = {}): Promise<string[]> {
     const { encoded, errors } = encodeFacts(facts, options.skipInvalid);
