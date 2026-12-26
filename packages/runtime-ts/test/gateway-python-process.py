@@ -81,6 +81,8 @@ async def main():
     bus = MessageBus()
     sessions = SessionManager(workspace, sessions_root=root / "state")
     provider = OpenAICompatProvider(api_key="synthetic-provider-key", api_base=args["providerBase"], default_model="synthetic-model")
+    if args.get("pairingStore"):
+        network_guards.enter_context(patch("nanobot.pairing.store._store_path", return_value=root / "pairing.json"))
     if args.get("usageLedger"):
         from nanobot.llm_usage import record_llm_call
 

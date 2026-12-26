@@ -55,6 +55,7 @@ export class GatewayWebUI {
       this.#temporary.authorize(peer, payload.chat_id); if (!this.#closing && !this.#retired.has(peer)) peer.send({ event: 'webui_response', request_id: id, ok: true, result });
     } catch (error) { if (!this.#closing && !this.#retired.has(peer)) peer.send({ event: 'webui_response', request_id: id, ok: false, error: { status: error instanceof GatewayReadError ? error.status : 500, message: error instanceof GatewayReadError ? error.message : 'file preview failed' } }); }
   }
+  broadcastPairing(): void { for (const peer of this.#connections) if (!this.#retired.has(peer)) try { peer.send({ event: 'pairing_changed' }); } catch { this.#connections.delete(peer); } }
   broadcastSidebar(state: ConfigObject): void { for (const peer of this.#connections) if (!this.#retired.has(peer)) try { peer.send({ event: 'sidebar_state_updated', state }); } catch { this.#connections.delete(peer); } }
   async disconnect(peer: ChatPeer): Promise<void> { this.#retired.add(peer); this.#connections.delete(peer); this.#chat.detach(peer); await Promise.all([this.#temporary.disconnect(peer), this.#localAttachments?.revokeOwner(peer), this.#transcription?.disconnect(peer)]); }
   close(): Promise<void> {

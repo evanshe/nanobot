@@ -35,6 +35,11 @@ export class GatewayPathAuthority {
       if (`${info.dev}:${info.ino}` !== expected) throw new GatewayReadError(403, 'isolated root identity changed');
     }
   }
+  /** Managed instance files have their own authority; generic project reads never gain it. */
+  async storage(raw: string): Promise<void> {
+    await this.#pinned(); const path = await canonicalStoragePath(raw); if (path !== raw || ![this.#isolation.target.configRoot, this.#isolation.target.stateRoot].some(root => contains(root, path))) throw new GatewayReadError(403, 'managed state is outside the isolated pilot roots');
+    try { const info = await lstat(path); if (!info.isFile() || info.nlink > 1) throw new GatewayReadError(403, 'managed state has shared or unsupported identity'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
   async project(raw: string): Promise<void> {
     await this.#pinned(); const path = await canonicalStoragePath(raw);
     if (!this.projectRoots.some(root => contains(root, path))) throw new GatewayReadError(403, 'project is outside the isolated pilot roots');

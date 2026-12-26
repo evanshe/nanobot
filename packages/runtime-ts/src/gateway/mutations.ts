@@ -55,6 +55,10 @@ export class GatewayMutations {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateBackgroundStyle(payload) };
           }
+          if (action === 'settings.pairing.approve' || action === 'settings.pairing.deny') {
+            if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
+            return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updatePairing(action.endsWith('.approve') ? 'approve' : 'deny', payload) };
+          }
           if (action === 'settings.network_safety.update') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateNetworkSafety(payload) };
