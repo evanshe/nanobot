@@ -16,9 +16,10 @@ function resolvedEnvironment(input: Configuration, options: ModelOptions): Confi
   try { return resolveConfigEnvVars(input, { ...options.environment }); } catch (error) { if (error instanceof ConfigLoadError) throw new GatewayReadError(400, 'configuration environment reference is not set'); throw error; }
 }
 function boundConnection(name: string | undefined, connection: ProviderConfig | null | undefined, binding: DevelopmentModelBinding): ProviderConfig {
-  if (!name || name !== 'openai' && settingsProviderSpec(name) || !connection || !developmentTransportBindings(binding).some(transport => connection.apiBase?.replace(/\/+$/, '') === transport.providerBase.replace(/\/+$/, '') && connection.apiKey === transport.apiKey)) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
-  const api = connection.api; if (api && (!api.supportedApis.includes('chat_completions') || api.preferredApi !== null && api.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'development model API families other than chat completions are not implemented');
-  if (connection.useProxy || connection.thinkingStyle || [connection.extraHeaders, connection.extraBody, connection.extraQuery].some(value => value && Object.keys(value).length)) throw new GatewayReadError(501, 'bound development request overrides are not implemented'); return connection;
+  if (name && name !== 'openai' && name !== 'custom' && settingsProviderSpec(name)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  if (!name || !connection || !developmentTransportBindings(binding).some(transport => connection.apiBase?.replace(/\/+$/, '') === transport.providerBase.replace(/\/+$/, '') && connection.apiKey === transport.apiKey)) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
+  const api = connection.api; if (api && (!api.supportedApis.includes('chat_completions') || api.preferredApi !== null && api.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  if (connection.useProxy || connection.thinkingStyle || [connection.extraHeaders, connection.extraBody, connection.extraQuery].some(value => value && Object.keys(value).length)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1'); return connection;
 }
 /** Only logical names may vary; these connections share the operator's exact bound transport. */
 export function developmentBoundProviderKeys(input: Configuration, binding: DevelopmentModelBinding, options: ModelOptions = {}): readonly string[] {
@@ -43,8 +44,8 @@ function snapshotResolved(config: Configuration, binding: DevelopmentModelBindin
   const preset = selected?.preset ?? selectedPreset(config, name);
   const route = resolveSettingsModelRoute(config, preset); boundConnection(route?.name, route?.connection, binding);
   if (route!.name !== 'openai' && preset.model.includes('/') && preset.model.split('/')[0].replaceAll('-', '_').toLowerCase() === route!.name.replaceAll('-', '_').toLowerCase()) throw new GatewayReadError(501, 'custom provider model prefixes are not implemented');
-  for (const value of [preset.api]) if (value && (!value.supportedApis.includes('chat_completions') || value.preferredApi !== null && value.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'development model API families other than chat completions are not implemented');
-  if (preset.codexFastMode !== null || [preset.extraHeaders, preset.extraBody, preset.extraQuery].some(value => value && Object.keys(value).length)) throw new GatewayReadError(501, 'bound development request overrides are not implemented');
+  for (const value of [preset.api]) if (value && (!value.supportedApis.includes('chat_completions') || value.preferredApi !== null && value.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  if (preset.codexFastMode !== null || [preset.extraHeaders, preset.extraBody, preset.extraQuery].some(value => value && Object.keys(value).length)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
   if (!preset.model || stripPythonWhitespace(preset.model) !== preset.model || [...preset.model].length > 256 || /[\x00-\x1f\x7f]/.test(preset.model)) throw new GatewayReadError(400, 'invalid development model name');
   if (options.hasMedia && !preset.supportsImages) throw new GatewayReadError(501, 'selected development model does not support images and image fallback is not implemented');
   const effort = local.reasoningEffort ?? preset.reasoningEffort;

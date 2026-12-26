@@ -34,6 +34,7 @@ export class RecoveryNotice {
   private readonly resume: TextRenderable
   private state: RecoveryState | null = null
   private busy = false
+  private executionSupported = true
 
   constructor(
     renderer: CliRenderer,
@@ -91,7 +92,8 @@ export class RecoveryNotice {
     return this.root.visible
   }
 
-  show(state: RecoveryState): void {
+  show(state: RecoveryState, executionSupported = true): void {
+    this.executionSupported = executionSupported
     this.state = state
     this.busy = false
     this.root.visible = true
@@ -130,13 +132,13 @@ export class RecoveryNotice {
       flexShrink: 0,
       selectable: false,
       onMouseOver: () => {
-        if (this.busy) return
+        if (this.busy || !this.executionSupported) return
         const target = primary ? this.resume : this.dismiss
         target.attributes = TextAttributes.BOLD | TextAttributes.UNDERLINE
       },
       onMouseOut: () => this.render(),
       onMouseDown: (event) => {
-        if (event.button !== 0 || this.busy) return
+        if (event.button !== 0 || this.busy || !this.executionSupported) return
         event.preventDefault()
         event.stopPropagation()
         renderer.clearSelection()
@@ -150,7 +152,7 @@ export class RecoveryNotice {
     const failed = this.state.status === "failed"
     const contextUnavailable = this.state.can_continue === false
     const title = failed ? "Recovery failed" : "Task interrupted"
-    const detail = failed
+    const detail = !this.executionSupported ? "Recovery is unavailable on this host." : failed
       ? "Review the saved task before continuing."
       : contextUnavailable
         ? "This task can’t be resumed safely. Dismiss to start a new message."
@@ -161,7 +163,8 @@ export class RecoveryNotice {
     ])
     this.detail.content = new StyledText([chunk(`  ${detail}`, this.theme.muted)])
     this.dismiss.fg = parseColor(this.busy ? this.theme.muted : this.theme.text)
-    this.resume.visible = !contextUnavailable
+    this.dismiss.visible = this.executionSupported
+    this.resume.visible = this.executionSupported && !contextUnavailable
     this.resume.fg = parseColor(this.busy ? this.theme.muted : this.theme.accent)
     this.dismiss.attributes = 0
     this.resume.attributes = TextAttributes.BOLD

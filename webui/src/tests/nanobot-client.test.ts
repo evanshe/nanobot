@@ -3160,7 +3160,8 @@ describe("deferred management execution", () => {
       ...["test", "reconnect", "oauth_start", "oauth_complete", "oauth_cancel"].map(action => [`settings.mcp.${action}`, { name: "synthetic" }] as [string, Record<string, unknown>]),
       ["settings.mcp.enable", { name: "plugin-synthetic" }], ["settings.mcp.disable", { name: "cli-app-synthetic" }],
       ["settings.provider.oauth_login", { provider: "xai_grok" }], ["settings.provider.oauth_complete", {}], ["settings.provider.oauth_logout", {}],
-      ["settings.feature.enable", {}], ["settings.feature.disable", {}], ["settings.channel.connect.start", {}], ["settings.channel.connect.poll", {}], ["settings.channel.connect.cancel", {}], ["settings.channel.configure", {}], ["settings.channel.validate", {}], ["automation.run", {}], ["skill.install", { provider: "skills_sh" }],
+      ["settings.feature.enable", {}], ["settings.feature.disable", {}], ["settings.channel.connect.start", {}], ["settings.channel.connect.poll", {}], ["settings.channel.connect.cancel", {}], ["settings.channel.configure", {}], ["settings.channel.validate", {}], ["automation.run", {}], ["skill.install", { provider: "skills_sh" }], ["recovery.continue", {}], ["recovery.dismiss", {}], ["settings.image_generation.update", { enabled: true }],
+      ...["agents.defaults.langfuse_enabled", "tools.my.enable", "tools.cli_apps.enable", "tools.webui_allow_remote_package_install"].map(path => ["settings.runtime_config.update", { values: { [path]: true } }] as [string, Record<string, unknown>]),
     ];
     try {
       for (const [action, payload] of actions) await expect(client.requestMutation(action, payload)).rejects.toMatchObject({ status: 501 });

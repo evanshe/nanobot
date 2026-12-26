@@ -1,3 +1,4 @@
+import type { SettingsModelMutationOptions } from './settings-model-update.ts';
 import { Configuration } from '../config/index.ts';
 import type { ConfigData } from '../config/index.ts';
 import type { ConfigObject } from '../config/decoder.ts';
@@ -7,8 +8,8 @@ import { settingsModelName, settingsModelNameFold } from './settings-model-names
 import { settingsModelsPayload } from './settings-models.ts';
 import { settingsModelScalar, updateSettingsModel } from './settings-model-update.ts';
 import { GatewayReadError } from './reads.ts';
-/** Create a saved bound candidate without silently installing an unsupported fallback chain. */
-export function createSettingsModel(current: Configuration, payload: ConfigObject): { next: Configuration; name: string } {
+/** Create a saved candidate without silently installing an unsupported fallback chain. */
+export function createSettingsModel(current: Configuration, payload: ConfigObject, options: SettingsModelMutationOptions = {}): { next: Configuration; name: string } {
   const values = { ...payload };
   for (const field of ['model', 'provider']) if (!stripPythonWhitespace(settingsModelScalar(values[field] ?? null, field))) throw new GatewayReadError(400, `${field} is required`);
   let name: string;
@@ -21,7 +22,7 @@ export function createSettingsModel(current: Configuration, payload: ConfigObjec
   if (!stripPythonWhitespace(settingsModelScalar((Object.hasOwn(values, 'supports_images') ? values.supports_images : values.supportsImages) ?? null, 'supports_images'))) { delete values.supportsImages; values.supports_images = true; }
   const raw = JSON.parse(JSON.stringify(current.data)) as ConfigData, defaults = raw.agents.defaults, base = defaults.modelPreset && Object.hasOwn(raw.modelPresets, defaults.modelPreset) ? raw.modelPresets[defaults.modelPreset] : defaults;
   Object.defineProperty(raw.modelPresets, name, { value: { model: '', provider: 'auto', maxTokens: base.maxTokens, contextWindowTokens: base.contextWindowTokens, temperature: base.temperature, reasoningEffort: base.reasoningEffort, supportsImages: true, api: null, codexFastMode: null, extraHeaders: null, extraBody: null, extraQuery: null }, enumerable: true, configurable: true, writable: true });
-  if (!Object.keys(current.data.modelPresets).length && settingsModelsPayload(current).model_configuration_migratable !== true) { defaults.modelPreset = name; defaults.fallbackModels = []; }
+  if (!Object.keys(current.data.modelPresets).length && settingsModelsPayload(current, options).model_configuration_migratable !== true) { defaults.modelPreset = name; defaults.fallbackModels = []; }
   const seeded = new Configuration(raw, current.sourcePath, current.userHome, current.oauthSettings);
-  const next = updateSettingsModel(seeded, values).next; return { next: append ? appendSettingsModelOrder(next, name) : next, name };
+  const next = updateSettingsModel(seeded, values, options).next; return { next: append ? appendSettingsModelOrder(next, name) : next, name };
 }

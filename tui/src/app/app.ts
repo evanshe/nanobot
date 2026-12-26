@@ -1006,8 +1006,8 @@ export class NanobotTui {
     if (state.status === "awaiting_user" || state.status === "failed") {
       this.activeTurnId = null
       this.setActive(false)
-      this.recoveryNotice.show(state)
-      this.status.content = state.can_continue === false
+      this.recoveryNotice.show(state, this.client.supportsCapability("webui.task-recovery.v1"))
+      this.status.content = !this.client.supportsCapability("webui.task-recovery.v1") ? "Recovery is unavailable on this host." : state.can_continue === false
         ? "Interrupted. Dismiss to start a new message."
         : "Interrupted. Continue or dismiss."
       this.composer.focus()
@@ -1021,6 +1021,7 @@ export class NanobotTui {
 
   private async updateRecovery(action: "continue" | "dismiss"): Promise<void> {
     const state = this.recoveryState
+    if (!this.client.supportsCapability("webui.task-recovery.v1")) { this.status.content = "Recovery is unavailable on this host."; this.composer.focus(); return }
     if (
       !state
       || (state.status !== "awaiting_user" && state.status !== "failed")

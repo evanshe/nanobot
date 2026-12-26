@@ -384,12 +384,14 @@ function ProviderRequestOptions({
 }
 
 function ProviderAdvancedOptions({
+  disabled = false,
   onConfigureProxy,
   fields,
   form,
   onChange,
   children,
 }: {
+  disabled?: boolean;
   onConfigureProxy?: () => void;
   fields: ProviderAdvancedField[];
   form: ProviderForm;
@@ -431,7 +433,7 @@ function ProviderAdvancedOptions({
         />
       </button>
       <DisclosureContent id={contentId} open={open}>
-        <div className="space-y-3 py-3">
+        <fieldset disabled={disabled} className="space-y-3 py-3">
           {children}
           <div className="grid gap-3 md:grid-cols-2">
             {enabled.has("thinking_style") ? (
@@ -513,9 +515,9 @@ function ProviderAdvancedOptions({
                 />
               </label>
             ) : null}
-            <ProviderParameterFields fields={fields} form={form} onChange={onChange} />
+            <ProviderParameterFields disabled={disabled} fields={fields} form={form} onChange={onChange} />
           </div>
-        </div>
+        </fieldset>
       </DisclosureContent>
 
     </div>
@@ -531,6 +533,7 @@ type ProviderSettingsView =
   | { kind: "provider"; name: string; adding: boolean };
 
 export function ProvidersSettings({
+  protocolExecutionSupported = true,
   onConfigureProxy,
   entry,
   onClose,
@@ -563,6 +566,7 @@ export function ProvidersSettings({
   onClose: () => void;
   onCloseAutoFocus: (event: Event) => void;
   onProviderAdded?: (provider: string) => void;
+  protocolExecutionSupported?: boolean;
   oauthExecutionSupported?: boolean;
   featureExecutionSupported?: boolean;
   settings: SettingsPayload;
@@ -905,6 +909,7 @@ export function ProvidersSettings({
                   onChange={(value) => onChangeProviderForm(provider.name, value)}
                 />
                 <ProviderAdvancedOptions
+                  disabled={!protocolExecutionSupported && (settings.agent.resolved_provider === provider.name || settings.model_presets.some(preset => settings.model_call_order.includes(preset.name) && preset.resolved_provider === provider.name))}
                   onConfigureProxy={onConfigureProxy}
                   fields={advancedFields}
                   form={form}
@@ -912,6 +917,7 @@ export function ProvidersSettings({
                 >
                   {provider.provider_api_configurable && (provider.name === "openai" ? (
                     <ModelAPIControl
+                      disabled={!protocolExecutionSupported && (settings.agent.resolved_provider === provider.name || settings.model_presets.some(preset => settings.model_call_order.includes(preset.name) && preset.resolved_provider === provider.name))}
                       provider={provider}
                       title={t("settings.providers.defaultAPI")}
                       description={t("settings.providers.openaiDefaultAPIDescription")}
@@ -920,6 +926,7 @@ export function ProvidersSettings({
                     />
                   ) : (
                     <ProviderAPIControl
+                      disabled={!protocolExecutionSupported && (settings.agent.resolved_provider === provider.name || settings.model_presets.some(preset => settings.model_call_order.includes(preset.name) && preset.resolved_provider === provider.name))}
                       value={form.api}
                       onChange={(api) => onChangeProviderForm(provider.name, { api })}
                     />

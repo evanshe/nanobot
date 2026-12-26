@@ -1,3 +1,4 @@
+import { runtimeActivationCapability } from "../../../../../packages/client-events/message-capabilities.mjs";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -31,7 +32,7 @@ export function useRuntimeConfigSettings(
   settings: SettingsPayload | null,
   client: NanobotClient,
   applyPayload: ApplySettingsPayload,
-  options: { dreamSupported?: boolean } = {},
+  options: { dreamSupported?: boolean; executionCapabilities?: readonly string[] } = {},
 ) {
   const { t } = useTranslation();
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -47,7 +48,8 @@ export function useRuntimeConfigSettings(
     if (invalidField && saving === null) document.getElementById(`runtime-${invalidField}`)?.focus();
   }, [invalidField, saving]);
   const value = (path: string): Draft => drafts[path] ?? displayValue(settings?.runtime_config?.[path]);
-  const allowed = (field: RuntimeConfigField) => !field.path.startsWith('agents.defaults.dream.') || options.dreamSupported === true;
+  const executionSupported = (path: string) => { const capability = path === "tools.web.use_proxy" && value("tools.web.enable") === true ? "webui.network-routing.execution.v1" : runtimeActivationCapability(path); return !capability || options.executionCapabilities === undefined || options.executionCapabilities.includes(capability); };
+  const allowed = (field: RuntimeConfigField) => (executionSupported(field.path) || value(field.path) === true) && (!field.path.startsWith('agents.defaults.dream.') || options.dreamSupported === true);
   const visible = (field: RuntimeConfigField) => allowed(field) && (!field.when || (Array.isArray(field.when.value)
     ? field.when.value.includes(String(value(field.when.path)))
     : value(field.when.path) === field.when.value));
@@ -170,7 +172,7 @@ export function useRuntimeConfigSettings(
       setSaving(null);
     }
   };
-  return { value, visible, dirty, discard, change, commit, reject, save, saveList, saveProxy, saving, errors, invalidField, saved };
+  return { executionSupported, value, visible, dirty, discard, change, commit, reject, save, saveList, saveProxy, saving, errors, invalidField, saved };
 }
 
 export type RuntimeConfigController = ReturnType<typeof useRuntimeConfigSettings>;

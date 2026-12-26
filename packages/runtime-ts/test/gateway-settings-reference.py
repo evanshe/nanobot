@@ -12,6 +12,4 @@ with patch.dict(os.environ, {}, clear=True), patch("nanobot.webui.settings_syste
     result = settings_api.settings_payload(config_path=Path(args["path"]), restart_required_sections=args["sections"], runtime_capability_overrides={"can_restart_engine": False, "can_open_logs": False, "can_export_diagnostics": False})
 result.pop("environment")
 result["advanced"].pop("exec_sandbox_status")
-for flag in ("model_request_overrides_supported",):
-    result[flag] = False
 print(json.dumps(result))

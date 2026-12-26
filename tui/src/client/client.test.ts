@@ -1054,6 +1054,17 @@ describe("gateway protocol", () => {
     }
   })
 
+  test("refuses recovery before sending when the current connection omits the capability", async () => {
+    const original = globalThis.WebSocket; let socket: FakeSocket | undefined
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: class extends FakeSocket { constructor() { super(); socket = this } } })
+    const client = new NanobotClient({ url: "ws://nanobot.test/ws", onEvent: () => undefined, onStatus: () => undefined })
+    try {
+      client.connect(); if (!socket) throw new Error("socket was not created"); const before = socket.sent.length
+      for (const action of ["continue", "dismiss"] as const) await expect(client.updateRecovery(action, "chat", "saved")).rejects.toThrow("webui.task-recovery.v1")
+      expect(socket?.sent.length).toBe(before)
+    } finally { client.close(); Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: original }) }
+  })
+
   test("sends stale-safe recovery mutations and validates their response", async () => {
     const original = globalThis.WebSocket
     let socket: FakeSocket | undefined
@@ -1070,6 +1081,7 @@ describe("gateway protocol", () => {
     try {
       const statuses: string[] = []
       const client = new NanobotClient({
+        capabilities: ["webui.task-recovery.v1"],
         url: "ws://nanobot.test/ws",
         onEvent: () => undefined,
         onStatus: (status, detail) => statuses.push(`${status}:${detail || ""}`),

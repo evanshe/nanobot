@@ -24,8 +24,20 @@ export const FEATURE_EXECUTION_CAPABILITY = "webui.features.execution.v1";
 export const CHANNEL_EXECUTION_CAPABILITY = "webui.channels.execution.v1";
 export const AUTOMATION_EXECUTION_CAPABILITY = "webui.automation-execution.v1";
 export const SKILL_PACKAGE_CAPABILITY = "webui.skill-package-install.v1";
+export const PROVIDER_PROTOCOLS_CAPABILITY = "webui.provider-protocols.v1";
+export const TASK_RECOVERY_CAPABILITY = "webui.task-recovery.v1";
+export const TRACING_EXECUTION_CAPABILITY = "webui.tracing.execution.v1";
+export const PYTHON_TOOLS_CAPABILITY = "webui.python-tools.execution.v1";
+export const IMAGE_GENERATION_CAPABILITY = "webui.image-generation.execution.v1";
+export const NETWORK_ROUTING_CAPABILITY = "webui.network-routing.execution.v1";
+const runtimeActivations = new Map<string, string>([["agents.defaults.langfuse_enabled", TRACING_EXECUTION_CAPABILITY], ["agents.defaults.dream.enabled", "webui.dream.v1"], ["tools.my.enable", PYTHON_TOOLS_CAPABILITY], ["tools.cli_apps.enable", CLI_EXECUTION_CAPABILITY], ["tools.webui_allow_remote_package_install", FEATURE_EXECUTION_CAPABILITY]]);
+export function runtimeActivationCapability(path: string): string | null { return runtimeActivations.get(path) ?? null; }
+const enabled = (value: unknown): boolean => value === true || value === 1 || typeof value === "string" && /^(true|yes|1)$/i.test(value.replace(/^[\s\x1c-\x1f\u0085]+|[\s\x1c-\x1f\u0085]+$/g, ""));
 /** Ordinary saved preferences and archive installation remain independent of these engines. */
 export function mutationExecutionCapability(action: string, payload: Record<string, unknown>): string | null {
+  if (/^recovery\.(continue|dismiss)$/.test(action)) return TASK_RECOVERY_CAPABILITY;
+  if (action === "settings.image_generation.update" && enabled(payload.enabled)) return IMAGE_GENERATION_CAPABILITY;
+  if (action === "settings.runtime_config.update" && payload.values && typeof payload.values === "object" && !Array.isArray(payload.values)) for (const [path, value] of Object.entries(payload.values)) { const capability = runtimeActivationCapability(path); if (capability && enabled(value)) return capability; }
   if (/^settings\.cli_app\.(install|update|uninstall|test)$/.test(action)) return CLI_EXECUTION_CAPABILITY;
   if (/^settings\.mcp\.(test|reconnect|oauth_start|oauth_complete|oauth_cancel)$/.test(action)) return MCP_EXECUTION_CAPABILITY;
   if (/^settings\.mcp\.(enable|disable)$/.test(action) && typeof payload.name === "string" && /^(plugin-|cli-app-)/i.test(payload.name.replace(/^[\s\x1c-\x1f\u0085]+|[\s\x1c-\x1f\u0085]+$/g, ""))) return PLUGIN_EXECUTION_CAPABILITY;

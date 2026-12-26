@@ -24,6 +24,7 @@ import { transcriptionFormFromPayload } from "@/components/settings/capabilities
 import { networkSafetyFormFromPayload } from "@/components/settings/capabilities/SecuritySettings";
 
 interface CapabilitySettingsActionsOptions {
+  canInstallFeatures?: () => boolean;
   state: CapabilitySettingsState;
   settings: SettingsPayload | null;
   client: NanobotClient;
@@ -35,6 +36,7 @@ interface CapabilitySettingsActionsOptions {
 }
 
 export function useCapabilitySettingsActions({
+  canInstallFeatures = () => true,
   state,
   settings,
   client,
@@ -155,7 +157,7 @@ export function useCapabilitySettingsActions({
     setError("web");
     setWebSearchSaving(true);
     try {
-      if (provider.name === "olostep" && !(await installCapabilities(["olostep"]))) return false;
+      if (canInstallFeatures() && provider.name === "olostep" && !(await installCapabilities(["olostep"]))) return false;
       const webFetchRestartRequired =
         (webSearchForm.useJinaReader ?? settings.web.fetch.use_jina_reader) !==
         settings.web.fetch.use_jina_reader;

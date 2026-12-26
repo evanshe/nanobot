@@ -10,6 +10,12 @@ const INTERRUPTED = {
 };
 
 describe("RecoveryNotice", () => {
+  it("keeps saved recovery visible while both actions are disabled without the host capability", () => {
+    const onContinue = vi.fn(), onDismiss = vi.fn();
+    render(<RecoveryNotice state={INTERRUPTED} executionSupported={false} onContinue={onContinue} onDismiss={onDismiss} />);
+    for (const name of ["Continue", "Dismiss"]) { const button = screen.getByRole("button", { name }); expect(button).toBeDisabled(); fireEvent.click(button); }
+    expect(screen.getByRole("alert")).toBeInTheDocument(); expect(onContinue).not.toHaveBeenCalled(); expect(onDismiss).not.toHaveBeenCalled();
+  });
   it("hides the internal resuming state after Continue is accepted", async () => {
     const onContinue = vi.fn().mockResolvedValue(undefined);
 

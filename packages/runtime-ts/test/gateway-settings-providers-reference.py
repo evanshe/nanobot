@@ -24,8 +24,6 @@ with patch.dict(os.environ, args["environment"], clear=True), patch("nanobot.web
         value = handler(MutationParams(args["payload"]), config_path=Path(args["path"]), **extra)
         value.pop("environment")
         value["advanced"].pop("exec_sandbox_status")
-        for flag in ("model_request_overrides_supported",):
-            value[flag] = False
         value["runtime_capabilities"] = {"can_restart_engine": False, "can_open_logs": False, "can_export_diagnostics": False}
         result = {"status": 200, "value": value}
         if store is not None:

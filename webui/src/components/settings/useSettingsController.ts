@@ -156,7 +156,7 @@ export function useSettingsController({
     [onSettingsChange],
   );
 
-  const runtimeConfigState = useRuntimeConfigSettings(settings, client, applyPayload, { dreamSupported: webuiCapabilities.includes("webui.dream.v1") });
+  const runtimeConfigState = useRuntimeConfigSettings(settings, client, applyPayload, { dreamSupported: webuiCapabilities.includes("webui.dream.v1"), executionCapabilities: webuiCapabilities });
 
   const closeProviderOAuthFlow = useCallback((cancelPending = true) => {
     const flow = providerOAuthFlowRef.current;
@@ -417,6 +417,7 @@ export function useSettingsController({
     configuredModelProviderOptions,
   });
   const capabilityActions = useCapabilitySettingsActions({
+    canInstallFeatures: () => webuiCapabilitiesRef.current.includes("webui.features.execution.v1"),
     state: capabilityState,
     settings,
     client,
@@ -436,7 +437,7 @@ export function useSettingsController({
   const transcriptionEdits = useEditCompletion(transcriptionForm, transcriptionDirty, capabilityActions.saveTranscriptionSettings);
   const webDraft = settings ? webSearchDraftState(settings, webSearchForm) : null;
   const webEdits = useEditCompletion(webSearchForm, webDraft?.dirty ?? false, capabilityActions.saveWebSearch,
-    !webDraft?.missingCredential && (webSearchForm.provider !== "olostep" ||
+    !webDraft?.missingCredential && (!webuiCapabilities.includes("webui.features.execution.v1") || webSearchForm.provider !== "olostep" ||
       featureCatalog.some((feature) => feature.name === "olostep" && feature.installed)));
 
   return {

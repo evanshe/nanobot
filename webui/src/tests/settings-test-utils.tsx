@@ -146,7 +146,7 @@ export function renderSettingsView(options: SettingsViewTestOptions = {}) {
         handler("open");
         return () => {};
       },
-    } as never} token="tok" webuiCapabilities={options.webuiCapabilities ?? ["webui.dream.v1", "webui.automation-chat.v1", "webui.automation-execution.v1", "webui.cli-apps.execution.v1", "webui.mcp.execution.v1", "webui.plugins.execution.v1", "webui.provider-oauth.v1", "webui.features.execution.v1", "webui.channels.execution.v1", "webui.skill-package-install.v1"]}>
+    } as never} token="tok" webuiCapabilities={options.webuiCapabilities ?? ["webui.dream.v1", "webui.automation-chat.v1", "webui.automation-execution.v1", "webui.cli-apps.execution.v1", "webui.mcp.execution.v1", "webui.provider-protocols.v1", "webui.task-recovery.v1", "webui.tracing.execution.v1", "webui.python-tools.execution.v1", "webui.image-generation.execution.v1", "webui.network-routing.execution.v1", "webui.plugins.execution.v1", "webui.provider-oauth.v1", "webui.features.execution.v1", "webui.channels.execution.v1", "webui.skill-package-install.v1"]}>
       <SettingsView
         themePreference={options.themePreference ?? "light"}
         initialSection={options.initialSection ?? "apps"}

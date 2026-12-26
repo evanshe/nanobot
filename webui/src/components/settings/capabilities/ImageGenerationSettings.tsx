@@ -47,6 +47,7 @@ export function imageGenerationFormFromPayload(payload: SettingsPayload): ImageG
 }
 
 export function ImageGenerationSettings({
+  executionSupported = true,
   embedded = false,
   editCompletion,
   error,
@@ -65,6 +66,7 @@ export function ImageGenerationSettings({
   isRestarting,
   requiresRestartPending,
 }: {
+  executionSupported?: boolean;
   embedded?: boolean;
   editCompletion?: EditCompletion;
   error?: string;
@@ -119,6 +121,7 @@ export function ImageGenerationSettings({
           {!embedded ? (
           <SettingsRow title={tx("settings.rows.imageGeneration", "Image generation")}>
             <ToggleButton
+              disabled={!executionSupported && !form.enabled}
               checked={form.enabled}
               onChange={(enabled) => { edits.complete(); onChangeForm((prev) => ({ ...prev, enabled })); }}
               ariaLabel={tx("settings.rows.imageGeneration", "Image generation")}

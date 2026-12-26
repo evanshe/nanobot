@@ -1,3 +1,4 @@
+import { mutationExecutionCapability, runtimeActivationCapability } from '../../../client-events/message-capabilities.mts';
 import { stripPythonWhitespace } from '../python-text.ts';
 import { settingsProviderSpec } from './settings-provider-metadata.ts';
 import { GatewayOAuthMetadata } from './oauth-metadata.ts';
@@ -56,7 +57,7 @@ function activeSnapshot(config: Configuration, activeProviderKeys?: readonly str
   if (activeProviderKeys && object(value.providers)) { const providers = value.providers; value.providers = Object.fromEntries(activeProviderKeys.filter(key => Object.hasOwn(providers, key)).map(key => [key, providers[key]])); }
   return value;
 }
-const deferredRuntimeFields = new Set(['agents.defaults.langfuse_enabled', 'agents.defaults.dream.enabled', 'gateway.host', 'gateway.port', 'tools.exec.enable', 'tools.file.enable', 'tools.my.enable', 'tools.my.allow_set', 'tools.cli_apps.enable', 'tools.web.enable', 'tools.webui_allow_remote_package_install']);
+const deferredRuntimeFields = new Set(['agents.defaults.langfuse_enabled', 'agents.defaults.dream.enabled', 'gateway.host', 'gateway.port', 'tools.exec.enable', 'tools.file.enable', 'tools.my.enable', 'tools.cli_apps.enable', 'tools.web.enable', 'tools.webui_allow_remote_package_install']);
 const developmentRuntimeFields = new Set(runtimePaths.filter(path => !deferredRuntimeFields.has(path)));
 const restartBehavior: ConfigObject = { appearance: 'none', models: 'none', providers: 'none', runtime: 'engineRestart', browser: 'engineRestart', image: 'engineRestart', apps: 'engineRestart', advanced: 'appRestart' };
 type SettingsOptions = { oauthMetadata?: GatewayOAuthMetadataOptions; listenerHosts?: readonly string[]; releaseMetadata?: GatewayReleaseMetadataOptions; installation?: unknown; cliCatalog?: GatewayCliCatalogOptions; scopedHttpTools?: boolean; scopedExecTools?: boolean; scopedFileTools?: boolean; authorizeCommand?: (path: string) => Promise<void>; mcpCommandPath?: string; authorizeRead?: (path: string) => Promise<void>; onPairingChanged?: () => void; usageLedger?: GatewayUsageLedger; transcriptionUpdates?: boolean; onRuntimeModelChanged?: (model: string, preset: string | null) => void; version: string; background?: GatewayBackground; commit?: string | null; workspaces?: GatewayWorkspaces; developmentRuntimeUpdates?: boolean; developmentProviderUpdates?: boolean; activeProviderKeys?: readonly string[]; modelCatalogBases?: readonly string[]; developmentModelBinding?: DevelopmentModelBinding; developmentModelRuntime?: DevelopmentModelRuntime; modelReferences?: Pick<SessionState, 'renameModelPresetReferences'>; onModelReferencesRenamed?: (keys: readonly string[]) => void | Promise<void> };
@@ -86,14 +87,15 @@ export class GatewaySettings {
   updateRuntime(payload: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<ConfigObject> {
     if (!this.#runtimeUpdates) return Promise.reject(new GatewayReadError(501, 'runtime settings mutation is not enabled'));
     if (Object.keys(payload).some(key => key !== 'values') || !object(payload.values)) return Promise.reject(new GatewayReadError(400, 'values must be an object'));
+    const capability = mutationExecutionCapability('settings.runtime_config.update', payload); if (capability) return Promise.reject(new GatewayReadError(501, `unsupported capability: ${capability}`));
     const listenerHosts = this.#listenerHosts, scopedFileTools = this.#scopedFileTools, scopedExecTools = this.#scopedExecTools, scopedHttpTools = this.#scopedHttpTools;
     return new GatewayRuntimeSettings(this.#configuration).updateAndProject(payload.values, { localBrowser: authority.localBrowser === true, validateChange(before, after) {
       if (listenerHosts && !listenerHosts.has(String(after['gateway.host']))) throw new GatewayReadError(403, 'operator listener is outside the explicitly approved host scope');
-      for (const [field, value] of Object.entries(after)) if (!developmentRuntimeFields.has(field) && !(scopedFileTools && field === 'tools.file.enable') && !(scopedExecTools && field === 'tools.exec.enable') && !(scopedHttpTools && field === 'tools.web.enable') && !(listenerHosts && ['gateway.host', 'gateway.port'].includes(field)) && !isDeepStrictEqual(value, before[field])) throw new GatewayReadError(501, `development runtime change is not implemented: ${field}`);
-    } }, config => this.project(config));
+      for (const [field, value] of Object.entries(after)) if (!developmentRuntimeFields.has(field) && !(runtimeActivationCapability(field) && value === false) && !(scopedFileTools && field === 'tools.file.enable') && !(scopedExecTools && field === 'tools.exec.enable') && !(scopedHttpTools && field === 'tools.web.enable') && !(listenerHosts && ['gateway.host', 'gateway.port'].includes(field)) && !isDeepStrictEqual(value, before[field])) throw new GatewayReadError(501, `development runtime change is not implemented: ${field}`);
+    } }, config => { if (scopedHttpTools && config.data.tools.web.enable && (config.data.tools.web.fetch.useJinaReader || config.data.tools.web.useProxy)) throw new GatewayReadError(501, 'unsupported capability: webui.network-routing.execution.v1'); return this.project(config); });
   }
   updateService(service: 'search' | 'image', payload: ConfigObject): Promise<ConfigObject> {
-    return this.#configuration.run(async current => { const change = updateServiceSettings(current, service, payload), result = await this.project(change.next); if (change.changed) await saveConfig(change.next); return result; });
+    return this.#configuration.run(async current => { const change = updateServiceSettings(current, service, payload); if (service === 'image' && change.next.data.tools.imageGeneration.enabled) throw new GatewayReadError(501, 'unsupported capability: webui.image-generation.execution.v1'); if (service === 'search' && this.#scopedHttpTools && change.next.data.tools.web.enable && (change.next.data.tools.web.fetch.useJinaReader || change.next.data.tools.web.useProxy)) throw new GatewayReadError(501, 'unsupported capability: webui.network-routing.execution.v1'); const result = await this.project(change.next); if (change.changed) await saveConfig(change.next); return result; });
   }
   updateNetworkSafety(payload: ConfigObject): Promise<ConfigObject> {
     if (!this.#workspaces) return Promise.reject(new GatewayReadError(503, 'workspace owner unavailable'));
@@ -105,7 +107,7 @@ export class GatewaySettings {
   }
   updateAgent(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'agent settings mutation requires an applied development binding'));
-    return this.#configuration.run(async current => { const change = updateSettingsAgent(current, payload); this.#validateModel(change.next, binding, { environment: this.#configuration.environment }); this.#validateModel(change.next, binding, { metadata: { _nanobot_model_preset: 'default' }, environment: this.#configuration.environment }); const notify = this.#modelNotification(current, change.next), result = await this.project(change.next); if (change.changed) { await saveConfig(change.next); notify?.(); } return result; });
+    return this.#configuration.run(async current => { const change = updateSettingsAgent(current, payload, { oauthStatus: await this.#oauthMetadata?.snapshot(current) }); this.#validateModel(change.next, binding, { environment: this.#configuration.environment }); const notify = this.#modelNotification(current, change.next), result = await this.project(change.next); if (change.changed) { await saveConfig(change.next); notify?.(); } return result; });
   }
   updateModelOrder(payload: ConfigObject): Promise<ConfigObject> {
     if (!this.#modelRuntime) return Promise.reject(new GatewayReadError(501, 'model call order mutation requires an applied chain runtime'));
@@ -117,13 +119,13 @@ export class GatewaySettings {
   }
   createModel(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
-    return this.#configuration.run(async current => { const change = createSettingsModel(current, payload); this.#validateModel(change.next, binding, { environment: this.#configuration.environment }); this.#validateModel(change.next, binding, { metadata: { _nanobot_session_preset: { base_preset: change.name, overrides: {} } }, environment: this.#configuration.environment }); const notify = this.#modelNotification(current, change.next), result = await this.project(change.next); await saveConfig(change.next); notify?.(); return { ...result, created_model_preset: change.name }; });
+    return this.#configuration.run(async current => { const change = createSettingsModel(current, payload, { oauthStatus: await this.#oauthMetadata?.snapshot(current) }); this.#validateModel(change.next, binding, { environment: this.#configuration.environment }); const notify = this.#modelNotification(current, change.next), result = await this.project(change.next); await saveConfig(change.next); notify?.(); return { ...result, created_model_preset: change.name }; });
   }
   updateModel(payload: ConfigObject): Promise<ConfigObject> {
     const binding = this.#modelBinding; if (!binding) return Promise.reject(new GatewayReadError(501, 'model settings mutation requires an applied development binding'));
     return this.#configuration.run(async current => {
-      const change = updateSettingsModel(current, payload), references = this.#modelReferences; if (change.renamed && !references) throw new GatewayReadError(501, 'cross-session model preset renaming is not implemented');
-      this.#validateModel(change.next, binding, { environment: this.#configuration.environment }); this.#validateModel(change.next, binding, { metadata: { _nanobot_session_preset: { base_preset: change.name, overrides: {} } }, environment: this.#configuration.environment }); const notify = this.#modelNotification(current, change.next), result = await this.project(change.next);
+      const change = updateSettingsModel(current, payload, { oauthStatus: await this.#oauthMetadata?.snapshot(current) }), references = this.#modelReferences; if (change.renamed && !references) throw new GatewayReadError(501, 'cross-session model preset renaming is not implemented');
+      this.#validateModel(change.next, binding, { environment: this.#configuration.environment }); const notify = this.#modelNotification(current, change.next), result = await this.project(change.next);
       const keys = change.renamed ? await references!.renameModelPresetReferences(change.renamed.oldName, change.renamed.newName) : [];
       try { if (change.changed) await saveConfig(change.next); } catch (error) { if (change.renamed && keys.length) { try { await references!.renameModelPresetReferences(change.renamed.newName, change.renamed.oldName, { onlyKeys: keys }); } catch (rollback) { throw new AggregateError([error, rollback], 'Could not save model preset rename'); } } throw error; }
       if (change.renamed) { try { await this.#onModelReferencesRenamed?.(keys); } catch { console.warn('Could not notify model preset rename'); } }
@@ -151,7 +153,7 @@ export class GatewaySettings {
   }
   updateProvider(action: 'create' | 'update', payload: ConfigObject): Promise<ConfigObject> {
     if (!this.#providerUpdates) return Promise.reject(new GatewayReadError(501, 'provider settings mutation is not enabled'));
-    return this.#configuration.run(async current => { const change = applySettingsProvider(current, action, payload, { environment: this.#configuration.environment, immutableProviders: this.#modelRuntime ? [] : [...new Set(this.#activeProviderKeys ?? [])], allowActiveLabels: this.#modelRuntime !== undefined }); if (this.#modelRuntime) { const before = this.#modelRuntime.boundProviderKeys(current, { environment: this.#configuration.environment }), after = this.#modelRuntime.boundProviderKeys(change.next, { environment: this.#configuration.environment }); if (before.some(key => !after.includes(key))) throw new GatewayReadError(501, 'provider edit is outside the approved transport registry'); } this.#modelRuntime?.snapshot(change.next, { environment: this.#configuration.environment }); const result = await this.project(change.next); if (change.createdProvider) result.created_provider = change.createdProvider; if (change.changed) await saveConfig(change.next); return result; });
+    return this.#configuration.run(async current => { const change = applySettingsProvider(current, action, payload, { environment: this.#configuration.environment, immutableProviders: this.#modelRuntime ? [] : [...new Set(this.#activeProviderKeys ?? [])], allowActiveLabels: this.#modelRuntime !== undefined }); this.#modelRuntime?.snapshot(change.next, { environment: this.#configuration.environment }); const result = await this.project(change.next); if (change.createdProvider) result.created_provider = change.createdProvider; if (change.changed) await saveConfig(change.next); return result; });
   }
   /** Also usable by a serialized mutation while it owns this same config snapshot. */
   async project(config: Configuration): Promise<ConfigObject> {

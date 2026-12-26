@@ -249,7 +249,7 @@ vi.mock("@/lib/bootstrap", () => ({
     api_token: "api-tok",
     ws_path: "/",
     expires_in: 300,
-    terminal: { webui: { capabilities: ["webui.core.v1", "webui.skill-package-install.v1", "webui.channels.execution.v1"] } },
+    terminal: { webui: { capabilities: ["webui.core.v1", "webui.skill-package-install.v1", "webui.channels.execution.v1", "webui.provider-protocols.v1", "webui.task-recovery.v1", "webui.tracing.execution.v1", "webui.python-tools.execution.v1", "webui.image-generation.execution.v1", "webui.network-routing.execution.v1"] } },
   }),
   deriveWsUrl: vi.fn(() => "ws://test"),
   consumeUrlBootstrapSecret: vi.fn(() => ""),
@@ -389,7 +389,7 @@ describe("App layout", () => {
       api_token: "api-tok",
       ws_path: "/",
       expires_in: 300,
-      terminal: { webui: { capabilities: ["webui.core.v1", "webui.skill-package-install.v1", "webui.channels.execution.v1"] } },
+      terminal: { webui: { capabilities: ["webui.core.v1", "webui.skill-package-install.v1", "webui.channels.execution.v1", "webui.provider-protocols.v1", "webui.task-recovery.v1", "webui.tracing.execution.v1", "webui.python-tools.execution.v1", "webui.image-generation.execution.v1", "webui.network-routing.execution.v1"] } },
     });
     vi.mocked(deriveWsUrl).mockReset().mockReturnValue("ws://test");
     mockFetchRoutes({});

@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { ModelAPIConfig, ProviderRequestAPI, SettingsPayload } from "@/lib/types";
 
 export function ModelAPIControl({
+  disabled = false,
   provider,
   automaticAPI,
   title,
@@ -16,6 +17,7 @@ export function ModelAPIControl({
   onChange,
 }: {
   provider: SettingsPayload["providers"][number] | undefined;
+  disabled?: boolean;
   automaticAPI?: ProviderRequestAPI;
   title?: string;
   description?: string;
@@ -57,7 +59,7 @@ export function ModelAPIControl({
           : t("settings.models.fixedAPIDescription", { api: fixedLabel }))}
       >
         {configurable ? (
-          <Select value={selectedAPI} onValueChange={(api) => {
+          <Select disabled={disabled} value={selectedAPI} onValueChange={(api) => {
             if (api === selectedAPI) return;
             if (api === "auto") onChange(null);
             else if (api === "responses" || api === "chat_completions" || api === "anthropic_messages") {
@@ -91,6 +93,7 @@ export function ModelAPIControl({
           </div>
           <div className="pt-0.5">
             <ToggleButton
+              disabled={disabled}
               checked={allowChatFallback}
               label={t("settings.models.apiFallback")}
               onChange={(checked) => onChange({

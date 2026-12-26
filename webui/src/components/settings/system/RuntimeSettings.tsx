@@ -19,6 +19,7 @@ import { getRuntimeHost, isNativeRuntime } from "@/lib/runtime";
 import type { NanobotFeatureInfo, SettingsPayload } from "@/lib/types";
 
 export function RuntimeSettings({
+  featureExecutionSupported = true,
   form,
   runtimeConfig,
   settings,
@@ -37,6 +38,7 @@ export function RuntimeSettings({
   onRestart?: () => void;
   isRestarting?: boolean;
   requiresRestartPending: boolean;
+  featureExecutionSupported?: boolean;
   langfuseFeature?: NanobotFeatureInfo;
   capabilitiesLoading: boolean;
   capabilityAction: string | null;
@@ -201,7 +203,7 @@ export function RuntimeSettings({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={capabilityAction === "enable:langfuse"}
+                disabled={!featureExecutionSupported || capabilityAction === "enable:langfuse"}
                 onClick={() => onInstallCapability("langfuse")}
                 className="rounded-full"
               >
@@ -217,7 +219,7 @@ export function RuntimeSettings({
               <ToggleButton
                 label={t("settings.observability.allow")}
                 checked={runtimeConfig.value(LANGFUSE_TRACING_FIELD.path) === true}
-                disabled={!settings.runtime_config || isRestarting || runtimeConfig.saving === LANGFUSE_TRACING_FIELD.group}
+                disabled={!settings.runtime_config || isRestarting || runtimeConfig.saving === LANGFUSE_TRACING_FIELD.group || !runtimeConfig.executionSupported(LANGFUSE_TRACING_FIELD.path) && runtimeConfig.value(LANGFUSE_TRACING_FIELD.path) !== true}
                 onChange={(enabled) => runtimeConfig.change(LANGFUSE_TRACING_FIELD, enabled)}
               />
             </span>

@@ -229,6 +229,7 @@ export function ModelsSettings({
   providerSaving,
   onChangeCallOrder,
   oauthExecutionSupported = true,
+  protocolExecutionSupported = true,
   onProviderOAuthLogin,
   onAddProvider,
   onConfigureProvider,
@@ -262,6 +263,7 @@ export function ModelsSettings({
   providerSaving: string | null;
   onChangeCallOrder: (order: string[]) => void;
   oauthExecutionSupported?: boolean;
+  protocolExecutionSupported?: boolean;
   onProviderOAuthLogin: (provider: string) => void;
   onAddProvider: (trigger: HTMLButtonElement | null, onAdded: (provider: string) => void) => void;
   onConfigureProvider: (provider: string, trigger: HTMLButtonElement | null) => void;
@@ -669,6 +671,7 @@ export function ModelsSettings({
           </DialogHeader>
           <div className="settings-grid !px-0 pb-4 [&_.settings-row>div:first-child]:pl-3">
             <ModelAPIControl
+              disabled={!protocolExecutionSupported && !creating && (selectedPreset?.active === true || settings.model_call_order.includes(selectedPreset?.name ?? "default"))}
               provider={selectedProvider ?? settings.providers.find(
                 (provider) => provider.name === (resolvedAutomaticAPI?.provider ?? selectedPreset?.resolved_provider),
               )}
@@ -691,7 +694,7 @@ export function ModelsSettings({
                 <ProviderParameterFields
                   inherit
                   draft={creating}
-                  disabled={saving || (!creating && dirty)}
+                  disabled={saving || (!creating && dirty) || !protocolExecutionSupported && !creating && (selectedPreset?.active === true || settings.model_call_order.includes(selectedPreset?.name ?? "default"))}
                   onSave={creating ? undefined : onSaveRequestSettings}
                   fields={(selectedProvider ?? settings.providers.find(
                     (provider) => provider.name === (resolvedAutomaticAPI?.provider ?? selectedPreset?.resolved_provider),

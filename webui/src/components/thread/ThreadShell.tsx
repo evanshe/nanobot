@@ -1214,6 +1214,7 @@ export function ThreadShell({
       ) : null}
       {recoveryState ? (
         <RecoveryNotice
+          executionSupported={webuiCapabilities.includes("webui.task-recovery.v1")}
           state={recoveryState}
           onContinue={continueRecovery}
           onDismiss={dismissRecovery}

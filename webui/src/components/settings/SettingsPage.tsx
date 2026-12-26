@@ -254,7 +254,7 @@ export function SettingsPage({
             <SettingsFeature onClose={() => { void controller.imageEdits.commit(); }} title={t("settings.rows.imageGeneration")} enabled={capabilityState.imageGenerationForm.enabled}
               error={capabilityState.imageGenerationForm.enabled && !settings.image_generation.providers.find((provider) => provider.name === capabilityState.imageGenerationForm.provider)?.configured
                 ? t("settings.image.missingCredential") : capabilityState.capabilityErrors.image}
-              disabled={restartInProgress || capabilityState.imageGenerationSaving} initialOpen={activeSection === "image"}
+              disabled={restartInProgress || capabilityState.imageGenerationSaving || !webuiCapabilities.includes("webui.image-generation.execution.v1") && !capabilityState.imageGenerationForm.enabled} initialOpen={activeSection === "image"}
               onChange={(enabled) => capabilityState.setImageGenerationForm((prev) => ({ ...prev, enabled }))}>
               {renderSection("image", true)}
             </SettingsFeature>
@@ -266,7 +266,7 @@ export function SettingsPage({
             </SettingsFeature>
             <SettingsFeature onClose={() => { void controller.webEdits.commit(); }} title={t("settings.runtimeConfig.groups.web.title")}
               enabled={settings.runtime_config ? state.value("tools.web.enable") === true : settings.web.enable}
-              disabled={restartInProgress || state.saving === "web" || !settings.runtime_config}
+              disabled={restartInProgress || state.saving === "web" || !settings.runtime_config || !webuiCapabilities.includes("webui.network-routing.execution.v1") && state.value("tools.web.enable") !== true && (settings.web.fetch.use_jina_reader || settings.web.use_proxy)}
               initialOpen={activeSection === "browser"} error={state.errors.web || capabilityState.capabilityErrors.web}
               onChange={(enabled) => toggleRuntime("tools.web.enable", enabled)}>
               {renderSection("browser", true)}
@@ -293,6 +293,7 @@ export function SettingsPage({
         return (
           <div className="settings-stack">
             <ModelsSettings
+              protocolExecutionSupported={webuiCapabilities.includes("webui.provider-protocols.v1")}
               oauthExecutionSupported={webuiCapabilities.includes("webui.provider-oauth.v1")}
               editCompletion={controller.modelEdits}
               token={token}
@@ -346,6 +347,7 @@ export function SettingsPage({
               }}
             />
             {providerPanel ? <ProvidersSettings
+              protocolExecutionSupported={webuiCapabilities.includes("webui.provider-protocols.v1")}
               featureExecutionSupported={webuiCapabilities.includes("webui.features.execution.v1")}
               oauthExecutionSupported={webuiCapabilities.includes("webui.provider-oauth.v1")}
               onConfigureProxy={configureProxy}
@@ -397,6 +399,7 @@ export function SettingsPage({
         return (
           <div className="settings-stack">
             <ImageGenerationSettings
+              executionSupported={webuiCapabilities.includes("webui.image-generation.execution.v1")}
               editCompletion={controller.imageEdits}
               error={capabilityState.capabilityErrors.image}
               embedded={embedded}
@@ -442,6 +445,8 @@ export function SettingsPage({
           <div className="settings-stack">
             {!embedded ? runtimeConfiguration("browser") : null}
             <WebSettings
+              networkRoutingSupported={webuiCapabilities.includes("webui.network-routing.execution.v1")}
+              featureExecutionSupported={webuiCapabilities.includes("webui.features.execution.v1")}
               editCompletion={controller.webEdits}
               error={capabilityState.capabilityErrors.web || controller.runtimeConfigState.errors.web}
               embedded={embedded}
@@ -480,6 +485,7 @@ export function SettingsPage({
           <div className="settings-stack">
             {runtimeConfiguration("runtime")}
             <RuntimeSettings
+              featureExecutionSupported={webuiCapabilities.includes("webui.features.execution.v1")}
               form={modelState.form}
               runtimeConfig={controller.runtimeConfigState}
               settings={settings}

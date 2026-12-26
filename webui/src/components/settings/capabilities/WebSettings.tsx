@@ -75,6 +75,8 @@ export function webSearchDraftState(settings: SettingsPayload, form: WebSearchSe
 }
 
 export function WebSettings({
+  networkRoutingSupported = true,
+  featureExecutionSupported = true,
   embedded = false,
   editCompletion,
   error,
@@ -102,6 +104,8 @@ export function WebSettings({
   embedded?: boolean;
   editCompletion?: EditCompletion;
   error?: string;
+  networkRoutingSupported?: boolean;
+  featureExecutionSupported?: boolean;
   enabled?: boolean;
   settings: SettingsPayload;
   form: WebSearchSettingsUpdate;
@@ -132,7 +136,7 @@ export function WebSettings({
   const effectiveJinaReader = form.useJinaReader ?? settings.web.fetch.use_jina_reader;
   const showKeyInput = webSearchProviderAcceptsApiKey(selectedProvider) && (!hasExistingSecret || keyEditing);
 
-  const localEdits = useEditCompletion(form, dirty, onSave, !editCompletion && !missingCredential && (form.provider !== "olostep" || olostepFeature?.installed === true));
+  const localEdits = useEditCompletion(form, dirty, onSave, !editCompletion && !missingCredential && (!featureExecutionSupported || form.provider !== "olostep" || olostepFeature?.installed === true));
   const edits = editCompletion ?? localEdits;
 
   return (
@@ -140,7 +144,7 @@ export function WebSettings({
       <section>
         {enabled && !embedded ? <SettingsSectionTitle>{tx("settings.sections.webSearch", "Web search")}</SettingsSectionTitle> : null}
         <div hidden={!embedded && !enabled}>
-        {form.provider === "olostep" && olostepFeature && !olostepFeature.installed ? (
+        {featureExecutionSupported && form.provider === "olostep" && olostepFeature && !olostepFeature.installed ? (
           <div className="mb-3">
             <CapabilityInstallNotice
               title={tx("settings.capabilities.searchSupport", "Search dependencies")}
@@ -271,6 +275,7 @@ export function WebSettings({
             description={tx("settings.help.jinaReader", "Use Jina Reader to read web pages when available.")}
           >
             <ToggleButton
+              disabled={!networkRoutingSupported && enabled && !effectiveJinaReader}
               checked={effectiveJinaReader}
               onChange={(useJinaReader) => onChangeForm((prev) => ({ ...prev, useJinaReader }))}
               ariaLabel={tx("settings.rows.jinaReader", "Jina reader")}

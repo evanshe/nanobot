@@ -11,6 +11,7 @@ import type { RecoveryState } from "@/lib/types";
 import { isImageRequestFailure, resolveModelRequestFailureCopy } from "@/lib/model-request-failure";
 
 interface RecoveryNoticeProps {
+  executionSupported?: boolean;
   state: RecoveryState;
   onContinue: () => Promise<void>;
   onDismiss: () => Promise<void>;
@@ -19,7 +20,7 @@ interface RecoveryNoticeProps {
   imageInputBlocked?: boolean;
 }
 
-export function RecoveryNotice({ state, onContinue, onDismiss, onOpenSettings, onInspectImagePreset, imageInputBlocked }: RecoveryNoticeProps) {
+export function RecoveryNotice({ executionSupported = true, state, onContinue, onDismiss, onOpenSettings, onInspectImagePreset, imageInputBlocked }: RecoveryNoticeProps) {
   const { t } = useTranslation();
   const [pending, setPending] = useState<"continue" | "dismiss" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +54,7 @@ export function RecoveryNotice({ state, onContinue, onDismiss, onOpenSettings, o
       ? t("recovery.replyPreserved", { defaultValue: "Reply saved. You can continue." })
       : modelFailure?.body ?? t("recovery.review", { defaultValue: "Review the task before continuing. Tools will not be replayed automatically." });
   const run = (action: "continue" | "dismiss") => {
+    if (!executionSupported) return;
     setPending(action);
     setError(null);
     // ``resuming`` is an internal transition, not another task for the user
@@ -95,7 +97,7 @@ export function RecoveryNotice({ state, onContinue, onDismiss, onOpenSettings, o
           type="button"
           size="sm"
           variant="outline"
-          disabled={pending !== null}
+          disabled={!executionSupported || pending !== null}
           onClick={() => run("dismiss")}
         >
           <X className="mr-1 h-3.5 w-3.5" aria-hidden />
@@ -105,7 +107,7 @@ export function RecoveryNotice({ state, onContinue, onDismiss, onOpenSettings, o
           <Button
             type="button"
             size="sm"
-            disabled={pending !== null}
+            disabled={!executionSupported || pending !== null}
             onClick={() => run("continue")}
           >
             <ResumeIcon className="mr-1 h-3.5 w-3.5" aria-hidden />

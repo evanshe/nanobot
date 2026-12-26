@@ -1,4 +1,4 @@
-import { gatewayCapabilities, messageCapabilities } from "../../../packages/client-events/message-capabilities.mjs"
+import { gatewayCapabilities, messageCapabilities, mutationExecutionCapability } from "../../../packages/client-events/message-capabilities.mjs"
 import { terminalLocale } from "../platform/locale"
 import { uploadAttachments, uploadCapability, isLocalAttachment, type AttachmentReference, type UploadCapability } from "../../../packages/client-events/attachments"
 import { DeliveryReceipts } from "../../../packages/client-events/delivery"
@@ -287,6 +287,8 @@ export class NanobotClient {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error("gateway connection is not open"))
     }
+    const required = mutationExecutionCapability(action, payload)
+    if (required && !this.supportsCapability(required)) return Promise.reject(new Error(`unsupported capability: ${required}`))
     const requestId = crypto.randomUUID()
     const frame = JSON.stringify({
       type: "webui_request",

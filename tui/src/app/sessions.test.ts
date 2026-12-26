@@ -13,6 +13,21 @@ describe("NanobotTui session navigation", () => {
     setup = undefined
   })
 
+  test("keeps interrupted state visible without exposing recovery execution", async () => {
+    setup = await createTestRenderer({ width: 80, height: 24, screenMode: "alternate-screen" })
+    let calls = 0
+    const transport = client(); transport.supportsCapability = () => false
+    transport.updateRecovery = async () => { calls++; return { status: "resuming", recovery_id: "held" } }
+    const app = NanobotTui.mount(setup.renderer, options, transport, new MockTreeSitterClient({ autoResolveTimeout: 0 }))
+    app.accept({ event: "attached", chat_id: "chat", recovery_state: { status: "awaiting_user", recovery_id: "held", reason: "tool_state_uncertain" } })
+    const ui = app as unknown as { recoveryNotice: { visible: boolean; resume: TextRenderable; dismiss: TextRenderable }; updateRecovery: (action: "continue" | "dismiss") => Promise<void> }
+    await waitUntil(() => ui.recoveryNotice.visible)
+    await setup.renderOnce()
+    expect(setup.captureCharFrame()).toContain("Recovery is unavailable on this host.")
+    expect(ui.recoveryNotice.resume.visible).toBe(false); expect(ui.recoveryNotice.dismiss.visible).toBe(false)
+    await ui.updateRecovery("continue"); await ui.updateRecovery("dismiss"); expect(calls).toBe(0)
+  })
+
   const createRenderer = (rendererOptions: Parameters<typeof createTestRenderer>[0]) => (
     createTestRenderer(rendererOptions)
   )

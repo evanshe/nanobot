@@ -6,7 +6,8 @@ import { SettingsHint } from "@/components/settings/shared/SettingsHint";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { ModelAPIConfig, ModelRequestAPI } from "@/lib/types";
 
-export function ProviderAPIControl({ value, onChange }: {
+export function ProviderAPIControl({ disabled = false, value, onChange }: {
+  disabled?: boolean;
   value: ModelAPIConfig | null;
   onChange: (api: ModelAPIConfig) => void;
 }) {
@@ -29,7 +30,7 @@ export function ProviderAPIControl({ value, onChange }: {
               <ToggleButton
                 label={REQUEST_API_LABELS[api]}
                 checked={checked}
-                disabled={checked && supported.length === 1}
+                disabled={disabled || checked && supported.length === 1}
                 onChange={(enabled) => {
                   const next = enabled ? [...supported, api] : supported.filter((item) => item !== api);
                   onChange({ supported_apis: next, preferred_api: next.includes(preferred) ? preferred : next[0] });
@@ -45,7 +46,7 @@ export function ProviderAPIControl({ value, onChange }: {
             {t("settings.providers.defaultAPI")}
           </SettingsHint>
         </span>
-        <Select value={preferred} onValueChange={(api) => onChange({
+        <Select disabled={disabled} value={preferred} onValueChange={(api) => onChange({
           supported_apis: supported, preferred_api: api as ModelRequestAPI,
         })}>
           <SelectTrigger aria-label={t("settings.providers.defaultAPI")} className="w-full rounded-full">
