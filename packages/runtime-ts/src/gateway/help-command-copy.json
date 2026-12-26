@@ -83,6 +83,18 @@
     "vi": "Đặt lại chủ đề này và bắt đầu chủ đề mới.",
     "id": "Reset topik ini dan mulai yang baru."
   },
+  "palette.pairing.description": {
+    "en": "Manage pairing requests.",
+    "zh-CN": "管理配对请求",
+    "zh-TW": "管理配對請求",
+    "fr": "Gérez les demandes d’association.",
+    "ja": "連携のリクエストを管理します。",
+    "ko": "연결 요청을 관리합니다.",
+    "es": "Gestiona las solicitudes de vinculación.",
+    "pt-BR": "Gerencie solicitações de pareamento.",
+    "vi": "Quản lý yêu cầu ghép.",
+    "id": "Kelola permintaan pemasangan."
+  },
   "palette.status.description": {
     "en": "Check runtime, provider, and channel status.",
     "zh-CN": "查看运行、提供商和聊天平台状态",

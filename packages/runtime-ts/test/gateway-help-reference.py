@@ -15,7 +15,7 @@ from nanobot.webui.outbound_delivery import WebUIOutboundDelivery
 
 async def main():
     locales = json.load(sys.stdin)
-    supported = {"/compact", "/new", "/stop", "/status", "/model", "/help"}
+    supported = {"/compact", "/new", "/stop", "/status", "/model", "/help", "/pairing"}
     specs = tuple(spec for spec in BUILTIN_COMMAND_SPECS if spec.command in supported)
     replies = []
     payloads = []

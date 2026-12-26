@@ -52,5 +52,14 @@
     "arg_hint": "",
     "lifecycle": "side_channel",
     "accepts_args": false
+  },
+  {
+    "command": "/pairing",
+    "title": "Pairing",
+    "description": "Manage pairing requests.",
+    "icon": "shield",
+    "arg_hint": "[list|approve <code>|deny <code>|revoke <user_id>]",
+    "lifecycle": "side_channel",
+    "accepts_args": true
   }
 ]

@@ -42,6 +42,16 @@ export async function mutateSettingsPairing(config: Configuration, action: 'appr
   const channel = String(entry.channel), sender = pythonString(entry.sender_id); delete data.pending[code];
   if (action === 'approve') { const existing = Object.hasOwn(data.approved, channel) ? data.approved[channel] : undefined; data.approved = { ...data.approved, [channel]: [...new Set([...(Array.isArray(existing) ? existing.map(item => String(item)) : []), sender])].sort(binary) }; }
   const result: ConfigObject = { ...payload(data, now), last_action: action === 'approve' ? { ok: true, action, message: `Approved ${sender} for ${channel}`, channel, sender_id: sender, code } : { ok: true, action, message: `Denied pairing code ${code}`, code } };
+  await saveState(config, data, authorize); return result;
+}
+
+async function saveState(config: Configuration, data: PairingState, authorize?: (path: string) => Promise<void>): Promise<void> {
   const pending = data.order.filter(key => Object.hasOwn(data.pending, key)).map(key => JSON.stringify(key) + ': ' + JSON.stringify(data.pending[key])).join(',\n    '), encoded = '{\n  "approved": ' + JSON.stringify(data.approved, null, 2) + ',\n  "pending": {\n    ' + pending + '\n  }\n}\n'; if (Buffer.byteLength(encoded) > 1024 * 1024) throw new GatewayReadError(413, 'pairing state is too large');
-  await authorize?.(join(config.runtimeDataDir, 'pairing.json')); await atomicPrivateWrite(join(config.runtimeDataDir, 'pairing.json'), encoded); return result;
+  await authorize?.(join(config.runtimeDataDir, 'pairing.json')); await atomicPrivateWrite(join(config.runtimeDataDir, 'pairing.json'), encoded);
+}
+
+/** The slash revoke shares the exact private store and FIFO with settings approval. */
+export async function revokePairing(config: Configuration, channel: string, sender: string, authorize?: (path: string) => Promise<void>): Promise<boolean> {
+  const data = await state(config, authorize), users = Object.hasOwn(data.approved, channel) ? data.approved[channel] : undefined; if (!Array.isArray(users) || !users.includes(sender)) return false;
+  const retained = users.filter(value => value !== sender); if (retained.length) data.approved[channel] = retained; else delete data.approved[channel]; await saveState(config, data, authorize); return true;
 }

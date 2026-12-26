@@ -27,6 +27,7 @@ import type { SessionState } from '../session/state.ts';
 import { projectToolValue } from './tool-events.ts';
 import { GatewayResponseSources } from './response-sources.ts';
 import { gatewayUsage, storedGatewayUsage } from './usage.ts';
+import type { GatewayPairingCommands } from './pairing-command.ts';
 import type { GatewayStatusCommands } from './status-command.ts';
 import { newSession } from '../session/records.ts';
 import { commitCommandDisplay, commitStatusDisplay } from './command-display.ts';
@@ -52,7 +53,7 @@ export class GatewayChat {
   readonly #compacts = new Map<string, QueuedCompact[]>();
   readonly #resetControllers = new Map<string, AbortController>(); readonly #sessionCommands?: GatewaySessionCommands;
   readonly #priority = new Map<string, { chat: string; peer: ChatPeer; controller: AbortController; task?: Promise<void> }>();
-  readonly #statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; readonly #helpCommands?: GatewayHelpCommands; readonly #sessionAccess?: GatewaySessionAccess; readonly #modelCommands?: GatewayModelCommands; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
+  readonly #pairingCommands?: GatewayPairingCommands; readonly #statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; readonly #helpCommands?: GatewayHelpCommands; readonly #sessionAccess?: GatewaySessionAccess; readonly #modelCommands?: GatewayModelCommands; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
   readonly #operations = new Set<Promise<void>>(); readonly #detachPendingWork: () => void;
   readonly #retired = new WeakSet<ChatPeer>(); readonly #connections = new Set<ChatPeer>(); readonly #subscribers = new Map<string, Set<ChatPeer>>();
   readonly #controls = new Set<string>();
@@ -62,8 +63,8 @@ export class GatewayChat {
   readonly #webuiDefaultRestriction?: () => Promise<boolean>; readonly #workspaceDefaults?: WorkspaceDefaults; readonly #draftScopes = new Map<string, ConfigObject | undefined>();
   readonly #barriers = new Map<string, () => void>(); readonly #detachModelEvents: () => void;
   #closed = false;
-  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { webuiDefaultRestriction?: () => Promise<boolean>; localAttachments?: GatewayLocalAttachments; sessionCommands?: GatewaySessionCommands; statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; helpCommands?: GatewayHelpCommands; sessionAccess?: GatewaySessionAccess; modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
-    this.#localAttachments = options.localAttachments; this.#sessionCommands = options.sessionCommands; this.#statusCommands = options.statusCommands; this.#helpCommands = options.helpCommands; this.#sessionAccess = options.sessionAccess; this.#modelCommands = options.modelCommands; this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
+  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { pairingCommands?: GatewayPairingCommands; webuiDefaultRestriction?: () => Promise<boolean>; localAttachments?: GatewayLocalAttachments; sessionCommands?: GatewaySessionCommands; statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; helpCommands?: GatewayHelpCommands; sessionAccess?: GatewaySessionAccess; modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
+    this.#pairingCommands = options.pairingCommands; this.#localAttachments = options.localAttachments; this.#sessionCommands = options.sessionCommands; this.#statusCommands = options.statusCommands; this.#helpCommands = options.helpCommands; this.#sessionAccess = options.sessionAccess; this.#modelCommands = options.modelCommands; this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
     this.#webuiDefaultRestriction = options.webuiDefaultRestriction; this.#workspaceDefaults = options.workspaceDefaults ? { ...options.workspaceDefaults, environment: { ...options.workspaceDefaults.environment } } : undefined;
     this.#detachPendingWork = bus.admission.registerPendingWork(() => this.#operations.size > 0);
     // This dedicated bus has one channel adapter; temporary streams share its outbound projection.
@@ -276,7 +277,7 @@ export class GatewayChat {
     }
     if (this.#inputs.get(chat)?.some(entry => entry.turn === turn) || this.#compacts.get(chat)?.some(entry => entry.turn === turn) || this.#priority.has(`${chat}\0${turn}`) || this.#activeTurns.get(chat) === turn) throw new GatewayReadError(409, 'turn_id is already being admitted');
     let command: GatewayCommandRequest | InvalidMediaCommand | null = gatewayCommandRequest(value.content);
-    if (command && attachments.length && command.kind !== 'status' && !(this.#active.has(chat) && (command.kind === 'help' || command.kind === 'model'))) {
+    if (command && attachments.length && command.kind !== 'status' && !(this.#active.has(chat) && (command.kind === 'help' || command.kind === 'model' || command.kind === 'pairing'))) {
       const header = await this.#state.readHeader(key), scope = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat), authenticatedWebui);
       const paths: string[] = [];
       for (const item of attachments) {
@@ -284,15 +285,15 @@ export class GatewayChat {
         else paths.push((await this.#media!.validateUploaded(this.#uploads!, peer, [item.reference!]))[0].path);
       }
       const normalized = new InboundMessage({ channel: 'websocket', chatId: chat, senderId: 'webui', content: value.content, media: paths }); await referenceNonImageAttachments(normalized);
-      if (normalized.content !== value.content) command = gatewayCommandRequest(normalized.content) ?? { kind: 'invalid', command: '/' + command.kind, acceptsArguments: command.kind === 'model' };
+      if (normalized.content !== value.content) command = gatewayCommandRequest(normalized.content) ?? { kind: 'invalid', command: '/' + command.kind, acceptsArguments: command.kind === 'model' || command.kind === 'pairing' };
     }
     if (command !== null) {
-      if (command.kind === 'new' || command.kind === 'compact' ? !this.#sessionCommands : command.kind === 'status' ? !this.#statusCommands : command.kind === 'model' ? !this.#modelCommands : !this.#helpCommands) throw new GatewayReadError(501, 'command owner is not implemented');
+      if (command.kind === 'new' || command.kind === 'compact' ? !this.#sessionCommands : command.kind === 'status' ? !this.#statusCommands : command.kind === 'pairing' ? !this.#pairingCommands : command.kind === 'model' ? !this.#modelCommands : !this.#helpCommands) throw new GatewayReadError(501, 'command owner is not implemented');
     } else if (value.content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'command is not implemented');
     if (command?.kind === 'compact') { await this.#compact(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, structuredClone(value.session_mentions ?? null), attachments); return; }
     if (command?.kind === 'new') { await this.#reset(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, attachments); return; }
-    if (command?.kind === 'status') { await this.#status(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, structuredClone(value.session_mentions ?? null), attachments); return; }
-    if ((command?.kind === 'help' || command?.kind === 'model' || command?.kind === 'invalid') && this.#active.has(chat)) { await this.#status(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, structuredClone(value.session_mentions ?? null), attachments, command, authenticatedWebui && value.webui === true && turn.startsWith('webui-system:') && attachments.length === 0 && command.kind === 'model'); return; }
+    if (command?.kind === 'status') { await this.#priorityCommand(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, structuredClone(value.session_mentions ?? null), attachments); return; }
+    if ((command?.kind === 'help' || command?.kind === 'model' || command?.kind === 'pairing' || command?.kind === 'invalid') && this.#active.has(chat)) { await this.#priorityCommand(peer, chat, key, turn, value.content, typeof value.locale === 'string' ? value.locale : undefined, requestedScope, authenticatedWebui, structuredClone(value.session_mentions ?? null), attachments, command, authenticatedWebui && value.webui === true && turn.startsWith('webui-system:') && attachments.length === 0 && command.kind === 'model'); return; }
     if (command === null && this.#running.has(chat) && !this.#compacts.has(chat) && !this.#controls.has(chat)) { const presentation: ChatPresentation = { authenticatedWebui, modelControl: false, sessionMentions: structuredClone(value.session_mentions ?? null), quotedContext: webuiQuoteRuntimeContext(value.quoted_context) }; await this.#followup(peer, client, chat, key, turn, value.content, attachments, requestedScope, presentation); return; }
     if (this.#active.has(chat) || this.#compacts.has(chat) || this.#inputs.has(chat) || this.#controls.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn');
     // Reserve before storage awaits so concurrent peers cannot admit two executions.
@@ -395,11 +396,11 @@ export class GatewayChat {
       this.attach(peer, chat); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) }); this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false, ...(mediaUrls.length ? { media_urls: mediaUrls } : {}) }, peer); this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); this.#sessionUpdated(chat, 'thread');
     } finally { this.#resetControllers.delete(chat); this.#controls.delete(chat); release(); }
   }
-  async #status(peer: ChatPeer, chat: string, key: string, turn: string, content: string, locale: string | undefined, requestedScope: WorkspaceScope | null | undefined, authenticatedWebui: boolean, sessionMentions: unknown, attachments: readonly ChatAttachment[] = [], command?: Exclude<GatewayCommandRequest, { kind: 'status' | 'new' | 'compact' }> | InvalidMediaCommand, hidden = false): Promise<void> {
+  async #priorityCommand(peer: ChatPeer, chat: string, key: string, turn: string, content: string, locale: string | undefined, requestedScope: WorkspaceScope | null | undefined, authenticatedWebui: boolean, sessionMentions: unknown, attachments: readonly ChatAttachment[] = [], command?: Exclude<GatewayCommandRequest, { kind: 'status' | 'new' | 'compact' }> | InvalidMediaCommand, hidden = false): Promise<void> {
     const id = `${chat}\0${turn}`;
-    if (this.#controls.has(chat) || this.#priority.has(id)) throw new GatewayReadError(409, 'session control or status input is active');
+    if (this.#controls.has(chat) || this.#priority.has(id)) throw new GatewayReadError(409, 'session control or priority input is active');
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
-    if (this.#priority.size >= 256) throw new GatewayReadError(503, 'status query capacity exceeded');
+    if (this.#priority.size >= 256) throw new GatewayReadError(503, 'priority command capacity exceeded');
     const release = this.#bus.admission.activity(), query: { chat: string; peer: ChatPeer; controller: AbortController; task?: Promise<void> } = { chat, peer, controller: new AbortController() }; this.#priority.set(id, query);
     const signal = query.controller.signal;
     query.task = (async () => {
@@ -415,6 +416,7 @@ export class GatewayChat {
       if (this.#connections.has(peer)) this.attach(peer, chat);
       const session = existing ?? await this.#state.getWithInitialMetadata(key, scope ? { workspace_scope: scope.metadata() } : {}, signal);
       const input = attachments.length ? await this.#prepareChatInput(peer, chat, key, turn, content, attachments, signal, requestedScope, { authenticatedWebui, modelControl: false, sessionMentions, quotedContext: null }) : null;
+      if (command?.kind === 'pairing') prepared = await this.#pairingCommands!.prepare(command.args, locale, signal);
       const reply = await commitStatusDisplay(this.#state, session, prepared, content, turn, signal, mentions, input !== null, !hidden); this.#draftScopes.delete(chat); signal.throwIfAborted();
       if (this.#closed || !this.#connections.has(peer)) return;
       peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false, ...(input?.mediaUrls.length ? { media_urls: input.mediaUrls } : {}) });
@@ -440,6 +442,7 @@ export class GatewayChat {
     if (input) session.metadata = input.session.metadata;
     const normalized = new InboundMessage({ channel: 'websocket', chatId: chat, senderId: 'webui', content, media: input?.media.map(item => item.path) ?? [] }); await referenceNonImageAttachments(normalized);
     if (command.kind === 'model' && input) { const restored = gatewayCommandRequest(normalized.content); prepared = restored?.kind === 'model' ? await this.#modelCommands!.prepare(session.metadata, restored.args, locale) : this.#helpCommands!.invalid('/model', true, locale); }
+    if (command.kind === 'pairing') { const restored = gatewayCommandRequest(normalized.content); prepared = restored?.kind === 'pairing' ? await this.#pairingCommands!.prepare(restored.args, locale, signal) : this.#helpCommands!.invalid('/pairing', true, locale); }
     if (this.#connections.has(peer)) this.attach(peer, chat);
     const display = await commitCommandDisplay(this.#state, session, prepared, content, turn, signal, { recordExchange: !hidden, sessionMentions: mentions, inputRecorded: input !== null, canonicalContent: normalized.content, canonicalMedia: normalized.media }); this.#draftScopes.delete(chat);
     if (signal.aborted || this.#closed) return;
