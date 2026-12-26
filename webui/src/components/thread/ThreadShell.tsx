@@ -1370,7 +1370,7 @@ export function ThreadShell({
     </>
   );
   const sessionInfoAction = historyKey ? (
-    <SessionInfoPopover client={client} sessionKey={historyKey} token={token} />
+    <SessionInfoPopover automationExecutionSupported={webuiCapabilities.includes("webui.automation-execution.v1")} client={client} sessionKey={historyKey} token={token} />
   ) : undefined;
   const promptNavigatorAction = historyKey ? (
     <PromptNavigator

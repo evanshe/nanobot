@@ -228,6 +228,7 @@ export function ModelsSettings({
   showBrandLogos,
   providerSaving,
   onChangeCallOrder,
+  oauthExecutionSupported = true,
   onProviderOAuthLogin,
   onAddProvider,
   onConfigureProvider,
@@ -260,6 +261,7 @@ export function ModelsSettings({
   showBrandLogos: boolean;
   providerSaving: string | null;
   onChangeCallOrder: (order: string[]) => void;
+  oauthExecutionSupported?: boolean;
   onProviderOAuthLogin: (provider: string) => void;
   onAddProvider: (trigger: HTMLButtonElement | null, onAdded: (provider: string) => void) => void;
   onConfigureProvider: (provider: string, trigger: HTMLButtonElement | null) => void;
@@ -542,7 +544,7 @@ export function ModelsSettings({
             size="sm"
             variant="outline"
             onClick={() => selectedProvider && onProviderOAuthLogin(selectedProvider.name)}
-            disabled={!selectedProvider?.oauth_login_supported || selectedProviderSigningIn}
+            disabled={!oauthExecutionSupported || !selectedProvider?.oauth_login_supported || selectedProviderSigningIn}
             className="rounded-full"
           >
             {selectedProviderSigningIn ? (
@@ -561,7 +563,7 @@ export function ModelsSettings({
           provider={form.provider}
           value={form.model}
           showProviderLogos={showBrandLogos}
-          onProviderOAuthLogin={onProviderOAuthLogin}
+          onProviderOAuthLogin={oauthExecutionSupported ? onProviderOAuthLogin : undefined}
           providerSigningIn={selectedProviderSigningIn}
           onChange={(model, info) => {
             edits.complete();

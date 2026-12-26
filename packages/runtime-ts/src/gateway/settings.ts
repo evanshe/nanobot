@@ -1,3 +1,5 @@
+import { stripPythonWhitespace } from '../python-text.ts';
+import { settingsProviderSpec } from './settings-provider-metadata.ts';
 import { GatewayOAuthMetadata } from './oauth-metadata.ts';
 import type { GatewayOAuthMetadataOptions } from './oauth-metadata.ts';
 import { GatewayReleaseMetadata } from './release-metadata.ts';
@@ -80,7 +82,7 @@ export class GatewaySettings {
   }
   read(): Promise<ConfigObject> { return this.#configuration.run(config => this.project(config)); }
   modelApi(query: URLSearchParams): Promise<ConfigObject> { return this.#configuration.run(config => settingsModelApi(config, query, this.#configuration.environment)); }
-  providerModels(query: URLSearchParams, signal?: AbortSignal): Promise<ConfigObject> { query = new URLSearchParams(query); return this.#configuration.run(config => config).then(config => this.#catalog.read(config, query, signal)); }
+  providerModels(query: URLSearchParams, signal?: AbortSignal): Promise<ConfigObject> { query = new URLSearchParams(query); return this.#configuration.run(async config => ({ config, oauthStatus: settingsProviderSpec(stripPythonWhitespace(query.get('provider') ?? ''))?.is_oauth ? await this.#oauthMetadata?.snapshot(config) : undefined })).then(({ config, oauthStatus }) => this.#catalog.read(config, query, signal, oauthStatus)); }
   updateRuntime(payload: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<ConfigObject> {
     if (!this.#runtimeUpdates) return Promise.reject(new GatewayReadError(501, 'runtime settings mutation is not enabled'));
     if (Object.keys(payload).some(key => key !== 'values') || !object(payload.values)) return Promise.reject(new GatewayReadError(400, 'values must be an object'));

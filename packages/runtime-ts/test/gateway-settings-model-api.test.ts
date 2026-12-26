@@ -17,9 +17,9 @@ test('model API preview matches Python routing without loading accounts, calling
   const cases: { path: string; query: Record<string, string>; raw: string }[] = [];
   async function add(query: Record<string, string>, providers: ConfigObject = {}, extra: ConfigObject = {}) { const path = join(directory, `${cases.length}.json`), raw = JSON.stringify({ agents: { defaults: { workspace, timezone: 'UTC', timezoneMode: 'manual' } }, providers, ...extra }); await writeFile(path, raw); cases.push({ path, query, raw }); }
   for (const spec of settingsCatalog.providers) {
-    if (spec.backend === 'github_copilot') continue;
     await add({ model: spec.builtin_models[0]?.id as string || 'synthetic-model', provider: spec.name }, { [spec.config_key]: { apiKey: 'SYNTH_MODEL_API_PRIVATE', ...(spec.is_direct || spec.is_local || spec.accepts_legacy_custom_config ? { apiBase: 'http://127.0.0.1:1/v1' } : {}) } });
   }
+  for (const model of ['github-copilot/gpt-5.4-mini', 'gpt-4.1', 'unknown-model']) for (const reasoning_effort of ['none', 'high']) await add({ model, provider: 'github_copilot', reasoning_effort });
   await add({ model: '' }); await add({ model: 'unknown-model' }); await add({ model: 'unknown-model', provider: 'unknown-provider' }); await add({ model: 'gpt-5.4', provider: 'openai' });
   for (const model of ['gpt-5.4', 'o3', 'openai/gpt-5.4', 'unknown-model']) for (const base of ['', 'https://api.openai.com/v1', 'http://127.0.0.1:1/v1']) await add({ model, provider: 'openai', reasoning_effort: 'high' }, { openai: { apiKey: '${SYNTH_KEY}', apiBase: base || null } });
   for (const preferredApi of ['chat_completions', 'responses', 'anthropic_messages']) await add({ model: 'synthetic-model', provider: 'Synthetic-Custom' }, { 'synthetic-custom': { apiBase: 'http://127.0.0.1:1/v1', api: { supportedApis: ['chat_completions', 'responses', 'anthropic_messages'], preferredApi } } });
@@ -47,7 +47,7 @@ test('model API preview matches Python routing without loading accounts, calling
       const issued = await (await fetch(gateway.url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic-api-preview' } })).json() as { api_token: string; token: string }; assert.equal((await fetch(endpoint, { headers: { Authorization: `Bearer ${issued.token}` } })).status, 401);
       const headers = { Authorization: `Bearer ${issued.api_token}` }, response = await fetch(endpoint, { headers }); assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store'); assert.deepEqual(await response.json(), await settings.modelApi(new URLSearchParams({ model: 'gpt-5.4', provider: 'openai' }))); assert.equal((await fetch(endpoint, { method: 'POST', headers })).status, 405);
       assert.equal((await fetch(gateway.url + '/api/settings/model-api?model=' + 'x'.repeat(4097), { headers })).status, 413);
-      const unsupported = await fetch(gateway.url + '/api/settings/model-api?model=synthetic-model&provider=github_copilot', { headers }); assert.equal(unsupported.status, 501); assert.equal((await settings.read()).model_api_resolution_supported, true); assert.deepEqual(gateway.identity.webui.capabilities, []);
+      const unsupported = await fetch(gateway.url + '/api/settings/model-api?model=synthetic-model&provider=github_copilot', { headers }); assert.equal(unsupported.status, 200); assert.deepEqual(await unsupported.json(), { provider: 'github_copilot', api: 'chat_completions' }); assert.equal((await settings.read()).model_api_resolution_supported, true); assert.deepEqual(gateway.identity.webui.capabilities, []);
     } finally { await gateway.close(); }
     t.diagnostic(`${cases.length} actual Python model API responses compared`);
   } finally { await rm(directory, { recursive: true, force: true }); }

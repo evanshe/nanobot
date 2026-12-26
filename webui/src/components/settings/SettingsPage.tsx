@@ -293,6 +293,7 @@ export function SettingsPage({
         return (
           <div className="settings-stack">
             <ModelsSettings
+              oauthExecutionSupported={webuiCapabilities.includes("webui.provider-oauth.v1")}
               editCompletion={controller.modelEdits}
               token={token}
               form={modelState.form}
@@ -345,6 +346,8 @@ export function SettingsPage({
               }}
             />
             {providerPanel ? <ProvidersSettings
+              featureExecutionSupported={webuiCapabilities.includes("webui.features.execution.v1")}
+              oauthExecutionSupported={webuiCapabilities.includes("webui.provider-oauth.v1")}
               onConfigureProxy={configureProxy}
               entry={providerPanel}
               onClose={() => setProviderPanel(null)}
@@ -508,6 +511,8 @@ export function SettingsPage({
       case "channels":
         return (
           <ChannelsSettings
+            featureExecutionSupported={webuiCapabilities.includes("webui.features.execution.v1")}
+            channelExecutionSupported={webuiCapabilities.includes("webui.channels.execution.v1")}
             query={channelsQuery}
             onBeforeCloseChange={registerChannelCompletion}
             onConfigureMcp={(name) => {
@@ -535,6 +540,9 @@ export function SettingsPage({
       case "apps":
         return (
             <AppsCatalogPage
+              cliExecutionSupported={webuiCapabilities.includes("webui.cli-apps.execution.v1")}
+              mcpExecutionSupported={webuiCapabilities.includes("webui.mcp.execution.v1")}
+              pluginExecutionSupported={webuiCapabilities.includes("webui.plugins.execution.v1")}
               onConfigureProxy={configureProxy}
               setupName={mcpSetupName}
               onSetupOpened={() => setMcpSetupName(null)}
@@ -600,6 +608,7 @@ export function SettingsPage({
         return (
           <div className="settings-stack">
             <AutomationsSettings
+              automationExecutionSupported={webuiCapabilities.includes("webui.automation-execution.v1")}
               automationChatSupported={webuiCapabilities.includes("webui.automation-chat.v1")}
               token={token}
               payload={systemState.automations}
@@ -700,6 +709,7 @@ export function SettingsPage({
       />
 
       <ProviderOAuthLoginDialog
+        executionSupported={webuiCapabilities.includes("webui.provider-oauth.v1")}
         flow={providerOAuthFlow}
         providerLabel={
           providerOAuthFlow
@@ -716,7 +726,7 @@ export function SettingsPage({
           modelState.setProviderOAuthDialogError(null);
         }}
         onOpenAuthorization={() => {
-          if (!providerOAuthFlow) return;
+          if (!providerOAuthFlow || !webuiCapabilities.includes("webui.provider-oauth.v1")) return;
           const opened = window.open(
             providerOAuthFlow.authorization_url,
             "_blank",

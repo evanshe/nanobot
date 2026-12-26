@@ -18,6 +18,8 @@ import { cn } from "@/lib/utils";
 const CHANNEL_ACTION_CLASS = "relative h-7 w-[38px] min-w-0 shrink-0 rounded-full border-border/70 bg-background p-0 after:absolute after:left-1/2 after:top-1/2 after:h-11 after:w-11 after:-translate-x-1/2 after:-translate-y-1/2 after:content-['']";
 
 export function ChannelCatalogRow({
+  featureExecutionSupported = true,
+  channelExecutionSupported = true,
   feature,
   showBrandLogos,
   onSelect,
@@ -27,6 +29,8 @@ export function ChannelCatalogRow({
   onRestart,
   isRestarting = false,
 }: {
+  featureExecutionSupported?: boolean;
+  channelExecutionSupported?: boolean;
   feature: NanobotFeatureInfo;
   showBrandLogos: boolean;
   onSelect: (trigger: HTMLButtonElement | null, connect?: boolean) => void;
@@ -93,7 +97,7 @@ export function ChannelCatalogRow({
           })}
           aria-haspopup={feature.installed ? "dialog" : undefined}
           aria-describedby={failed ? statusId : undefined}
-          disabled={actionsDisabled}
+          disabled={actionsDisabled || !channelExecutionSupported}
           onClick={(event) => {
             if (feature.installed) {
               onSelect(event.currentTarget);
@@ -120,7 +124,7 @@ export function ChannelCatalogRow({
                   CHANNEL_ACTION_CLASS,
                   installHint && "border-[#2997FF]/60 bg-[#2997FF]/10 text-[#087FE7] ring-2 ring-[#2997FF]/25 ring-offset-2",
                 )}
-                disabled={actionsDisabled || anyActionBusy || !feature.install_supported}
+                disabled={!featureExecutionSupported || actionsDisabled || anyActionBusy || !feature.install_supported}
                 aria-label={t("settings.channels.installChannel", { name: displayName })}
                 onClick={() => {
                   setInstallHint(false);
@@ -150,7 +154,7 @@ export function ChannelCatalogRow({
         {!feature.restart_pending && (feature.installed || feature.enabled) ? (
           <ToggleButton ref={toggleRef} checked={checked}
             label={checked ? tx("settings.values.on", "On") : tx("settings.values.off", "Off")}
-            disabled={alwaysEnabled || actionsDisabled || anyActionBusy}
+            disabled={!featureExecutionSupported || alwaysEnabled || actionsDisabled || anyActionBusy}
             ariaLabel={t("settings.channels.toggleChannel", { name: displayName, defaultValue: "{{name}} channel" })}
             onChange={(enabled) => {
               if (enabled && feature.configured === false) onSelect(toggleRef.current, true);

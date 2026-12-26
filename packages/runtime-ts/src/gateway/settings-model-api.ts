@@ -45,7 +45,8 @@ export function settingsModelApi(input: Configuration, query: URLSearchParams, e
   const result = (api: string): ConfigObject => ({ provider: route.name, api });
   if (declared?.preferredApi) return result(declared.preferredApi);
   if (spec.request_apis.length === 1) return result(spec.request_apis[0]);
-  if (backend === 'github_copilot') throw new GatewayReadError(501, 'account-owned cached Copilot model API resolution is not implemented');
+  // Online OAuth catalogs are not composed here, so this process owns no discovered Copilot cache.
+  // Resolve the same curated automatic API used by Source on a fresh/cold account cache.
   const responses = spec.responses; if (!responses) return result('chat_completions');
   let wire = model;
   if (model.includes('/')) { const [prefix, ...rest] = model.split('/'); if (spec.strip_model_prefix) wire = model.split('/').at(-1)!; else if (spec.strip_model_prefixes.some(value => settingsProviderName(value) === settingsProviderName(prefix))) wire = rest.join('/'); }

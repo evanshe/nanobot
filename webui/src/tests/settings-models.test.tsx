@@ -5,7 +5,7 @@ import type { ProviderModelsPayload, SettingsPayload } from "@/lib/types";
 import { requestMutationMock, jsonResponse, settingsPayload, renderSettingsView as renderSettingsViewBase, openPopover, installSettingsViewTestHooks } from "@/tests/settings-test-utils";
 
 const renderSettingsView: typeof renderSettingsViewBase = (options = {}) => renderSettingsViewBase({
-  webuiCapabilities: ["webui.model-preset-save.v1"], ...options,
+  webuiCapabilities: ["webui.model-preset-save.v1", "webui.provider-oauth.v1"], ...options,
 });
 
 

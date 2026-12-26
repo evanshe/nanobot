@@ -63,6 +63,7 @@ const EMPTY_SESSIONS: ChatSummary[] = [];
 export function AutomationsSettings({
   token = "",
   automationChatSupported = true,
+  automationExecutionSupported = true,
   payload, loading, filter, actionKey, error,
   titleOverrides = EMPTY_TITLE_OVERRIDES,
   sessions = EMPTY_SESSIONS,
@@ -74,6 +75,7 @@ export function AutomationsSettings({
 }: {
   token?: string;
   automationChatSupported?: boolean;
+  automationExecutionSupported?: boolean;
   payload: AutomationsPayload | null;
   titleOverrides?: Record<string, string>;
   sessions?: ChatSummary[];
@@ -385,6 +387,7 @@ export function AutomationsSettings({
       </div>
 
       <AutomationDetailDialog
+        executionSupported={automationExecutionSupported}
         token={token}
         chatNames={chatNames}
         onChangeChat={onChangeChat}
@@ -414,6 +417,7 @@ export function AutomationsSettings({
 }
 
 export function AutomationDetailDialog({
+  executionSupported = true,
   token = "",
   chatNames,
   onChangeChat,
@@ -428,6 +432,7 @@ export function AutomationDetailDialog({
   onRequestDelete,
   onCloseAutoFocus,
 }: {
+  executionSupported?: boolean;
   token?: string;
   chatNames?: AutomationChatNames;
   onChangeChat?: ChangeAutomationChat;
@@ -443,6 +448,7 @@ export function AutomationDetailDialog({
   onCloseAutoFocus?: (event: Event) => void;
 }) {
   const panel = (chatPicker?: ReactNode) => job ? <AutomationDetailPanel
+    executionSupported={executionSupported}
     key={job.id} job={job} locale={locale} actionKey={actionKey} error={error}
     onAction={onAction} onRequestEdit={onRequestEdit} onRequestDelete={onRequestDelete}
     chatPicker={chatPicker}
@@ -471,8 +477,10 @@ export function AutomationDetailDialog({
 
 function AutomationDetailPanel({
   job, locale, actionKey, error, onAction, onRequestEdit, onRequestDelete,
+  executionSupported,
   chatPicker,
 }: {
+  executionSupported: boolean;
   chatPicker?: ReactNode;
   job: SessionAutomationJob;
   locale: string;
@@ -498,7 +506,7 @@ function AutomationDetailPanel({
   const busy = Boolean(actionKey);
   const canManage = !job.protected;
   const canToggle = canManage && (job.enabled || Boolean(job.origin));
-  const canRun = canManage && Boolean(job.origin) && job.enabled && !job.state.pending && !localTrigger;
+  const canRun = executionSupported && canManage && Boolean(job.origin) && job.enabled && !job.state.pending && !localTrigger;
   const lastStatus = job.state.last_status === "ok"
     ? tx("settings.automations.status.completed", "Completed")
     : job.state.last_status === "error"

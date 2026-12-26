@@ -547,6 +547,7 @@ describe("NanobotClient", () => {
       reconnect: false,
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
     });
+    client.updateCapabilities(["webui.channels.execution.v1"]);
     client.connect();
     const socket = lastSocket();
     socket.fakeOpen();
@@ -572,6 +573,7 @@ describe("NanobotClient", () => {
       reconnect: false,
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
     });
+    client.updateCapabilities(["webui.skill-package-install.v1"]);
     client.connect();
     const socket = lastSocket();
     socket.fakeOpen();
@@ -617,6 +619,7 @@ describe("NanobotClient", () => {
       maxBackoffMs: 10,
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
     });
+    client.updateCapabilities(["webui.automation-execution.v1"]);
     client.connect();
     const firstSocket = lastSocket();
     firstSocket.fakeOpen();
@@ -632,6 +635,7 @@ describe("NanobotClient", () => {
 
     await vi.advanceTimersByTimeAsync(20);
     const retrySocket = lastSocket();
+    client.updateCapabilities(["webui.automation-execution.v1"]);
     retrySocket.fakeOpen();
     expect(retrySocket.sent).toEqual([frame]);
     retrySocket.fakeMessage({
@@ -651,6 +655,7 @@ describe("NanobotClient", () => {
       maxBackoffMs: 1_000,
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
     });
+    client.updateCapabilities(["webui.skill-package-install.v1"]);
     client.connect();
     const firstSocket = lastSocket();
     firstSocket.fakeOpen();
@@ -3144,5 +3149,27 @@ describe("message execution capabilities", () => {
       for (const option of options) expect(client.sendMessage("reconnected", "synthetic extension", undefined, option)).toBe(false);
       client.updateCapabilities(["webui.user-shell.v1"]); expect(client.sendMessage("fresh", "synthetic shell", undefined, { userShell: true })).toBe(true);
     } finally { upload.mockRestore(); client.close(); }
+  });
+});
+
+describe("deferred management execution", () => {
+  it("refuses engine actions before writing and preserves ordinary configuration on the same connection", async () => {
+    const client = new NanobotClient({ url: "ws://test", reconnect: false, socketFactory: url => new FakeSocket(url) as unknown as WebSocket }); client.connect(); const socket = lastSocket(); socket.fakeOpen();
+    const actions: [string, Record<string, unknown>][] = [
+      ...["install", "update", "uninstall", "test"].map(action => [`settings.cli_app.${action}`, { name: "synthetic" }] as [string, Record<string, unknown>]),
+      ...["test", "reconnect", "oauth_start", "oauth_complete", "oauth_cancel"].map(action => [`settings.mcp.${action}`, { name: "synthetic" }] as [string, Record<string, unknown>]),
+      ["settings.mcp.enable", { name: "plugin-synthetic" }], ["settings.mcp.disable", { name: "cli-app-synthetic" }],
+      ["settings.provider.oauth_login", { provider: "xai_grok" }], ["settings.provider.oauth_complete", {}], ["settings.provider.oauth_logout", {}],
+      ["settings.feature.enable", {}], ["settings.feature.disable", {}], ["settings.channel.connect.start", {}], ["settings.channel.connect.poll", {}], ["settings.channel.connect.cancel", {}], ["settings.channel.configure", {}], ["settings.channel.validate", {}], ["automation.run", {}], ["skill.install", { provider: "skills_sh" }],
+    ];
+    try {
+      for (const [action, payload] of actions) await expect(client.requestMutation(action, payload)).rejects.toMatchObject({ status: 501 });
+      expect(socket.sent).toEqual([]);
+      const saved = client.requestMutation("settings.mcp.custom", { name: "synthetic", command: "/usr/bin/true" }); const frame = JSON.parse(socket.sent.at(-1)!); socket.fakeMessage({ event: "webui_response", request_id: frame.request_id, ok: true, result: { saved: true } }); await expect(saved).resolves.toEqual({ saved: true });
+    } finally { client.close(); }
+  });
+  it("rejects a retained execution when a fresh host omits its capability instead of replaying it", async () => {
+    const client = new NanobotClient({ url: "ws://test", maxBackoffMs: 1, capabilities: ["webui.automation-execution.v1"], socketFactory: url => new FakeSocket(url) as unknown as WebSocket }); client.connect(); const first = lastSocket(); first.fakeOpen();
+    const request = expect(client.requestMutation("automation.run", { id: "synthetic" })).rejects.toMatchObject({ status: 501 }); first.fakeCloseWithCode(1006); await vi.advanceTimersByTimeAsync(5); const next = lastSocket(); next.fakeOpen(); await request; expect(next.sent).toEqual([]); client.close();
   });
 });

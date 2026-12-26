@@ -65,6 +65,8 @@ interface ModelSettingsActionsOptions {
   setError: Dispatch<SetStateAction<string | null>>;
   onModelNameChange: (modelName: string | null) => void;
   remoteBrowserAccess: boolean;
+  canUseProviderOAuth?: () => boolean;
+  canInstallFeatures?: () => boolean;
   optimizedPresetSave: boolean;
   closeProviderOAuthFlow: (cancelPending?: boolean) => void;
   installCapabilities: (names: string[]) => Promise<boolean>;
@@ -72,6 +74,8 @@ interface ModelSettingsActionsOptions {
 }
 
 export function useModelSettingsActions({
+  canUseProviderOAuth = () => true,
+  canInstallFeatures = () => true,
   state,
   settings,
   client,
@@ -466,7 +470,7 @@ export function useModelSettingsActions({
         : providerName === "azure_openai"
           ? "azure"
           : null;
-      if (supportName && !(await installCapabilities([supportName]))) return false;
+      if (supportName && canInstallFeatures() && !(await installCapabilities([supportName]))) return false;
       const update: ProviderSettingsUpdate = { provider: providerName };
       if (!isOauthProvider) {
         update.apiKey = apiKey || undefined;
@@ -537,6 +541,7 @@ export function useModelSettingsActions({
   };
 
   const runProviderOAuth = async (providerName: string, action: "login" | "logout") => {
+    if (!canUseProviderOAuth()) return;
     if (providerSaving) return;
     let popup: Window | null = null;
     if (
@@ -591,6 +596,7 @@ export function useModelSettingsActions({
   };
 
   const completeProviderOAuthResponse = async () => {
+    if (!canUseProviderOAuth()) return;
     const flow = providerOAuthFlowRef.current;
     const authorizationResponse = providerOAuthResponse.trim();
     if (!flow || !authorizationResponse || providerOAuthCompleting) return;

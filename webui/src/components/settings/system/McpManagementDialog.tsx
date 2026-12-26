@@ -24,6 +24,7 @@ export type McpManagementTab = "overview" | "tools" | "connection";
 type McpAction = "enable" | "disable" | "remove" | "test" | "reconnect" | "proxy";
 
 interface McpManagementDialogProps {
+  executionSupported?: boolean;
   preset: McpPresetInfo;
   values: Record<string, string>;
   actionKey: string | null;
@@ -41,7 +42,7 @@ interface McpManagementDialogProps {
 }
 
 export function McpManagementDialog({
-  preset,
+  executionSupported = true,  preset,
   values,
   actionKey,
   statusLabel,
@@ -120,7 +121,9 @@ export function McpManagementDialog({
     setDraftEnabledTools(next.size === toolNames.length ? ["*"] : Array.from(next));
   };
 
+  const connectionSupported = executionSupported || !isOAuth && (!configuredInstalled || proxyDirty);
   const connect = () => {
+    if (!connectionSupported) return;
     onOpenChange(false);
     if (isOAuth) {
       onOAuthConnect(preset.name, configuredInstalled, connectionValues);
@@ -134,12 +137,14 @@ export function McpManagementDialog({
   };
 
   const inspectTools = () => {
+    if (!executionSupported) return;
     inspectionRequestedRef.current = true;
     onAction("test", preset.name);
   };
 
   useEffect(() => {
     if (
+      !executionSupported ||
       tab !== "tools" ||
       !configuredInstalled ||
       toolNames.length ||
@@ -151,7 +156,7 @@ export function McpManagementDialog({
     }
     inspectionRequestedRef.current = true;
     onAction("test", preset.name);
-  }, [busy, configuredInstalled, onAction, preset.error, preset.name, tab, toolNames.length]);
+  }, [executionSupported, busy, configuredInstalled, onAction, preset.error, preset.name, tab, toolNames.length]);
 
   return (
     <Dialog open onOpenChange={onOpenChange}>
@@ -213,6 +218,7 @@ export function McpManagementDialog({
             />
           ) : tab === "tools" ? (
             <ToolsPanel
+              executionSupported={executionSupported}
               preset={preset}
               toolNames={toolNames}
               filteredTools={filteredTools}
@@ -231,6 +237,7 @@ export function McpManagementDialog({
             />
           ) : (
             <ConnectionPanel
+              connectionSupported={connectionSupported}
               onConfigureProxy={onConfigureProxy}
               preset={preset}
               values={connectionValues}
@@ -360,6 +367,7 @@ function OverviewPanel({
 }
 
 function ToolsPanel({
+  executionSupported,
   preset,
   toolNames,
   filteredTools,
@@ -376,6 +384,7 @@ function ToolsPanel({
   onTest,
   onOpenConnection,
 }: {
+  executionSupported: boolean;
   preset: McpPresetInfo;
   toolNames: string[];
   filteredTools: string[];
@@ -447,6 +456,7 @@ function ToolsPanel({
           type="button"
           size="sm"
           variant="outline"
+          disabled={configuredInstalled && !executionSupported}
           onClick={configuredInstalled ? onTest : onOpenConnection}
           className="h-9 shrink-0 rounded-full px-4 text-[13px] font-semibold"
         >
@@ -534,6 +544,7 @@ function ToolsPanel({
 
 function ConnectionPanel({
   onConfigureProxy,
+  connectionSupported,
   preset,
   values,
   busy,
@@ -544,6 +555,7 @@ function ConnectionPanel({
   onConnect,
   onRemove,
 }: {
+  connectionSupported: boolean;
   preset: McpPresetInfo;
   values: Record<string, string>;
   busy: boolean;
@@ -608,7 +620,7 @@ function ConnectionPanel({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={busy}
+                  disabled={busy || !connectionSupported}
                   onClick={onConnect}
                   className="h-8 rounded-full bg-background px-3 text-[12.5px] font-semibold"
                 >
@@ -678,7 +690,7 @@ function ConnectionPanel({
         <div className="flex justify-end">
           <Button
             type="button"
-            disabled={busy || !requiredFieldsComplete}
+            disabled={busy || !connectionSupported || !requiredFieldsComplete}
             onClick={onConnect}
             className="h-9 rounded-full px-4 text-[13px] font-semibold"
           >

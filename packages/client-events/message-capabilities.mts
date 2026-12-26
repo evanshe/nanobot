@@ -17,3 +17,22 @@ export function gatewayCapabilities(terminal: unknown): string[] {
   if (!webui || typeof webui !== "object" || !("capabilities" in webui) || !Array.isArray(webui.capabilities) || !webui.capabilities.every((item: unknown) => typeof item === "string")) return [];
   return [...new Set<string>(webui.capabilities)];
 }
+
+export const PROVIDER_OAUTH_CAPABILITY = "webui.provider-oauth.v1";
+export const PLUGIN_EXECUTION_CAPABILITY = "webui.plugins.execution.v1";
+export const FEATURE_EXECUTION_CAPABILITY = "webui.features.execution.v1";
+export const CHANNEL_EXECUTION_CAPABILITY = "webui.channels.execution.v1";
+export const AUTOMATION_EXECUTION_CAPABILITY = "webui.automation-execution.v1";
+export const SKILL_PACKAGE_CAPABILITY = "webui.skill-package-install.v1";
+/** Ordinary saved preferences and archive installation remain independent of these engines. */
+export function mutationExecutionCapability(action: string, payload: Record<string, unknown>): string | null {
+  if (/^settings\.cli_app\.(install|update|uninstall|test)$/.test(action)) return CLI_EXECUTION_CAPABILITY;
+  if (/^settings\.mcp\.(test|reconnect|oauth_start|oauth_complete|oauth_cancel)$/.test(action)) return MCP_EXECUTION_CAPABILITY;
+  if (/^settings\.mcp\.(enable|disable)$/.test(action) && typeof payload.name === "string" && /^(plugin-|cli-app-)/i.test(payload.name.replace(/^[\s\x1c-\x1f\u0085]+|[\s\x1c-\x1f\u0085]+$/g, ""))) return PLUGIN_EXECUTION_CAPABILITY;
+  if (/^settings\.provider\.oauth_(login|complete|logout)$/.test(action)) return PROVIDER_OAUTH_CAPABILITY;
+  if (/^settings\.feature\.(enable|disable)$/.test(action)) return FEATURE_EXECUTION_CAPABILITY;
+  if (/^settings\.channel\.(connect\.(start|poll|cancel)|configure|validate)$/.test(action)) return CHANNEL_EXECUTION_CAPABILITY;
+  if (action === "automation.run") return AUTOMATION_EXECUTION_CAPABILITY;
+  if (action === "skill.install" && (payload.provider == null || payload.provider === "skills_sh")) return SKILL_PACKAGE_CAPABILITY;
+  return null;
+}

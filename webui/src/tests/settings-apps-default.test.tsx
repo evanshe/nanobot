@@ -9,6 +9,7 @@ import {
   selectToolType,
   showOnlyReadyTools,
   settingsPayload,
+  requestMutationMock,
 } from "@/tests/settings-test-utils";
 
 const app = {
@@ -48,6 +49,23 @@ describe("Apps default filter", () => {
     expect(screen.getByRole("switch", { name: "Ready only" })).not.toBeChecked();
     expect(screen.getByRole("heading", { name: "Docs MCP" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Example Plugin" })).toBeInTheDocument();
+  });
+
+  it("keeps configuration management available while package and connection execution are disabled", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/settings/cli-apps") return jsonResponse({ apps: [app], installed_count: 0 });
+      if (String(input) === "/api/settings/mcp-presets") return jsonResponse({ presets: [mcp, plugin], installed_count: 2 });
+      return jsonResponse(settingsPayload());
+    }));
+    renderSettingsView({ initialSettings: settingsPayload(), webuiCapabilities: [] });
+    await showOnlyReadyTools(false);
+    const install = await screen.findByRole("button", { name: "Install app" });
+    expect(install).toBeDisabled();
+    install.click();
+    expect(requestMutationMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { name: "Docs MCP" })).toBeInTheDocument();
+    await selectToolType("MCP");
+    expect(screen.getByRole("button", { name: "Custom" })).toBeEnabled();
   });
 
   it("preserves a manual choice while MCP loads, then defaults to the cached Ready items on re-entry", async () => {

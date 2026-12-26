@@ -50,8 +50,9 @@ const RELATIVE_THRESHOLDS: [number, Intl.RelativeTimeFormatUnit][] = [
   [Number.POSITIVE_INFINITY, "year"],
 ];
 
-export function SessionInfoPopoverView({ jobs, loading, loadFailed, now, onAction, onEdit,
+export function SessionInfoPopoverView({ automationExecutionSupported = true, jobs, loading, loadFailed, now, onAction, onEdit,
   onSurfacesOpenChange, calendarHref, onOpenCalendar }: {
+  automationExecutionSupported?: boolean;
   jobs: SessionAutomationJob[];
   loading: boolean;
   loadFailed: boolean;
@@ -236,6 +237,7 @@ export function SessionInfoPopoverView({ jobs, loading, loadFailed, now, onActio
       {dialogsRequested ? <SurfaceErrorBoundary fallback={detailPlaceholder(true)}>
         <Suspense fallback={detailPlaceholder(false)}>
           <AutomationDetailDialog
+            executionSupported={automationExecutionSupported}
             job={selectedJob}
             open={detailOpen}
             locale={currentLocale()}

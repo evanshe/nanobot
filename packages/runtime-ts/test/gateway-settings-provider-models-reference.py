@@ -19,7 +19,9 @@ for case in args["cases"]:
         calls.append({"url": url, "headers": kwargs["headers"]})
         return httpx.Response(case["status"], json=case["body"], request=httpx.Request("GET", url))
 
-    with patch.dict(os.environ, args["environment"], clear=True), patch.object(settings_api.httpx, "get", side_effect=http_get):
+    root = Path(case["path"]).parent
+    environment = {**args["environment"], "HOME": str(root), "XDG_DATA_HOME": str(root / "data"), "OAUTH_CLI_KIT_TOKEN_PATH": str(root / "auth" / "missing.json")}
+    with patch.dict(os.environ, environment, clear=True), patch.object(settings_api.httpx, "get", side_effect=http_get), patch("httpx.Client.send", side_effect=AssertionError("No online account request is authorized")):
         try:
             value = settings_api.provider_models_payload({"provider": [case["provider"]]}, config_path=Path(case["path"]))
             value.pop("fetched_at")

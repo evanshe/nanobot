@@ -62,6 +62,8 @@ function isExpectedMcpOAuthPendingReloadFailure(
 }
 
 interface SystemSettingsActionsOptions {
+  canUseMcpExecution?: () => boolean;
+  canUseFeatures?: () => boolean;
   state: SystemSettingsState;
   featureCatalog: NanobotFeatureInfo[];
   client: NanobotClient;
@@ -73,6 +75,8 @@ interface SystemSettingsActionsOptions {
 }
 
 export function createSystemSettingsActions({
+  canUseMcpExecution = () => true,
+  canUseFeatures = () => true,
   state,
   featureCatalog,
   client,
@@ -134,6 +138,7 @@ export function createSystemSettingsActions({
   };
 
   const installCapabilities = async (names: string[]): Promise<boolean> => {
+    if (!canUseFeatures()) return false;
     const missing = names.filter(
       (name) => !featureCatalog.find((feature) => feature.name === name)?.installed,
     );
@@ -188,6 +193,7 @@ export function createSystemSettingsActions({
     name: string,
     options: { confirmed?: boolean; installOnly?: boolean } = {},
   ) => {
+    if (!canUseFeatures()) return;
     const feature = featureCatalog.find((item) => item.name === name);
     if (
       action === "enable"
@@ -299,6 +305,7 @@ export function createSystemSettingsActions({
   };
 
   const openMcpOAuthPopup = (authorizationUrl?: string): Window | null => {
+    if (!canUseMcpExecution()) return null;
     let popup: Window | null = null;
     try {
       popup = window.open(
@@ -406,6 +413,7 @@ export function createSystemSettingsActions({
   const monitorMcpOAuthFlow = async (initial: McpOAuthFlowPayload) => {
     let current = initial;
     while (mcpOAuthFlowRef.current?.flow_id === current.flow_id) {
+      if (!canUseMcpExecution()) { mcpOAuthFlowRef.current = null; setMcpOAuthFlow(null); closeMcpOAuthPopup(); return; }
       navigateMcpOAuthPopup(current);
       const terminal =
         current.status === "connected"
@@ -444,6 +452,7 @@ export function createSystemSettingsActions({
     reset = false,
     values: Record<string, string> = {},
   ) => {
+    if (!canUseMcpExecution()) return;
     openMcpOAuthPopup();
     const key = `oauth:${name}`;
     setMcpPresetAction(key);

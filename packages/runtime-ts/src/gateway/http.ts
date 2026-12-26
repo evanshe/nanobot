@@ -94,6 +94,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
       const abort = () => { if (!response.writableEnded) controller.abort(); };
       response.once('close', abort);
       try {
+        if (parsed.pathname === '/api/settings/mcp-oauth/status') throw new GatewayReadError(501, 'unsupported capability: webui.mcp.execution.v1');
         if (parsed.pathname === '/api/webui/automations' || parsed.pathname === '/api/webui/automations/chats' || parsed.pathname === '/api/webui/automations/result') { if (!options.automations) throw new GatewayReadError(503, 'automation service unavailable'); jsonResponse(response, 200, await (parsed.pathname.endsWith('/chats') ? options.automations.chats(parsed.searchParams) : parsed.pathname.endsWith('/result') ? options.automations.result(parsed.searchParams) : options.automations.payload())); return; }
         const automationSession = /^\/api\/sessions\/([^/]+)\/automations$/.exec(parsed.pathname); if (automationSession) { if (!options.automations) throw new GatewayReadError(503, 'automation service unavailable'); let key: string; try { key = decodeURIComponent(automationSession[1]); } catch { throw new GatewayReadError(400, 'invalid session key'); } jsonResponse(response, 200, await options.automations.payload(key)); return; }
         if (parsed.pathname === '/api/commands') { if (!options.commands) throw new GatewayReadError(503, 'command owner unavailable'); jsonResponse(response, 200, options.commands.palette()); return; }

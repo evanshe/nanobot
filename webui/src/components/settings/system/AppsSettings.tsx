@@ -127,6 +127,9 @@ export function AppsCatalogPage(props: Omit<ComponentProps<typeof AppsCatalogSet
 }
 
 export function AppsCatalogSettings({
+  cliExecutionSupported = true,
+  mcpExecutionSupported = true,
+  pluginExecutionSupported = true,
   setupName,
   onSetupOpened,
   onConfigureProxy,
@@ -174,6 +177,9 @@ export function AppsCatalogSettings({
   onRestart,
   isRestarting,
 }: {
+  cliExecutionSupported?: boolean;
+  mcpExecutionSupported?: boolean;
+  pluginExecutionSupported?: boolean;
   setupName?: string | null;
   onSetupOpened?: () => void;
   onConfigureProxy?: () => void;
@@ -336,6 +342,8 @@ export function AppsCatalogSettings({
             {items.map((item) =>
               item.kind === "cli" ? (
                 <CliAppsCatalogRow
+                  executionSupported={cliExecutionSupported}
+                  pluginSupported={pluginExecutionSupported}
                   key={item.id}
                   app={item.app}
                   plugin={item.app.installed ? managedPlugins.get(item.app.name) : undefined}
@@ -347,6 +355,7 @@ export function AppsCatalogSettings({
                 />
               ) : (
                 <McpAppsCatalogRow
+                  executionSupported={item.preset.source === "agent-plugin" ? pluginExecutionSupported : mcpExecutionSupported}
                   key={item.id}
                   preset={item.preset}
                   openConnection={setupName === item.preset.name}
@@ -417,6 +426,8 @@ export function AppsCatalogSettings({
 }
 
 function CliAppsCatalogRow({
+  executionSupported,
+  pluginSupported,
   app,
   plugin,
   actionKey,
@@ -425,6 +436,8 @@ function CliAppsCatalogRow({
   onAction,
   onPluginAction,
 }: {
+  executionSupported: boolean;
+  pluginSupported: boolean;
   app: CliAppInfo;
   plugin?: McpPresetInfo;
   actionKey: string | null;
@@ -479,17 +492,17 @@ function CliAppsCatalogRow({
                     {tx("settings.apps.pluginDetails", "Agent Plugin")}
                   </DropdownMenuItem>
                 ) : null}
-                <DropdownMenuItem disabled={busy} onClick={() => onAction("test", app.name)}>
+                <DropdownMenuItem disabled={busy || !executionSupported} onClick={() => onAction("test", app.name)}>
                   <PlayCircle aria-hidden />
                   {tx("settings.cliApps.test", "Test CLI")}
                 </DropdownMenuItem>
-                <DropdownMenuItem disabled={busy} onClick={() => onAction("update", app.name)}>
+                <DropdownMenuItem disabled={busy || !executionSupported} onClick={() => onAction("update", app.name)}>
                   <UpdateIcon aria-hidden />
                   {tx("settings.cliApps.update", "Update CLI")}
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   tone="destructive"
-                  disabled={busy}
+                  disabled={busy || !executionSupported}
                   onClick={() => onAction("uninstall", app.name)}
                 >
                   <Trash2 aria-hidden />
@@ -500,7 +513,7 @@ function CliAppsCatalogRow({
             <AppsActionButton
               ariaLabel={tx("settings.cliApps.uninstall", "Uninstall CLI")}
               busy={uninstallBusy}
-              disabled={busy && !uninstallBusy}
+              disabled={!executionSupported || busy && !uninstallBusy}
               tone="danger"
               onClick={() => onAction("uninstall", app.name)}
             >
@@ -511,6 +524,7 @@ function CliAppsCatalogRow({
           <AppsActionButton
             ariaLabel={tx("settings.cliApps.install", "Install CLI")}
             busy={installBusy}
+            disabled={!executionSupported}
             onClick={() => onAction("install", app.name)}
           >
             <Plus className="h-4 w-4" aria-hidden />
@@ -523,6 +537,7 @@ function CliAppsCatalogRow({
       </div>
       {plugin && pluginOpen ? (
         <AgentPluginDialog
+          executionSupported={pluginSupported}
           plugin={plugin}
           open={pluginOpen}
           actionKey={pluginActionKey}
@@ -535,6 +550,7 @@ function CliAppsCatalogRow({
 }
 
 function McpAppsCatalogRow({
+  executionSupported,
   openConnection = false,
   onConnectionOpened,
   onConfigureProxy,
@@ -557,6 +573,7 @@ function McpAppsCatalogRow({
   onOAuthComplete,
   onToolsChange,
 }: {
+  executionSupported: boolean;
   openConnection?: boolean;
   onConnectionOpened?: () => void;
   onConfigureProxy?: () => void;
@@ -715,7 +732,7 @@ function McpAppsCatalogRow({
                 defaultValue: "Manage {{name}}",
               })}
               visibleLabel={tx("settings.mcp.fixConnection", "Fix connection")}
-              disabled={anotherOAuthBusy}
+              disabled={anotherOAuthBusy || !executionSupported}
               onClick={() => openManagement("connection")}
             >
               <AppActionsIcon className="h-4 w-4" aria-hidden />
@@ -736,7 +753,7 @@ function McpAppsCatalogRow({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem
-                    disabled={busy}
+                    disabled={busy || !executionSupported}
                     onClick={() => onAction("disable", preset.name)}
                   >
                     <PauseCircle aria-hidden />
@@ -764,6 +781,7 @@ function McpAppsCatalogRow({
               ariaLabel={tx("settings.nanobotFeatures.enable", "Enable")}
               visibleLabel={tx("settings.nanobotFeatures.enable", "Enable")}
               busy={enableBusy}
+              disabled={!executionSupported}
               onClick={() => onAction("enable", preset.name, values)}
             />
           ) : isOAuth && preset.install_supported ? (
@@ -774,7 +792,7 @@ function McpAppsCatalogRow({
               })}
               visibleLabel={tx("settings.mcp.setup", "Connect")}
               busy={oauthBusy}
-              disabled={anotherOAuthBusy}
+              disabled={anotherOAuthBusy || !executionSupported}
               onClick={enableOrOpenSetup}
             />
           ) : preset.installed && !preset.configured ? (
@@ -812,7 +830,7 @@ function McpAppsCatalogRow({
           className="mx-3 mb-3 min-w-0 space-y-3 rounded-control bg-background/55 p-3"
           onSubmit={(event) => {
             event.preventDefault();
-            onOAuthComplete();
+            if (executionSupported) onOAuthComplete();
           }}
         >
           <div className="flex min-w-0 items-start gap-2.5 text-[12.5px] text-muted-foreground">
@@ -867,6 +885,7 @@ function McpAppsCatalogRow({
               type="button"
               size="sm"
               variant="outline"
+              disabled={!executionSupported}
               onClick={onOAuthOpen}
               className="h-9 w-full rounded-full px-3 text-[12px] font-semibold sm:w-auto"
             >
@@ -876,7 +895,7 @@ function McpAppsCatalogRow({
             <Button
               type="submit"
               size="sm"
-              disabled={oauthCompleting}
+              disabled={oauthCompleting || !executionSupported}
               className="h-9 w-full rounded-full px-3 text-[12px] font-semibold sm:w-auto"
             >
               {oauthCompleting ? (
@@ -915,6 +934,7 @@ function McpAppsCatalogRow({
 
       {managementOpen && agentPlugin ? (
         <AgentPluginDialog
+          executionSupported={executionSupported}
           plugin={preset}
           open={managementOpen}
           actionKey={actionKey}
@@ -923,6 +943,7 @@ function McpAppsCatalogRow({
         />
       ) : managementOpen ? (
         <McpManagementDialog
+          executionSupported={executionSupported}
           onConfigureProxy={onConfigureProxy}
           preset={preset}
           values={values}

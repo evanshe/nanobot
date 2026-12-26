@@ -83,6 +83,7 @@ export function useSettingsController({
 }: SettingsControllerOptions) {
   const { t } = useTranslation();
   const { client, getToken, token, webuiCapabilities } = useClient();
+  const webuiCapabilitiesRef = useRef(webuiCapabilities); webuiCapabilitiesRef.current = webuiCapabilities;
   const pageVisible = usePageVisibility();
   const remoteBrowserAccess =
     typeof window !== "undefined" && !isLoopbackHost(window.location.hostname);
@@ -385,6 +386,8 @@ export function useSettingsController({
     [applyPayload, onNativeEngineRestart, settings],
   );
   const systemActions = createSystemSettingsActions({
+    canUseMcpExecution: () => webuiCapabilitiesRef.current.includes("webui.mcp.execution.v1"),
+    canUseFeatures: () => webuiCapabilitiesRef.current.includes("webui.features.execution.v1"),
     state: systemState,
     featureCatalog,
     client,
@@ -396,6 +399,8 @@ export function useSettingsController({
   });
   const { installCapabilities } = systemActions;
   const modelActions = useModelSettingsActions({
+    canUseProviderOAuth: () => webuiCapabilitiesRef.current.includes("webui.provider-oauth.v1"),
+    canInstallFeatures: () => webuiCapabilitiesRef.current.includes("webui.features.execution.v1"),
     state: modelState,
     settings,
     client,

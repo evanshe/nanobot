@@ -249,6 +249,7 @@ vi.mock("@/lib/bootstrap", () => ({
     api_token: "api-tok",
     ws_path: "/",
     expires_in: 300,
+    terminal: { webui: { capabilities: ["webui.core.v1", "webui.skill-package-install.v1", "webui.channels.execution.v1"] } },
   }),
   deriveWsUrl: vi.fn(() => "ws://test"),
   consumeUrlBootstrapSecret: vi.fn(() => ""),
@@ -260,7 +261,8 @@ vi.mock("@/lib/bootstrap", () => ({
 vi.mock("@/lib/nanobot-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/nanobot-client")>();
   class MockClient {
-    constructor(options: NanobotClientOptions) { clientOptions = options; }
+    capabilities = new Set<string>();
+    constructor(options: NanobotClientOptions) { clientOptions = options; this.capabilities = new Set(options.capabilities); }
     onTaskNotice = () => () => {};
     status = "idle" as const;
     defaultChatId = mockDefaultChatId;
@@ -319,7 +321,8 @@ vi.mock("@/lib/nanobot-client", async (importOriginal) => {
     close = vi.fn();
     updateUrl = updateUrlSpy;
     updateMaxFrameBytes = vi.fn();
-    updateCapabilities = vi.fn();
+    updateCapabilities = vi.fn((capabilities: readonly string[]) => { this.capabilities = new Set(capabilities); });
+    supportsCapability = (capability: string) => this.capabilities.has(capability);
   }
 
   return { ...actual, NanobotClient: MockClient };
@@ -386,6 +389,7 @@ describe("App layout", () => {
       api_token: "api-tok",
       ws_path: "/",
       expires_in: 300,
+      terminal: { webui: { capabilities: ["webui.core.v1", "webui.skill-package-install.v1", "webui.channels.execution.v1"] } },
     });
     vi.mocked(deriveWsUrl).mockReset().mockReturnValue("ws://test");
     mockFetchRoutes({});

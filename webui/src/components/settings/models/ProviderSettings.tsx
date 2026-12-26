@@ -165,6 +165,7 @@ function updateProviderRequestOption(
 }
 
 export function ProviderOAuthLoginDialog({
+  executionSupported = true,
   flow,
   providerLabel,
   authorizationResponse,
@@ -176,6 +177,7 @@ export function ProviderOAuthLoginDialog({
   onComplete,
   onClose,
 }: {
+  executionSupported?: boolean;
   flow: ProviderOAuthAuthorizationRequired | null;
   providerLabel: string;
   authorizationResponse: string;
@@ -301,7 +303,7 @@ export function ProviderOAuthLoginDialog({
             </p>
           ) : null}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={onOpenAuthorization}>
+            <Button type="button" variant="outline" disabled={!executionSupported} onClick={onOpenAuthorization}>
               <ExternalLink className="mr-2 h-4 w-4" aria-hidden />
               {isDeviceCode
                 ? t("settings.oauth.openGitHub")
@@ -309,7 +311,7 @@ export function ProviderOAuthLoginDialog({
                 ? t("settings.oauth.openChatGPT")
                 : t("settings.oauth.signIn")}
             </Button>
-            {!isDeviceCode ? <Button type="submit" disabled={!authorizationResponse.trim() || completing}>
+            {!isDeviceCode ? <Button type="submit" disabled={!executionSupported || !authorizationResponse.trim() || completing}>
               {completing ? t("settings.oauth.signingIn") : t("settings.oauth.finishSignIn")}
             </Button> : null}
           </DialogFooter>
@@ -534,6 +536,8 @@ export function ProvidersSettings({
   onClose,
   onCloseAutoFocus,
   onProviderAdded,
+  oauthExecutionSupported = true,
+  featureExecutionSupported = true,
   settings,
   nanobotFeatures,
   featureAction,
@@ -559,6 +563,8 @@ export function ProvidersSettings({
   onClose: () => void;
   onCloseAutoFocus: (event: Event) => void;
   onProviderAdded?: (provider: string) => void;
+  oauthExecutionSupported?: boolean;
+  featureExecutionSupported?: boolean;
   settings: SettingsPayload;
   nanobotFeatures: NanobotFeaturesPayload | null;
   featureAction: string | null;
@@ -699,7 +705,7 @@ export function ProvidersSettings({
       : null;
     return (
       <>
-            {supportFeature && !supportFeature.installed ? (
+            {supportFeature && !supportFeature.installed && featureExecutionSupported ? (
               <CapabilityInstallNotice
                 title={tx("settings.capabilities.providerSupport", "Provider dependencies")}
                 description={tx(
@@ -743,7 +749,7 @@ export function ProvidersSettings({
                         size="sm"
                         variant="ghost"
                         onClick={() => onProviderOAuthLogout(provider.name)}
-                        disabled={saving}
+                        disabled={saving || !oauthExecutionSupported}
                         className="rounded-full"
                       >
                         {tx("settings.oauth.signOut", "Sign out")}
@@ -753,7 +759,7 @@ export function ProvidersSettings({
                       size="sm"
                       variant="outline"
                       onClick={() => onProviderOAuthLogin(provider.name)}
-                      disabled={saving || oauthSettingsDirty || !provider.oauth_login_supported}
+                      disabled={saving || !oauthExecutionSupported || oauthSettingsDirty || !provider.oauth_login_supported}
                       title={
                         oauthSettingsDirty
                           ? tx(

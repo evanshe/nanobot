@@ -10,7 +10,9 @@ from nanobot.webui.settings_contracts import WebUISettingsError
 
 args = json.load(sys.stdin)
 results = []
-with patch.dict(os.environ, args["environment"], clear=True):
+root = Path(args["cases"][0]["path"]).parent
+environment = {**args["environment"], "HOME": str(root), "XDG_DATA_HOME": str(root / "data"), "OAUTH_CLI_KIT_TOKEN_PATH": str(root / "auth" / "missing-copilot.json")}
+with patch.dict(os.environ, environment, clear=True):
     for case in args["cases"]:
         try:
             value = settings_api.model_api_resolution_payload({key: [value] for key, value in case["query"].items()}, config_path=Path(case["path"]))

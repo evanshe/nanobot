@@ -31,7 +31,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
   };
 });
 
-const client = {} as NanobotClient;
+const client = { supportsCapability: () => true } as unknown as NanobotClient;
 
 function MarketplaceTestView(props: Omit<ComponentProps<typeof SkillsMarketplace>, "query" | "provider">) {
   const [query, setQuery] = useState("");
@@ -43,7 +43,7 @@ function MarketplaceTestView(props: Omit<ComponentProps<typeof SkillsMarketplace
 
 function marketplace(token: string) {
   return (
-    <ClientProvider client={client} token={token}>
+    <ClientProvider webuiCapabilities={["webui.skill-package-install.v1"]} client={client} token={token}>
       <MarketplaceTestView
         installedSkills={[]}
         installing=""
@@ -67,7 +67,7 @@ describe("useSkills", () => {
       const state = useSkills(getToken);
       return <SkillsCatalogSettings {...state} />;
     }
-    render(<ClientProvider client={client} token="tok"><Catalog /></ClientProvider>);
+    render(<ClientProvider webuiCapabilities={["webui.skill-package-install.v1"]} client={client} token="tok"><Catalog /></ClientProvider>);
 
     expect(screen.getByRole("status", { name: "Loading skills…" })).toHaveAttribute("aria-busy", "true");
     fireEvent.change(screen.getByRole("textbox", { name: "Search installed skills" }), {
@@ -302,7 +302,7 @@ describe("SkillsMarketplace", () => {
         originSkill("new/source", "available"),
       ],
     });
-    render(<ClientProvider client={client} token="tok"><MarketplaceTestView
+    render(<ClientProvider webuiCapabilities={["webui.skill-package-install.v1"]} client={client} token="tok"><MarketplaceTestView
       installedSkills={[{ name: "agent-browser", source: "workspace", description: "Local", available: true }]}
       installing="" onInstallingChange={vi.fn()}
     /></ClientProvider>);

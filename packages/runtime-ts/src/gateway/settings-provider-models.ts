@@ -6,7 +6,7 @@ import { stripPythonWhitespace } from '../agent/skills.ts';
 import { resolveEnvRefs } from '../config/index.ts';
 import { resolveSettingsProvider } from './settings-providers.ts';
 import { settingsProviderSpec } from './settings-provider-metadata.ts';
-import type { SettingsProviderSpec } from './settings-provider-metadata.ts';
+import type { SettingsProviderSpec, SettingsOAuthStatus } from './settings-provider-metadata.ts';
 import { GatewayReadError } from './reads.ts';
 const truthy = (value: Json | undefined): boolean => Array.isArray(value) ? value.length > 0 : object(value) ? Object.keys(value).length > 0 : Boolean(value);
 const positive = (value: Json | undefined): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
@@ -59,20 +59,25 @@ async function load(client: ScopedHttpClient, url: URL, headers: Record<string, 
 export class GatewayProviderModels {
   readonly #client = new ScopedHttpClient(); readonly #bases: ReadonlySet<string>; readonly #environment: Readonly<Record<string, string | undefined>>; readonly #pending = new Map<Promise<ConfigObject>, AbortController>(); #closed = false;
   constructor(options: { bases?: readonly string[]; environment: Readonly<Record<string, string | undefined>> }) { if ((options.bases?.length ?? 0) > 32) throw new TypeError('at most thirty-two approved model catalog endpoints are allowed'); this.#bases = new Set((options.bases ?? []).map(approvedBase)); this.#environment = Object.freeze({ ...options.environment }); }
-  read(config: Configuration, query: URLSearchParams, external?: AbortSignal): Promise<ConfigObject> {
+  read(config: Configuration, query: URLSearchParams, external?: AbortSignal, oauthStatus?: (spec: SettingsProviderSpec) => SettingsOAuthStatus): Promise<ConfigObject> {
     if (this.#closed) return Promise.reject(new GatewayReadError(503, 'model catalog owner is closing')); if (this.#pending.size >= 4) return Promise.reject(new GatewayReadError(503, 'too many model catalog requests'));
     query = new URLSearchParams(query);
     const controller = new AbortController(), abort = () => controller.abort(external?.reason); if (external?.aborted) abort(); else external?.addEventListener('abort', abort, { once: true });
-    const task = Promise.resolve().then(() => { controller.signal.throwIfAborted(); return this.#read(config, query, controller.signal); }).then(result => { controller.signal.throwIfAborted(); return result; }).finally(() => { external?.removeEventListener('abort', abort); this.#pending.delete(task); }); this.#pending.set(task, controller); return task;
+    const task = Promise.resolve().then(() => { controller.signal.throwIfAborted(); return this.#read(config, query, controller.signal, oauthStatus); }).then(result => { controller.signal.throwIfAborted(); return result; }).finally(() => { external?.removeEventListener('abort', abort); this.#pending.delete(task); }); this.#pending.set(task, controller); return task;
   }
-  async #read(config: Configuration, query: URLSearchParams, signal: AbortSignal): Promise<ConfigObject> {
+  async #read(config: Configuration, query: URLSearchParams, signal: AbortSignal, oauthStatus?: (spec: SettingsProviderSpec) => SettingsOAuthStatus): Promise<ConfigObject> {
     const name = stripPythonWhitespace(query.get('provider') || ''); if (!name) throw new GatewayReadError(400, 'provider is required'); if (name.length > 256) throw new GatewayReadError(413, 'provider name is too large');
     const resolved = resolveSettingsProvider(config, name); if (!resolved) throw new GatewayReadError(400, 'unknown provider'); const { spec, key, connection } = resolved;
     const kind = spec.model_catalog !== 'auto' ? spec.model_catalog : spec.is_transcription_only || spec.is_oauth || spec.backend !== 'openai_compat' && spec.name !== 'minimax_anthropic' ? 'unsupported' : spec.is_local ? 'local' : spec.is_direct ? 'custom' : spec.is_gateway ? 'catalog' : 'official';
     const base: ConfigObject = { provider: settingsProviderSpec(name) ? spec.name : key, label: spec.label, catalog_kind: kind, models: [], model_count: 0, message: null, fetched_at: Date.now() / 1000 };
     if (kind === 'unsupported') return { ...base, status: 'unsupported', message: 'Model list is not available for this provider. Type a model ID manually.' };
     if (kind === 'builtin') { const models = spec.builtin_models.map(model => ({ id: model.id, label: model.label || null, description: model.description || null, owned_by: spec.label, context_window: model.context_window })); return { ...base, status: 'available', models, model_count: models.length }; }
-    if (kind === 'hybrid') throw new GatewayReadError(501, 'account-owned hybrid model catalogs are not implemented');
+    if (kind === 'hybrid') {
+      // No online OAuth adapter is composed in this process. Its own cache has never been populated;
+      // preserve Source's supported advisory fallback instead of fabricating a remote/cache result.
+      const models = spec.builtin_models.map(model => ({ id: model.id, label: model.label || null, description: model.description || null, owned_by: model.owned_by || spec.label, context_window: model.context_window, reasoning_efforts: Array.isArray(model.reasoning_efforts) ? [...model.reasoning_efforts] : [], supports_backend_search: model.supports_backend_search === true, ...(object(model.api) ? { api: { supported_apis: model.api.supported_apis, preferred_api: model.api.preferred_api } } : {}) }));
+      return { ...base, status: 'available', source: 'fallback', error_kind: oauthStatus?.(spec).configured ? 'unavailable' : 'auth_required', models, model_count: models.length, message: 'Could not load the online model list; showing built-in fallback models.' };
+    }
     const expand = (value: string | null) => stripPythonWhitespace(String(resolveEnvRefs(value ?? '', { ...this.#environment }))) || null;
     const apiBase = expand(connection.apiBase) || spec.default_api_base || (spec.name === 'openai' ? 'https://api.openai.com/v1' : ''); if (!apiBase) return { ...base, status: 'missing_api_base', message: 'Configure an API base URL to load models.' };
     const apiKey = expand(connection.apiKey); if (!(spec.name === 'azure_openai' || spec.is_oauth || spec.is_local || spec.is_direct) && !apiKey) return { ...base, status: 'not_configured', message: 'Configure this provider before loading models.' };

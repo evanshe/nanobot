@@ -16,10 +16,13 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui
 type ChannelFilter = "all" | "enabled";
 
 export function ChannelsSettings({
+  featureExecutionSupported = true, channelExecutionSupported = true,
   token, nanobotFeatures, loading, actionKey, chatAppsDocsUrl, showBrandLogos, query,
   error, requiresRestartPending, onAction, onFeaturesUpdate, onDismissStatus,
   onRestart, isRestarting, onConfigureMcp, onBeforeCloseChange,
 }: {
+  featureExecutionSupported?: boolean;
+  channelExecutionSupported?: boolean;
   token: string;
   nanobotFeatures: NanobotFeaturesPayload | null;
   loading: boolean;
@@ -77,6 +80,7 @@ export function ChannelsSettings({
           channels: visibleChannels.filter((feature) => feature.requires_dependencies),
         },
       ].filter((group) => group.channels.length);
+  useLayoutEffect(() => { if (channelExecutionSupported) return; beforeCloseRef.current = null; setSelectedChannelName(null); onBeforeCloseChange?.(null); }, [channelExecutionSupported, onBeforeCloseChange]);
   const selectedChannel = channels.find((feature) => feature.name === selectedChannelName);
   const requestChannelClose = useCallback(() => {
     if (closePendingRef.current) return;
@@ -134,7 +138,7 @@ export function ChannelsSettings({
           <SettingsGroup>
           <div className="grid grid-cols-1 gap-x-4 gap-y-1 min-[640px]:grid-cols-2">
           {group.channels.map((feature) => (
-            <ChannelCatalogRow key={feature.name} feature={feature} showBrandLogos={showBrandLogos}
+            <ChannelCatalogRow featureExecutionSupported={featureExecutionSupported} channelExecutionSupported={channelExecutionSupported} key={feature.name} feature={feature} showBrandLogos={showBrandLogos}
               actionKey={actionKey} restartRequired={restartRequired} onAction={onAction}
               onRestart={onRestart} isRestarting={isRestarting}
               onSelect={(trigger, connect = false) => {
@@ -174,7 +178,7 @@ export function ChannelsSettings({
                 </DialogClose>
               </div>
               {error ? <DismissibleStatusMessage message={error} isError onDismiss={onDismissStatus} /> : null}
-              {selectedChannel ? <ChannelSetupPanel token={token} feature={selectedChannel} actionKey={actionKey}
+              {selectedChannel && channelExecutionSupported ? <ChannelSetupPanel token={token} feature={selectedChannel} actionKey={actionKey}
                 showBrandLogos={showBrandLogos}
                 onAction={onAction} onFeaturesUpdate={onFeaturesUpdate} connectRequestId={connectRequestId}
                 onConfigureMcp={onConfigureMcp}

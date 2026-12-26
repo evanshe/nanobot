@@ -146,7 +146,7 @@ export function renderSettingsView(options: SettingsViewTestOptions = {}) {
         handler("open");
         return () => {};
       },
-    } as never} token="tok" webuiCapabilities={options.webuiCapabilities ?? ["webui.dream.v1", "webui.automation-chat.v1"]}>
+    } as never} token="tok" webuiCapabilities={options.webuiCapabilities ?? ["webui.dream.v1", "webui.automation-chat.v1", "webui.automation-execution.v1", "webui.cli-apps.execution.v1", "webui.mcp.execution.v1", "webui.plugins.execution.v1", "webui.provider-oauth.v1", "webui.features.execution.v1", "webui.channels.execution.v1", "webui.skill-package-install.v1"]}>
       <SettingsView
         themePreference={options.themePreference ?? "light"}
         initialSection={options.initialSection ?? "apps"}

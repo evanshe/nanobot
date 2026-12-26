@@ -1,4 +1,4 @@
-import { messageCapabilities } from "../../../packages/client-events/message-capabilities.mjs";
+import { messageCapabilities, mutationExecutionCapability } from "../../../packages/client-events/message-capabilities.mjs";
 import i18n from "i18next";
 import { resolveInitialLocale } from "../i18n/config";
 import { uploadAttachments, uploadCapability, type AttachmentReference, type UploadCapability } from "../../../packages/client-events/attachments";
@@ -694,6 +694,7 @@ export class NanobotClient {
     payload: Record<string, unknown> = {},
     timeoutMs: number = 20_000,
   ): Promise<T> {
+    const required = mutationExecutionCapability(action, payload); if (required && !this.supportsCapability(required)) return Promise.reject(new WebUIMutationError(501, `unsupported capability: ${required}`));
     const socket = this.socket;
     if (!socket || socket.readyState !== WS_OPEN) {
       return Promise.reject(
@@ -1406,6 +1407,11 @@ export class NanobotClient {
 
   private rawSendSerialized(serializedFrame: string): void {
     if (!this.socket) return;
+    const frame: Outbound = JSON.parse(serializedFrame);
+    if (frame.type === "webui_request") {
+      const required = mutationExecutionCapability(frame.action, frame.payload);
+      if (required && !this.supportsCapability(required)) { const pending = this.pendingWebUIRequests.get(frame.request_id); if (pending) { clearTimeout(pending.timer); this.pendingWebUIRequests.delete(frame.request_id); pending.reject(new WebUIMutationError(501, `unsupported capability: ${required}`)); } return; }
+    }
     try {
       this.socket.send(serializedFrame);
     } catch {

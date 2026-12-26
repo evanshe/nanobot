@@ -51,7 +51,7 @@ export function SkillsMarketplace({
   installing: string;
   onInstallingChange: (skillId: string) => void;
 }) {
-  const { client, getToken } = useClient();
+  const { client, getToken, webuiCapabilities } = useClient();
   const { t } = useTranslation();
   const [results, setResults] = useState<MarketplaceSkillSummary[]>([]);
   const [trending, setTrending] = useState<MarketplaceSkillSummary[]>([]);
@@ -167,6 +167,7 @@ export function SkillsMarketplace({
   }, [getToken, query, t, inventory, installRevision]);
 
   const install = async (skill: MarketplaceSkillSummary) => {
+    if (skill.provider === "skills_sh" && !client.supportsCapability("webui.skill-package-install.v1")) return;
     setSelected(null);
     onInstallingChange(skill.id);
     setInstallError("");
@@ -316,6 +317,7 @@ export function SkillsMarketplace({
               {t("common.cancel", { defaultValue: "Cancel" })}
             </AlertDialogCancel>
             <AlertDialogAction
+              disabled={selected?.provider === "skills_sh" && !webuiCapabilities.includes("webui.skill-package-install.v1")}
               onClick={() => {
                 if (selected) void install(selected);
               }}
@@ -457,6 +459,8 @@ function MarketplaceSkillRow({
   onSelect: (skill: MarketplaceSkillSummary) => void;
 }) {
   const { t } = useTranslation();
+  const { webuiCapabilities } = useClient();
+  const packageSupported = skill.provider !== "skills_sh" || webuiCapabilities.includes("webui.skill-package-install.v1");
   // Older hosts only know the name, so their boolean cannot prove a source match.
   const status = skill.installation_status ?? (skill.installed ? "unknown" : "available");
   const installed = status === "installed";
@@ -531,7 +535,7 @@ function MarketplaceSkillRow({
         aria-label={`${actionLabel} ${skill.name}`}
         size="icon"
         variant="ghost"
-        disabled={installed || conflict || installBusy || !skill.install_supported}
+        disabled={installed || conflict || installBusy || !packageSupported || !skill.install_supported}
         onClick={() => onSelect(skill)}
         className={cn(
           "h-9 w-9 shrink-0 rounded-full bg-muted/70 text-muted-foreground transition-[opacity,color] hover:text-foreground focus-visible:bg-foreground focus-visible:text-background focus-visible:opacity-100 sm:opacity-[0.55] sm:group-hover:opacity-100",
