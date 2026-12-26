@@ -69,6 +69,12 @@ async def main():
     workspace = root / "workspace"
     workspace.mkdir(mode=0o700, exist_ok=True)
     config_path = root / "config.json"
+    if args.get("mcpConfiguration"):
+        from nanobot.config.home import set_home_path
+        from nanobot.config.loader import set_config_path
+
+        set_home_path(root)
+        set_config_path(config_path)
     config = Config.model_validate({
         "agents": {"defaults": {"workspace": str(workspace), "model": "synthetic-model"}},
         "modelPresets": args.get("modelPresets", {}),

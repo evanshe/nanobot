@@ -1,11 +1,11 @@
 /** Fail-fast verification of the exact staged gateway tree, including unpushed commits. */
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), runtime = join(root, 'packages/runtime-ts'), python = join(root, '.venv/bin/python'), ruff = join(root, '.venv/bin/ruff');
-const fixtures = []; let browser = false, browserPattern, tui = false, full = false, readOnly = false, reportPath, bunPath;
+const fixtures = []; let browser = false, browserPattern, tui = false, full = false, readOnly = false, reportPath, bunPath, testConcurrency;
 for (let index = 2; index < process.argv.length; index++) {
   const argument = process.argv[index];
   if (argument === '--fixture') { const value = process.argv[++index]; if (!value || !/^test\/[A-Za-z0-9_.-]+\.(?:test|integration)\.ts$/.test(value)) throw new Error('explicit runtime test file required'); fixtures.push(value); }
@@ -13,6 +13,7 @@ for (let index = 2; index < process.argv.length; index++) {
   else if (argument === '--browser-pattern') { browserPattern = process.argv[++index]; if (!browserPattern) throw new Error('browser pattern required'); }
   else if (argument === '--tui') tui = true;
   else if (argument === '--full') full = true;
+  else if (argument === '--test-concurrency') { const value = process.argv[++index]; if (!value || !/^(?:[1-9]|[12][0-9]|3[0-2])$/.test(value)) throw new Error('explicit test concurrency must be between one and thirty-two'); testConcurrency = Number(value); }
   else if (argument === '--read-only') readOnly = true;
   else if (argument === '--bun') { bunPath = process.argv[++index]; if (!bunPath || !bunPath.startsWith('/tmp/')) throw new Error('explicit prepared Bun binary required'); }
   else if (argument === '--report') { reportPath = process.argv[++index]; if (!reportPath || !reportPath.startsWith('/tmp/')) throw new Error('verification reports must use an explicit /tmp path'); }
@@ -42,7 +43,7 @@ run('entire unpublished diff check', 'git', ['diff', '--check', base, tree]);
 for (const file of existing.filter(file => file.endsWith('.json'))) JSON.parse(readFileSync(join(root, file), 'utf8'));
 for (const file of existing.filter(file => file.endsWith('.mjs'))) run('syntax ' + file, process.execPath, ['--check', join(root, file)]);
 const pythonFiles = existing.filter(file => file.endsWith('.py')); if (pythonFiles.length) run('changed Python Ruff', ruff, ['check', ...pythonFiles]);
-for (const [pattern, script] of [[/(?:local-attachment-mimes\.json$|export_ts_attachment_mimes\.py$)/, 'export_ts_attachment_mimes.py'], [/packages\/runtime-ts\/resources\/|export_ts_agent_resources\.py$/, 'export_ts_agent_resources.py'], [/agent\/prompts\.json$|export_ts_agent_contract\.py$/, 'export_ts_agent_contract.py'], [/(?:session|status)-command-copy\.json$|command-catalog\.json$|help-command-copy\.json$|export_ts_gateway_commands\.py$/, 'export_ts_gateway_commands.py'], [/model-command-copy\.json$|export_ts_model_command_copy\.py$/, 'export_ts_model_command_copy.py'], [/usage-contract\.json$|export_ts_usage_contract\.py$/, 'export_ts_usage_contract.py'], [/transcription-contract\.json$|export_ts_transcription_contract\.py$/, 'export_ts_transcription_contract.py'], [/settings-catalog\.json$|export_ts_settings_catalog\.py$/, 'export_ts_settings_catalog.py'], [/runtime-settings\.json$|export_ts_runtime_settings\.py$/, 'export_ts_runtime_settings.py'], [/settings-mcp-(?:catalog|fields)\.json$|export_ts_mcp_catalog\.py$/, 'export_ts_mcp_catalog.py'], [/settings-cli-brands\.json$|export_ts_cli_catalog\.py$/, 'export_ts_cli_catalog.py']]) if (files.some(file => pattern.test(file))) run('generated metadata ' + script, python, [join(root, 'scripts', script), '--check']);
+for (const [pattern, script] of [[/(?:local-attachment-mimes\.json$|export_ts_attachment_mimes\.py$)/, 'export_ts_attachment_mimes.py'], [/packages\/runtime-ts\/resources\/|export_ts_agent_resources\.py$/, 'export_ts_agent_resources.py'], [/agent\/prompts\.json$|export_ts_agent_contract\.py$/, 'export_ts_agent_contract.py'], [/(?:session|status)-command-copy\.json$|command-catalog\.json$|help-command-copy\.json$|export_ts_gateway_commands\.py$/, 'export_ts_gateway_commands.py'], [/model-command-copy\.json$|export_ts_model_command_copy\.py$/, 'export_ts_model_command_copy.py'], [/usage-contract\.json$|export_ts_usage_contract\.py$/, 'export_ts_usage_contract.py'], [/transcription-contract\.json$|export_ts_transcription_contract\.py$/, 'export_ts_transcription_contract.py'], [/settings-catalog\.json$|export_ts_settings_catalog\.py$/, 'export_ts_settings_catalog.py'], [/runtime-settings\.json$|export_ts_runtime_settings\.py$/, 'export_ts_runtime_settings.py'], [/settings-mcp-(?:catalog|fields|configs)\.json$|export_ts_mcp_catalog\.py$/, 'export_ts_mcp_catalog.py'], [/settings-cli-brands\.json$|export_ts_cli_catalog\.py$/, 'export_ts_cli_catalog.py']]) if (files.some(file => pattern.test(file))) run('generated metadata ' + script, python, [join(root, 'scripts', script), '--check']);
 run('strict runtime', 'npm', ['run', 'typecheck'], runtime);
 run('strict client/events', 'npm', ['run', 'typecheck:events'], runtime);
 run('client interface inventory', process.execPath, [join(root, 'scripts/inventory_ts_gateway_clients.mjs'), '--check']);
@@ -74,11 +75,11 @@ if (files.some(file => file.startsWith('tui/'))) {
     run('rebuild same-checkout installed TUI', bunPath, ['run', 'build', 'linux-x64'], tuiRoot, false, tuiEnvironment);
   } finally { rmSync(tuiHome, { recursive: true, force: true }); }
 }
-if (fixtures.length) run('real scoped fixtures', process.execPath, ['--test', ...fixtures], runtime);
-if (full) run('complete runtime package regression', 'npm', ['test'], runtime);
+if (fixtures.length) run('real scoped fixtures', process.execPath, ['--test', ...(testConcurrency ? ['--test-concurrency=' + testConcurrency] : []), ...fixtures], runtime);
+if (full) { if (testConcurrency) run('complete runtime package regression (concurrency ' + testConcurrency + ')', process.execPath, ['--test', '--test-concurrency=' + testConcurrency, ...readdirSync(join(runtime, 'test')).filter(name => name.endsWith('.test.ts')).sort().map(name => 'test/' + name)], runtime); else run('complete runtime package regression', 'npm', ['test'], runtime); }
 if (browser || browserPattern) run('actual Chromium acceptance', process.execPath, ['--test', ...(browserPattern ? ['--test-name-pattern=' + browserPattern] : []), 'test/gateway-browser.integration.ts', 'test/gateway-dream-capability.integration.ts'], runtime);
 if (tui) run('installed TUI acceptance', 'npm', ['run', 'test:gateway-tui'], runtime);
 if (checkpoint() !== tree) throw new Error('the staged tree changed during verification; re-run before committing');
-const report = { verified: true, staged_tree: tree, base_commit: base, staged_files: staged, unpublished_files: files, checks };
+const report = { verified: true, ...(testConcurrency ? { test_concurrency: testConcurrency } : {}), staged_tree: tree, base_commit: base, staged_files: staged, unpublished_files: files, checks };
 if (reportPath) writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
 process.stdout.write(JSON.stringify(report) + '\n');

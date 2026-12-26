@@ -1,0 +1,2102 @@
+{
+  "browserbase": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.browserbase.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "playwright": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@playwright/mcp@latest"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "context7": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@upstash/context7-mcp@latest"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 45,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "firecrawl": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.firecrawl.dev/v2/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "parallel-search": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://search.parallel.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "web_search",
+      "web_fetch"
+    ]
+  },
+  "exa": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.exa.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 45,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "microsoft-learn": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://learn.microsoft.com/api/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 45,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "aws-docs": {
+    "type": "stdio",
+    "auth": null,
+    "command": "uvx",
+    "args": [
+      "awslabs.aws-documentation-mcp-server@latest"
+    ],
+    "env": {
+      "FASTMCP_LOG_LEVEL": "ERROR",
+      "AWS_DOCUMENTATION_PARTITION": "aws"
+    },
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "brave-search": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@brave/brave-search-mcp-server@latest",
+      "--transport",
+      "stdio"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 45,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "postman": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@postman/postman-mcp-server@latest",
+      "--full"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "figma": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "http://127.0.0.1:3845/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 45,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "xmind": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://app.xmind.com/api/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "notion": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.notion.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "linear": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.linear.app/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "github": {
+    "type": "stdio",
+    "auth": null,
+    "command": "docker",
+    "args": [
+      "run",
+      "-i",
+      "--rm",
+      "-e",
+      "GITHUB_PERSONAL_ACCESS_TOKEN",
+      "ghcr.io/github/github-mcp-server"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "supabase": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@supabase/mcp-server-supabase@latest",
+      "--read-only"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "stripe": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.stripe.com",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "monday": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.monday.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "clickup": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.clickup.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "todoist": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://ai.todoist.net/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "airtable": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.airtable.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "miro": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.miro.com/",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "whimsical": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.whimsical.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "supabase-remote": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.supabase.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "neon": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.neon.tech/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "vercel": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.vercel.com",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "render": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.render.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "railway": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.railway.com",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "wordpress-com": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://public-api.wordpress.com/wpcom/v2/mcp/v1",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "webflow": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.webflow.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "wix": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.wix.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "granola": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.granola.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "fireflies": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.fireflies.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "otter": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.otter.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "plaud": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.plaud.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "read-ai": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.read.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "superhuman-mail": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.mail.superhuman.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "calendly": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.calendly.com",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "attio": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.attio.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "close": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.close.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "apollo": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.apollo.io/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "ashby": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.ashbyhq.com/mcp/v1",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "gusto": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.api.gusto.com",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "ramp": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.ramp.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "mercury": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.mercury.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "higgsfield": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.higgsfield.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "openart": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.openart.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "runway": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.runwayml.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "posthog": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.posthog.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "amplitude": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.amplitude.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "statsig": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.statsig.com/v3/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "hex": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://app.hex.tech/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "motherduck": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.motherduck.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "consensus": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.consensus.app/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "scite": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.scite.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "tavily": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.tavily.com/mcp/",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "atlassian": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.atlassian.com/v2/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "trello": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.trello.com/v1",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "readwise": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp2.readwise.io/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "github-remote": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.githubcopilot.com/mcp/",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "coda": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://coda.io/apis/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "deepnote": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://deepnote.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "hunter": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.hunter.io/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "ahrefs": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.ahrefs.com/mcp/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "agentmail": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.agentmail.to/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "similarweb": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.similarweb.com",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "instacart": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.instacart.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "datadog": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "digitalocean": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "metabase": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "sigma": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "descript": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "hugging-face": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://huggingface.co/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "wolfram": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://agenttools.wolfram.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "openai-docs": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://developers.openai.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "redis-docs": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://redis.io/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "firebase": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "firebase-tools@latest",
+      "mcp"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "mongodb": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "mongodb-mcp-server@latest",
+      "--readOnly"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "clickhouse": {
+    "type": "stdio",
+    "auth": null,
+    "command": "uvx",
+    "args": [
+      "mcp-clickhouse"
+    ],
+    "env": {
+      "CLICKHOUSE_PORT": "8443",
+      "CLICKHOUSE_SECURE": "true",
+      "CLICKHOUSE_VERIFY": "true",
+      "CLICKHOUSE_ALLOW_WRITE_ACCESS": "false"
+    },
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "redis": {
+    "type": "stdio",
+    "auth": null,
+    "command": "uvx",
+    "args": [
+      "--from",
+      "redis-mcp-server@latest",
+      "redis-mcp-server"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "dbt": {
+    "type": "stdio",
+    "auth": null,
+    "command": "uvx",
+    "args": [
+      "dbt-mcp"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "google-workspace": {
+    "type": "stdio",
+    "auth": null,
+    "command": "uvx",
+    "args": [
+      "workspace-mcp",
+      "--transport",
+      "stdio",
+      "--tool-tier",
+      "core"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "microsoft-365": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@softeria/ms-365-mcp-server@latest",
+      "--org-mode"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "adobe-express-docs": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@adobe/express-developer-mcp@latest"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "klaviyo": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.klaviyo.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "windsor": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.windsor.ai/",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "gong": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.gong.io/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "magicpath": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.magicpath.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "wisdom": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.wisdom.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "mixpanel": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.mixpanel.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "heygen": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.heygen.com/mcp/v1/",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "tinyfish": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://agent.tinyfish.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "vanta": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.vanta.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "omni": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://callbacks.omniapp.co/callback/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "metricool": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://ai.metricool.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "supermetrics": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.supermetrics.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "resend": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.resend.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "smartsheet": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.smartsheet.com",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "lusha": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.lusha.com",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "semrush": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.semrush.com/v2/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "blockscout": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.blockscout.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "snowflake": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {
+      "X-Snowflake-Authorization-Token-Type": "PROGRAMMATIC_ACCESS_TOKEN"
+    },
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "parallel-task": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://task-mcp.parallel.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "zoho-crm": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "azure": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@azure/mcp@latest",
+      "server",
+      "start"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "tableau": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@tableau/mcp-server@latest"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "bigquery": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@toolbox-sdk/server@latest",
+      "--prebuilt",
+      "bigquery",
+      "--stdio"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "salesforce": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@salesforce/mcp@latest",
+      "--orgs",
+      "DEFAULT_TARGET_ORG",
+      "--toolsets",
+      "data,orgs,metadata"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "shopify-dev": {
+    "type": "stdio",
+    "auth": null,
+    "command": "npx",
+    "args": [
+      "-y",
+      "@shopify/dev-mcp@latest"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "aws": {
+    "type": "stdio",
+    "auth": null,
+    "command": "uvx",
+    "args": [
+      "mcp-proxy-for-aws-cli@latest",
+      "https://aws-mcp.us-east-1.api.aws/mcp"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "alation": {
+    "type": "stdio",
+    "auth": null,
+    "command": "uvx",
+    "args": [
+      "--from",
+      "alation-ai-agent-mcp",
+      "start-alation-mcp-server"
+    ],
+    "env": {
+      "ALATION_AUTH_METHOD": "service_account"
+    },
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "wispr-flow": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.wisprflow.ai/connect/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "gitbook": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.gitbook.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "floot": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.floot.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "clay": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.clay.com/v3/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "wpwriter": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.wpwriter.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "wpvibe": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.wpvibe.ai/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "vidiq": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.vidiq.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "caliber": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.caliberstrong.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "coros": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.coros.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "namecheap": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.namecheap.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "godaddy": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://api.godaddy.com/v1/domains/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "thoughtspot-docs": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://spottercode.thoughtspot.app/mcp/docs",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "hostinger-mail": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.mail.hostinger.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "gsc-wizard": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.gscwizard.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "pocket": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://public.heypocketai.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "expedia": {
+    "type": "stdio",
+    "auth": null,
+    "command": "uvx",
+    "args": [
+      "expedia_travel_recommendations_mcp",
+      "--protocol",
+      "stdio"
+    ],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "legal-data-hunter": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://legaldatahunter.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "ringcentral": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.labs.ringcentral.com/ringex/phone",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "ubersuggest": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://ubersuggest-mcp.neilpatelapi.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "talarion": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.talarion.com/mcp",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "databricks": {
+    "type": "streamableHttp",
+    "auth": null,
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  },
+  "ticktick": {
+    "type": "streamableHttp",
+    "auth": "oauth",
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": "",
+    "url": "https://mcp.ticktick.com",
+    "headers": {},
+    "useProxy": false,
+    "toolTimeout": 60,
+    "enabledTools": [
+      "*"
+    ]
+  }
+}

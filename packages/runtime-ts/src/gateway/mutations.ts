@@ -55,6 +55,10 @@ export class GatewayMutations {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateBackgroundStyle(payload) };
           }
+          if (['settings.mcp.custom', 'settings.mcp.import', 'settings.mcp.import_cursor', 'settings.mcp.tools', 'settings.mcp.enable', 'settings.mcp.remove', 'settings.mcp.proxy'].includes(action)) {
+            if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
+            return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateMcp(action === 'settings.mcp.import_cursor' ? 'import-cursor' : action.slice('settings.mcp.'.length) as import('./settings-mcp-update.ts').McpConfigurationAction, payload) };
+          }
           if (action === 'settings.pairing.approve' || action === 'settings.pairing.deny') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updatePairing(action.endsWith('.approve') ? 'approve' : 'deny', payload) };

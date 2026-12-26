@@ -1,5 +1,5 @@
 import { lstat } from 'node:fs/promises';
-import { isAbsolute, relative, sep, join } from 'node:path';
+import { isAbsolute, relative, sep, join, dirname } from 'node:path';
 import { canonicalStoragePath } from '../session/location.ts';
 import { validateGatewayIsolation } from './isolation.ts';
 import type { GatewayIsolation } from './isolation.ts';
@@ -39,6 +39,17 @@ export class GatewayPathAuthority {
   async storage(raw: string): Promise<void> {
     await this.#pinned(); const path = await canonicalStoragePath(raw); if (path !== raw || ![this.#isolation.target.configRoot, this.#isolation.target.stateRoot].some(root => contains(root, path))) throw new GatewayReadError(403, 'managed state is outside the isolated pilot roots');
     try { const info = await lstat(path); if (!info.isFile() || info.nlink > 1) throw new GatewayReadError(403, 'managed state has shared or unsupported identity'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
+  /** Dependency availability only; never grants content reads or process authority. */
+  async command(raw: string): Promise<void> {
+    await this.#pinned(); const path = await canonicalStoragePath(raw);
+    if (Object.values(this.#isolation.source).some(root => contains(root, path)) || contains(this.#isolation.target.stateRoot, path)) throw new GatewayReadError(403, 'command metadata overlaps protected instance data');
+    if (contains(join(this.#isolation.target.configRoot, 'mcp'), path)) return;
+    if (contains(this.#isolation.target.configRoot, path)) throw new GatewayReadError(403, 'command metadata overlaps protected instance data');
+    const binaries = ['/usr/bin', '/usr/local/bin', dirname(process.execPath)];
+    if (binaries.some(root => dirname(path) === root)) return;
+    if (binaries.some(root => dirname(raw) === root) && ['/usr/share/nodejs', '/usr/lib/node_modules', '/usr/local/lib/node_modules', join(dirname(process.execPath), '..', 'lib', 'node_modules')].some(root => contains(root, path))) return;
+    await this.read(path);
   }
   async project(raw: string): Promise<void> {
     await this.#pinned(); const path = await canonicalStoragePath(raw);
