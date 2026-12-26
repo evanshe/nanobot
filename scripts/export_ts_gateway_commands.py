@@ -12,7 +12,7 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parents[1] / "packages/runtime-ts/src/gateway"
 supported = {"/compact", "/new", "/stop", "/status", "/model", "/help"}
 metadata = [row for row in builtin_command_palette() if row["command"] in supported]
-keys = {"help.title", *(f"palette.{name.removeprefix('/')}.description" for name in supported)}
+keys = {"help.title", "invalid.args", "invalid.command", *(f"palette.{name.removeprefix('/')}.description" for name in supported)}
 outputs = {"session-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key in {"new.done", "compact.empty"}}, "status-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key.startswith(("status.", "search."))}, "command-catalog.json": metadata, "help-command-copy.json": {key: value for key, value in sorted(catalog().items()) if key in keys}}
 for name, value in outputs.items():
     path = root / name

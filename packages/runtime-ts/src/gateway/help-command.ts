@@ -4,12 +4,17 @@ import { commandLocaleCode } from './command-locale.ts';
 import { namedCommandArguments } from './model-command.ts';
 import type { PreparedCommand } from './command-display.ts';
 import type { ConfigObject } from '../config/decoder.ts';
+export type InvalidMediaCommand = Readonly<{ kind: 'invalid'; command: string; acceptsArguments: boolean }>;
 export type GatewayCommandRequest = Readonly<{ kind: 'model'; args: string }> | Readonly<{ kind: 'help' }> | Readonly<{ kind: 'status' }> | Readonly<{ kind: 'new' }> | Readonly<{ kind: 'compact' }>;
 export function gatewayCommandRequest(content: string): GatewayCommandRequest | null { const args = namedCommandArguments(content, '/model'); return args !== null ? { kind: 'model', args } : namedCommandArguments(content, '/help') === '' ? { kind: 'help' } : namedCommandArguments(content, '/status') === '' ? { kind: 'status' } : namedCommandArguments(content, '/new') === '' ? { kind: 'new' } : namedCommandArguments(content, '/compact') === '' ? { kind: 'compact' } : null; }
 /** Truthful catalog and read-only help; unsupported core commands remain separate owners. */
 export class GatewayHelpCommands {
   readonly #environment: Readonly<Record<string, string | undefined>>;
   constructor(environment: Readonly<Record<string, string | undefined>> = {}) { this.#environment = Object.freeze({ ...environment }); }
+  invalid(command: string, acceptsArguments: boolean, locale?: string): PreparedCommand {
+    const key = acceptsArguments ? 'invalid.command' : 'invalid.args', language = commandLocaleCode(locale || this.#environment.LC_ALL || this.#environment.LC_MESSAGES || this.#environment.LANG || 'en'), translations: Readonly<Record<string, string>> = copy[key];
+    return { event: { kind: 'command_result', command, parts: [{ key, values: { command } }] }, text: (translations[language] ?? translations.en).replaceAll('{command}', command), selection: null };
+  }
   palette(): ConfigObject { return { commands: structuredClone(catalog) }; }
   async prepare(locale?: string): Promise<PreparedCommand> {
     const parts = [{ key: 'help.title', values: {} }, ...catalog.map(spec => ({ key: `palette.${spec.command.slice(1)}.description`, values: {}, prefix: (spec.arg_hint ? `${spec.command} ${spec.arg_hint}` : spec.command) + ' — ' }))], language = commandLocaleCode(locale || this.#environment.LC_ALL || this.#environment.LC_MESSAGES || this.#environment.LANG || 'en'), translations: Readonly<Record<string, Readonly<Record<string, string>>>> = copy;

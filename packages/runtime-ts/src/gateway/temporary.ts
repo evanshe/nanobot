@@ -1,3 +1,6 @@
+import { referenceNonImageAttachments } from '../agent/media.ts';
+import type { SessionRecord } from '../session/records.ts';
+import { GatewayHelpCommands } from './help-command.ts';
 import { parseGatewayMessageAttachments } from './attachments.ts';
 import type { GatewayMessageAttachment, GatewayAttachments, StagedAttachment } from './attachments.ts';
 import type { GatewayLocalAttachments } from './local-attachments.ts';
@@ -28,7 +31,7 @@ type TemporaryMessageOptions = { controller?: AbortController; attachments?: rea
 const disabledTools = ['create_goal', 'update_goal', 'subagent', 'cron'];
 /** Internal WebUI-only owner. The incomplete listener deliberately does not expose it. */
 export class GatewayTemporaryChats {
-  readonly #uploads?: GatewayAttachments; readonly #media?: GatewayMedia; readonly #localAttachments?: GatewayLocalAttachments;
+  readonly #helpCommands: GatewayHelpCommands; readonly #uploads?: GatewayAttachments; readonly #media?: GatewayMedia; readonly #localAttachments?: GatewayLocalAttachments;
   readonly #sessionAccess?: Pick<GatewaySessionAccess, 'normalizeMentions'>; readonly #modelCommands?: Pick<GatewayModelCommands, 'prepare'>;
   readonly #bus?: MessageBus<AgentRuntime>; readonly #creates = new Map<Promise<string>, object>(); #closed = false;
   readonly #detachPendingWork?: () => void; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #workspace: string;
@@ -40,7 +43,7 @@ export class GatewayTemporaryChats {
   readonly #controllers = new Map<string, Set<AbortController>>();
   readonly #disposals = new Set<Promise<void>>();
   readonly #pending = new Map<string, Set<Promise<unknown>>>();
-  constructor(loop: AgentLoop, state: SessionState, workspace: string, bus?: MessageBus<AgentRuntime>, options: { uploads?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; modelCommands?: Pick<GatewayModelCommands, 'prepare'>; sessionAccess?: Pick<GatewaySessionAccess, 'normalizeMentions'> } = {}) { this.#uploads = options.uploads; this.#media = options.media; this.#localAttachments = options.localAttachments; this.#modelCommands = options.modelCommands; this.#sessionAccess = options.sessionAccess; this.#bus = bus; this.#detachPendingWork = bus?.admission.registerPendingWork(() => this.#creates.size > 0 || this.#pending.size > 0 || this.#displayTails.size > 0 || this.#disposals.size > 0); this.#loop = loop; this.#state = state; this.#workspace = workspace; this.#unsubscribeOutbound = bus?.subscribeOutbound(message => { const event = message.event, turn = message.metadata.webui_turn_id; if (this.#owners.has(message.chatId) && typeof turn === 'string' && event?.kind === 'goal_status') { if (event.status === 'running' && event.startedAt != null) this.#running.set(message.chatId, { turn, startedAt: event.startedAt, generation: this.#generations.get(message.chatId)! }); else if (event.status === 'idle' && this.#primaryTurns.get(message.chatId) !== turn && this.#running.get(message.chatId)?.turn === turn) this.#running.delete(message.chatId); } this.#streams.get(message.chatId)?.deliver(message); }); }
+  constructor(loop: AgentLoop, state: SessionState, workspace: string, bus?: MessageBus<AgentRuntime>, options: { helpCommands?: GatewayHelpCommands; uploads?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; modelCommands?: Pick<GatewayModelCommands, 'prepare'>; sessionAccess?: Pick<GatewaySessionAccess, 'normalizeMentions'> } = {}) { this.#helpCommands = options.helpCommands ?? new GatewayHelpCommands(); this.#uploads = options.uploads; this.#media = options.media; this.#localAttachments = options.localAttachments; this.#modelCommands = options.modelCommands; this.#sessionAccess = options.sessionAccess; this.#bus = bus; this.#detachPendingWork = bus?.admission.registerPendingWork(() => this.#creates.size > 0 || this.#pending.size > 0 || this.#displayTails.size > 0 || this.#disposals.size > 0); this.#loop = loop; this.#state = state; this.#workspace = workspace; this.#unsubscribeOutbound = bus?.subscribeOutbound(message => { const event = message.event, turn = message.metadata.webui_turn_id; if (this.#owners.has(message.chatId) && typeof turn === 'string' && event?.kind === 'goal_status') { if (event.status === 'running' && event.startedAt != null) this.#running.set(message.chatId, { turn, startedAt: event.startedAt, generation: this.#generations.get(message.chatId)! }); else if (event.status === 'idle' && this.#primaryTurns.get(message.chatId) !== turn && this.#running.get(message.chatId)?.turn === turn) this.#running.delete(message.chatId); } this.#streams.get(message.chatId)?.deliver(message); }); }
   #checkAdmission(): void { try { this.#bus?.admission.check(); } catch (error) { if (error instanceof RuntimeMaintenanceError) throw new GatewayReadError(503, error.message); throw error; } }
   create(owner: object, trustedWebui: boolean): Promise<string> { const task = this.#create(owner, trustedWebui); this.#creates.set(task, owner); void task.finally(() => this.#creates.delete(task)).catch(() => {}); return task; }
   async #create(owner: object, trustedWebui: boolean): Promise<string> {
@@ -85,7 +88,11 @@ export class GatewayTemporaryChats {
     if (!session || session.policy.persist) throw new GatewayReadError(404, 'temporary_chat_unavailable');
     if (signal.aborted) throw new GatewayReadError(409, 'temporary turn cancelled before admission');
     const mentions = options.sessionMentions == null ? [] : await this.#sessionAccess!.normalizeMentions(options.sessionMentions, session.key, signal); this.authorize(owner, chat); signal.throwIfAborted();
-    const attachments = options.attachments ?? [], locals: StagedAttachment[] = [];
+    const { media, localPaths, mediaURLs } = await this.#prepareMedia(owner, chat, session, options.attachments ?? [], signal);
+    return this.#loop.processMessage(new InboundMessage({ sessionKeyOverride: session.key, sessionGeneration: session.generation, requireExistingSession: true, channel: 'websocket', chatId: chat, senderId: 'webui', content, media: media.map(item => item.path), metadata: { ...(localPaths.length ? { local_media_paths: localPaths } : {}), workspace_scope: session.metadata.workspace_scope, ...(options.quotedContext ? { _runtime_context_blocks: [options.quotedContext] } : {}), ...(mentions.length ? { session_mentions: mentions } : {}), ...(options.locale ? { locale: options.locale } : {}), ...(options.turnId ? { webui_turn_id: options.turnId } : {}) } }), { signal, allowInjection: true, enableStreaming: options.streaming === true, publishCompletion: options.publishCompletion === true, onInputAdmitted: () => { this.authorize(owner, chat); signal.throwIfAborted(); options.onAccepted?.(mediaURLs); admitted(); } });
+  }
+  async #prepareMedia(owner: object, chat: string, session: SessionRecord, attachments: readonly GatewayMessageAttachment[], signal: AbortSignal) {
+    const locals: StagedAttachment[] = [];
     if (attachments.length && (!this.#uploads || !this.#media)) throw new GatewayReadError(501, 'temporary media owner unavailable');
     for (const item of attachments) if (item.path !== undefined) {
       if (!this.#localAttachments) throw new GatewayReadError(501, 'temporary local attachment owner unavailable');
@@ -100,7 +107,8 @@ export class GatewayTemporaryChats {
     const mediaURLs = media.length ? await this.#media!.descriptors(session.key, session.generation, await this.#state.readMetadata(session.key) ?? {}, media.map(item => item.path), localPaths) : [];
     for (let index = 0; index < mediaURLs.length; index++) if (attachments[index].name) mediaURLs[index].name = attachments[index].name!;
     this.authorize(owner, chat); signal.throwIfAborted();
-    return this.#loop.processMessage(new InboundMessage({ sessionKeyOverride: session.key, sessionGeneration: session.generation, requireExistingSession: true, channel: 'websocket', chatId: chat, senderId: 'webui', content, media: media.map(item => item.path), metadata: { ...(localPaths.length ? { local_media_paths: localPaths } : {}), workspace_scope: session.metadata.workspace_scope, ...(options.quotedContext ? { _runtime_context_blocks: [options.quotedContext] } : {}), ...(mentions.length ? { session_mentions: mentions } : {}), ...(options.locale ? { locale: options.locale } : {}), ...(options.turnId ? { webui_turn_id: options.turnId } : {}) } }), { signal, allowInjection: true, enableStreaming: options.streaming === true, publishCompletion: options.publishCompletion === true, onInputAdmitted: () => { this.authorize(owner, chat); signal.throwIfAborted(); options.onAccepted?.(mediaURLs); admitted(); } });
+    session.metadata = await this.#state.readMetadata(session.key) ?? session.metadata;
+    return { media, localPaths, mediaURLs };
   }
   /** Same-release envelope owner for internal WebUI acceptance; not a network auth bypass. */
   async dispatch(peer: ChatPeer, trustedWebui: boolean, envelope: ConfigObject): Promise<void> {
@@ -133,15 +141,15 @@ export class GatewayTemporaryChats {
       if (typeof content !== 'string' || !content.trim() && !attachments.length || content.length > 256000 || typeof turn !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(turn) || envelope.webui !== undefined && typeof envelope.webui !== 'boolean') throw new GatewayReadError(400, 'invalid temporary message');
       if (envelope.session_mentions !== undefined && (envelope.webui !== true || !this.#sessionAccess)) throw new GatewayReadError(envelope.webui === true ? 501 : 403, envelope.webui === true ? 'temporary session reference owner is not implemented' : 'session references require an authenticated WebUI presentation');
       if (envelope.quoted_context !== undefined && envelope.webui !== true) throw new GatewayReadError(403, 'quoted context requires an authenticated WebUI presentation');
-      if (content.trim() === '/stop') { await this.message(peer, chat, content); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false }); return; }
-      const command = gatewayCommandRequest(content); if (command === null && content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'temporary_chat_command_rejected'); if (attachments.length && command) throw new GatewayReadError(501, 'temporary command attachments unavailable'); if (command && command.kind !== 'model') throw new GatewayReadError(501, 'temporary_chat_command_rejected');
+      if (content.trim() === '/stop') { await this.#command(peer, chat, content, { kind: 'stop' }, turn, `${chat}\0${turn}`, typeof envelope.locale === 'string' ? envelope.locale : undefined, null, attachments); return; }
+      const command = gatewayCommandRequest(content); if (command === null && content.trimStart().startsWith('/')) throw new GatewayReadError(501, 'temporary_chat_command_rejected'); if (command && command.kind !== 'model') throw new GatewayReadError(501, 'temporary_chat_command_rejected');
       const receipt = `${chat}\0${turn}`; if (this.#receipts.has(receipt) || this.#primaryTurns.get(chat) === turn || this.#followups.get(chat)?.has(turn)) throw new GatewayReadError(409, 'turn_id was already accepted');
       if (this.#receipts.size >= 4096) throw new GatewayReadError(503, 'temporary receipt capacity exceeded');
       const messageOptions: TemporaryMessageOptions = { attachments, turnId: turn, publishCompletion: true, streaming: true, quotedContext: webuiQuoteRuntimeContext(envelope.quoted_context), ...(envelope.session_mentions === undefined ? {} : { sessionMentions: structuredClone(envelope.session_mentions) }), ...(typeof envelope.locale === 'string' ? { locale: envelope.locale } : {}) };
       if (this.#active.has(chat) || this.#followups.has(chat)) { if (command !== null || !this.#primaryTurns.has(chat) && !this.#followups.has(chat)) throw new GatewayReadError(409, 'chat already has an active turn'); await this.#followup(peer, chat, content, turn, receipt, messageOptions); return; }
       if (command !== null) {
         if (!this.#modelCommands) throw new GatewayReadError(501, 'temporary command owner is not implemented');
-        this.#checkAdmission(); this.#active.add(chat); try { await this.#command(peer, chat, content, command, turn, receipt, typeof envelope.locale === 'string' ? envelope.locale : undefined, structuredClone(envelope.session_mentions ?? null)); } finally { this.#active.delete(chat); } return;
+        this.#checkAdmission(); this.#active.add(chat); try { await this.#command(peer, chat, content, command, turn, receipt, typeof envelope.locale === 'string' ? envelope.locale : undefined, structuredClone(envelope.session_mentions ?? null), attachments); } finally { this.#active.delete(chat); } return;
       }
       let displayed!: () => void; const displayDone = new Promise<void>(resolve => { displayed = resolve; }); this.#displayTails.set(chat, displayDone); this.#primaryTurns.set(chat, turn);
       this.#active.add(chat); const stream = new TemporaryDisplayStream(chat, turn, peer, () => !this.#closed && !this.#retired.has(peer) && this.#owners.get(chat) === peer); this.#streams.set(chat, stream); let accepted = false, outcome = 'completed';
@@ -175,16 +183,20 @@ export class GatewayTemporaryChats {
       queued.delete(turn); if (!queued.size) this.#followups.delete(chat); void Promise.resolve(precedingDisplay).then(() => { if (this.#displayTails.get(chat) === displayDone) this.#displayTails.delete(chat); displayed(); });
     }
   }
-  async #command(peer: ChatPeer, chat: string, content: string, command: Extract<GatewayCommandRequest, { kind: 'model' }>, turn: string, receipt: string, locale?: string, sessionMentions?: unknown): Promise<void> {
+  async #command(peer: ChatPeer, chat: string, content: string, command: Extract<GatewayCommandRequest, { kind: 'model' }> | { kind: 'stop' }, turn: string, receipt: string, locale?: string, sessionMentions?: unknown, attachments: readonly GatewayMessageAttachment[] = []): Promise<void> {
+    this.#checkAdmission();
     const controller = new AbortController(), controllers = this.#controllers.get(chat) ?? new Set<AbortController>(); controllers.add(controller); this.#controllers.set(chat, controllers);
     const task = (async () => {
       const session = await this.#state.read(`websocket:${chat}`, controller.signal); this.authorize(peer, chat);
       if (!session || session.policy.persist) throw new GatewayReadError(404, 'temporary_chat_unavailable');
       const mentions = sessionMentions == null ? [] : await this.#sessionAccess!.normalizeMentions(sessionMentions, session.key, controller.signal); controller.signal.throwIfAborted(); this.authorize(peer, chat);
-      const prepared = await this.#modelCommands!.prepare(session.metadata, command.args, locale); controller.signal.throwIfAborted(); this.authorize(peer, chat);
+      const input = await this.#prepareMedia(peer, chat, session, attachments, controller.signal);
+      if (command.kind === 'stop') { await this.message(peer, chat, content); this.authorize(peer, chat); peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false, ...(input.mediaURLs.length ? { media_urls: input.mediaURLs } : {}) }); return; }
+      const normalized = new InboundMessage({ channel: 'websocket', chatId: chat, senderId: 'webui', content, media: input.media.map(item => item.path) }); await referenceNonImageAttachments(normalized);
+      const restored = gatewayCommandRequest(normalized.content), prepared = restored?.kind === 'model' ? await this.#modelCommands!.prepare(session.metadata, restored.args, locale) : this.#helpCommands.invalid('/model', true, locale); controller.signal.throwIfAborted(); this.authorize(peer, chat);
       const display = await commitCommandDisplay(this.#state, session, prepared, content, turn, controller.signal, { sessionMentions: mentions });
       controller.signal.throwIfAborted(); this.authorize(peer, chat); this.#receipts.add(receipt);
-      peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false }); peer.send({ ...display.reply, chat_id: chat }); peer.send({ ...display.end, chat_id: chat }); peer.send({ event: 'session_updated', chat_id: chat, scope: 'thread' });
+      peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false, ...(input.mediaURLs.length ? { media_urls: input.mediaURLs } : {}) }); peer.send({ ...display.reply, chat_id: chat }); peer.send({ ...display.end, chat_id: chat }); peer.send({ event: 'session_updated', chat_id: chat, scope: 'thread' });
     })(), pending = this.#pending.get(chat) ?? new Set<Promise<unknown>>(); pending.add(task); this.#pending.set(chat, pending);
     try { await task; } finally { controllers.delete(controller); if (!controllers.size) this.#controllers.delete(chat); pending.delete(task); if (!pending.size) this.#pending.delete(chat); }
   }

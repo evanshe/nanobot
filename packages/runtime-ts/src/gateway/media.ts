@@ -133,6 +133,12 @@ export class GatewayMedia {
       return adopted;
     } finally { if (binding) this.#privateReserved -= entries.length; if (!committed) for (const item of prepared) { await remove(item.target); await remove(item.marker); } }
   }
+  /** A reset withdraws prior resources; only attachments supplied with that reset get fresh authority. */
+  async retainResetInput(source: SessionRecord, current: SessionRecord, paths: readonly string[], localPaths: readonly string[]): Promise<ConfigObject[]> {
+    const scope = await workspaceScopeFromMetadata(current.metadata, this.#defaults), retained = Object.fromEntries(Object.entries(this.#records(source.metadata)).flatMap(([id, value]) => entry(value) && value.generation === source.generation && paths.includes(join(this.#root, id + '.bin')) ? [[id, { ...value, generation: current.generation }]] : []));
+    if (Object.keys(retained).length) await this.#state.mutateMetadata(current.key, metadata => { if (!object(metadata.workspace_scope) || metadata.workspace_scope.project_path !== scope.projectPath || metadata.workspace_scope.access_mode !== scope.accessMode) throw new GatewayReadError(409, 'workspace scope changed during reset'); metadata._ts_gateway_media = retained; }, { expectedGeneration: current.generation });
+    return this.descriptors(current.key, current.generation, await this.#state.readMetadata(current.key) ?? current.metadata, paths, localPaths);
+  }
   /** Immutable backing bytes can be shared; each fork gets its own generation-bound authority. */
   forkMetadata(source: SessionRecord, target: SessionRecord): ConfigObject {
     const metadata = { ...target.metadata }; delete metadata._ts_gateway_media;

@@ -11,6 +11,30 @@
     "vi": "🐈 Lệnh nanobot:",
     "id": "🐈 Perintah nanobot:"
   },
+  "invalid.args": {
+    "en": "Command \"{command}\" does not accept arguments. Did you mean \"{command}\"?",
+    "zh-CN": "命令“{command}”不接受参数。要运行“{command}”吗？",
+    "zh-TW": "指令「{command}」不接受參數。要執行「{command}」嗎？",
+    "fr": "« {command} » ne prend pas d’arguments. Vouliez-vous dire « {command} » ?",
+    "ja": "「{command}」に引数は指定できません。「{command}」のことですか？",
+    "ko": "“{command}”에는 인수가 필요 없습니다. “{command}”을 실행할까요?",
+    "es": "«{command}» no admite argumentos. ¿Querías usar «{command}»?",
+    "pt-BR": "“{command}” não aceita argumentos. Queria usar “{command}”?",
+    "vi": "“{command}” không nhận đối số. Bạn muốn chạy “{command}”?",
+    "id": "“{command}” tidak menerima argumen. Maksud Anda “{command}”?"
+  },
+  "invalid.command": {
+    "en": "Invalid command \"{command}\". Use \"/help\" to list available commands.",
+    "zh-CN": "命令“{command}”无效。用 /help 查看可用命令。",
+    "zh-TW": "指令「{command}」無效。用 /help 查看可用指令。",
+    "fr": "Commande « {command} » invalide. Utilisez /help.",
+    "ja": "「{command}」は無効です。/help で一覧を確認してください。",
+    "ko": "“{command}”은 잘못된 명령입니다. /help를 확인하세요.",
+    "es": "Comando «{command}» no válido. Usa /help.",
+    "pt-BR": "Comando “{command}” inválido. Use /help.",
+    "vi": "Lệnh “{command}” không hợp lệ. Xem /help.",
+    "id": "Perintah “{command}” tidak valid. Gunakan /help."
+  },
   "palette.compact.description": {
     "en": "Compact context and continue chatting.",
     "zh-CN": "压缩上下文后继续对话",
