@@ -1,3 +1,4 @@
+import type { GatewayLocalResources } from './local-resources.ts';
 import { mutationExecutionCapability } from '../../../client-events/message-capabilities.mts';
 import type { GatewaySkillInstall } from './skill-install.ts';
 import type { GatewayAutomations } from './automations.ts';
@@ -24,14 +25,15 @@ function canonical(value: Json): Json {
 }
 /** Internal trusted-WebUI request owner; deliberately not wired to the incomplete listener. */
 export class GatewayMutations {
+  readonly #localResources?: GatewayLocalResources;
   readonly #skillInstall?: GatewaySkillInstall; readonly #automations?: GatewayAutomations;
   readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #workspaces?: GatewayWorkspaces; readonly #skills?: GatewaySkills; readonly #hasAutomations: (key: string) => Promise<boolean>;
   readonly #onSidebarUpdated?: (state: ConfigObject) => void;
   readonly #operations = new Map<string, Operation>();
   readonly #starPrompt?: GatewayStarPrompt; readonly #settings?: GatewaySettings;
   readonly #now: () => number;
-  constructor(chat: GatewayChat, options: { skillInstall?: GatewaySkillInstall; automations?: GatewayAutomations; onSidebarUpdated?: (state: ConfigObject) => void; admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#skillInstall = options.skillInstall; this.#automations = options.automations; this.#onSidebarUpdated = options.onSidebarUpdated; this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
-  async request(trustedWebui: boolean, envelope: ConfigObject, authority: { localBrowser?: boolean; peer?: object } = {}): Promise<ConfigObject> {
+  constructor(chat: GatewayChat, options: { localResources?: GatewayLocalResources; skillInstall?: GatewaySkillInstall; automations?: GatewayAutomations; onSidebarUpdated?: (state: ConfigObject) => void; admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#localResources = options.localResources; this.#skillInstall = options.skillInstall; this.#automations = options.automations; this.#onSidebarUpdated = options.onSidebarUpdated; this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
+  async request(trustedWebui: boolean, envelope: ConfigObject, authority: { localResources?: boolean; localBrowser?: boolean; peer?: object } = {}): Promise<ConfigObject> {
     const request = envelope.request_id;
     if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
     const failure = (status: number, message: string): ConfigObject => ({ event: 'webui_response', request_id: request, ok: false, error: { status, message } });
@@ -39,6 +41,7 @@ export class GatewayMutations {
     const action = envelope.action, payload = envelope.payload;
     if (typeof action !== 'string' || !/^[a-z][a-z0-9_.]{0,127}$/.test(action)) return failure(400, 'invalid WebUI mutation action');
     if (!object(payload)) return failure(400, 'WebUI mutation payload must be an object');
+    if (action.startsWith('remote.') && authority.localResources !== true) return failure(403, 'remote_connections_local_only');
     const encoded = JSON.stringify(canonical(payload)); if (Buffer.byteLength(encoded) > 1024 * 1024) return failure(413, 'WebUI mutation payload is too large');
     for (const [id, operation] of this.#operations) if (operation.completed !== null && this.#now() - operation.completed > 600) this.#operations.delete(id);
     const digest = createHash('sha256').update(action + '\0' + encoded).digest('hex');
@@ -48,6 +51,7 @@ export class GatewayMutations {
       if (this.#operations.size >= 1024) return failure(503, 'too many retained WebUI operations');
       const task = Promise.resolve().then(async (): Promise<ConfigObject> => {
         try {
+          if (action.startsWith('remote.')) { if (authority.localResources !== true) throw new GatewayReadError(403, 'remote_connections_local_only'); if (!this.#localResources) throw new GatewayReadError(503, 'local_resource_unavailable'); return { event: 'webui_response', request_id: request, ok: true, result: await this.#localResources.call(action.slice('remote.'.length), payload) }; }
           const required = mutationExecutionCapability(action, payload); if (required) throw new GatewayReadError(501, `unsupported capability: ${required}`);
           const rename = action === 'settings.model_configuration.update' && (Object.hasOwn(payload, 'new_name') || Object.hasOwn(payload, 'newName')) && stripPythonWhitespace(settingsModelScalar(payload.new_name ?? payload.newName, 'new_name')) !== stripPythonWhitespace(settingsModelScalar(payload.name ?? null, 'name'));
           if (rename) { if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable'); try { return await this.#admission.withPausedIfIdle(() => false, async () => ({ event: 'webui_response', request_id: request, ok: true, result: await this.#settings!.updateModel(payload) })); } catch (error) { if (error instanceof RuntimeBusyError) throw new GatewayReadError(409, error.message); throw error; } }

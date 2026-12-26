@@ -14,10 +14,10 @@ export class GatewayWebUI {
   readonly #retired = new WeakSet<ChatPeer>(); readonly #pending = new Set<Promise<void>>(); #closing: Promise<void> | undefined;
   constructor(owners: { transcription?: GatewayTranscription; chat: GatewayChat; temporary: GatewayTemporaryChats; mutations: GatewayMutations; previews?: GatewayFilePreviews; localAttachments?: GatewayLocalAttachments }) { this.#transcription = owners.transcription; this.#localAttachments = owners.localAttachments; this.#previews = owners.previews; this.#chat = owners.chat; this.#temporary = owners.temporary; this.#mutations = owners.mutations; }
   connect(authenticated: boolean, peer: ChatPeer): void { if (!authenticated) throw new GatewayReadError(403, 'access_denied'); if (this.#closing || this.#retired.has(peer)) throw new GatewayReadError(503, 'WebUI owner is closing'); this.#chat.connect(peer); this.#connections.add(peer); }
-  dispatch(authenticatedWebui: boolean, peer: ChatPeer, client: string, fallback: string, frame: ConfigObject, authority: { localBrowser?: boolean } = {}): Promise<void> {
+  dispatch(authenticatedWebui: boolean, peer: ChatPeer, client: string, fallback: string, frame: ConfigObject, authority: { localResources?: boolean; localBrowser?: boolean } = {}): Promise<void> {
     const task = this.#dispatch(authenticatedWebui, peer, client, fallback, frame, authority); this.#pending.add(task); void task.finally(() => this.#pending.delete(task)).catch(() => {}); return task;
   }
-  async #dispatch(authenticated: boolean, peer: ChatPeer, client: string, fallback: string, frame: ConfigObject, authority: { localBrowser?: boolean }): Promise<void> {
+  async #dispatch(authenticated: boolean, peer: ChatPeer, client: string, fallback: string, frame: ConfigObject, authority: { localResources?: boolean; localBrowser?: boolean }): Promise<void> {
     if (!authenticated) throw new GatewayReadError(403, 'access_denied');
     if (this.#closing || this.#retired.has(peer)) throw new GatewayReadError(503, 'WebUI owner is closing');
     this.#chat.connect(peer); this.#connections.add(peer);

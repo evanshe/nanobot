@@ -1,3 +1,6 @@
+import { localGatewayResources } from './local-browser.ts';
+import type { GatewayLocalResources } from './local-resources.ts';
+import type { GatewayLocalClientAssets } from './local-client-assets.ts';
 import type { GatewaySkillsMarketplace } from './skills-marketplace.ts';
 import type { GatewayAutomations } from './automations.ts';
 import type { GatewayTranscription } from './transcription.ts';
@@ -18,7 +21,7 @@ import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import type { GatewayChat } from './chat.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { marketplace?: GatewaySkillsMarketplace; automations?: GatewayAutomations; transcription?: GatewayTranscription; maximumMessageBytes?: number; secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
+export type GatewayHttpOptions = { localResources?: GatewayLocalResources; localAssets?: GatewayLocalClientAssets; marketplace?: GatewaySkillsMarketplace; automations?: GatewayAutomations; transcription?: GatewayTranscription; maximumMessageBytes?: number; secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -42,6 +45,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   const credentials = new GatewayCredentials({ maximum: options.maximumTokens });
   // The incomplete adapter intentionally cannot declare core, even for a matching package version.
   const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: [] } };
+  await options.localResources?.bindGateway(credentials.gatewayId);
   let url = '', closing = false;
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
     void dispatch(request, response).catch(error => {
@@ -55,6 +59,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   async function dispatch(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (closing) { response.setHeader('Connection', 'close'); jsonResponse(response, 503, { error: 'gateway is closing' }); return; }
     const parsed = new URL(request.url ?? '/', 'http://gateway.invalid');
+    if (await options.localAssets?.serve(request, response, parsed.pathname)) return;
     if (parsed.pathname === '/api/attachments') {
       response.setHeader('Connection', 'close');
       if (request.method !== 'POST') { jsonResponse(response, 405, { error: 'Method not allowed' }); return; }
@@ -94,6 +99,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
       const abort = () => { if (!response.writableEnded) controller.abort(); };
       response.once('close', abort);
       try {
+        if (parsed.pathname === '/api/remote-instances') { if (!localGatewayResources(request)) throw new GatewayReadError(403, 'remote_connections_local_only'); if (!options.localResources) throw new GatewayReadError(503, 'local_resource_unavailable'); if ([...parsed.searchParams.keys()].some(key => key !== 'check') || parsed.searchParams.getAll('check').some(value => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value))) throw new GatewayReadError(400, 'invalid_health_check'); const checks = parsed.searchParams.getAll('check'); jsonResponse(response, 200, await options.localResources.call(checks.length ? 'health' : 'snapshot', { check: checks })); return; }
         if (parsed.pathname === '/api/settings/mcp-oauth/status') throw new GatewayReadError(501, 'unsupported capability: webui.mcp.execution.v1');
         if (parsed.pathname === '/api/webui/automations' || parsed.pathname === '/api/webui/automations/chats' || parsed.pathname === '/api/webui/automations/result') { if (!options.automations) throw new GatewayReadError(503, 'automation service unavailable'); jsonResponse(response, 200, await (parsed.pathname.endsWith('/chats') ? options.automations.chats(parsed.searchParams) : parsed.pathname.endsWith('/result') ? options.automations.result(parsed.searchParams) : options.automations.payload())); return; }
         const automationSession = /^\/api\/sessions\/([^/]+)\/automations$/.exec(parsed.pathname); if (automationSession) { if (!options.automations) throw new GatewayReadError(503, 'automation service unavailable'); let key: string; try { key = decodeURIComponent(automationSession[1]); } catch { throw new GatewayReadError(400, 'invalid session key'); } jsonResponse(response, 200, await options.automations.payload(key)); return; }

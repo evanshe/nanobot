@@ -1,4 +1,4 @@
-import { localGatewayBrowser } from '../src/gateway/local-browser.ts';
+import { localGatewayBrowser, localGatewayResources } from '../src/gateway/local-browser.ts';
 /** Test-only WebUI transport: authenticates real credentials and composes internal owners. */
 import { createServer, request as proxyRequest } from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -26,7 +26,7 @@ export async function startInternalWebUIBridge(runtime: Awaited<ReturnType<typeo
       connection.on('error', () => {}); const fallback = randomUUID(), peer: ChatPeer = { send(frame) { if (connection.readyState === WebSocket.OPEN) { if (connection.bufferedAmount > 2 * 1024 * 1024) connection.terminate(); else connection.send(JSON.stringify(frame)); } } };
       runtime.internal.webui.connect(true, peer); const upload = runtime.internal.attachments.issue(peer); peer.send({ event: 'ready', chat_id: fallback, client_id: 'internal-webui-fixture', upload, ...(protocol.length ? { terminal: runtime.gateway.identity } : {}) });
       connection.on('message', (bytes, binary) => { if (binary) { connection.close(1003); return; } let frame: unknown; try { frame = JSON.parse(bytes.toString()); } catch { peer.send({ event: 'error', detail: 'invalid JSON envelope' }); return; } if (!object(frame)) { peer.send({ event: 'error', detail: 'invalid JSON envelope' }); return; }
-        void runtime.internal.webui.dispatch(true, peer, 'internal-webui-fixture', fallback, frame, { localBrowser: localGatewayBrowser(request) }).catch(error => peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'internal WebUI failed', ...(typeof frame.request_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(frame.request_id) ? { request_id: frame.request_id } : {}), ...(typeof frame.turn_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(frame.turn_id) ? { turn_id: frame.turn_id } : {}) }));
+        void runtime.internal.webui.dispatch(true, peer, 'internal-webui-fixture', fallback, frame, { localBrowser: localGatewayBrowser(request), localResources: localGatewayResources(request) }).catch(error => peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'internal WebUI failed', ...(typeof frame.request_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(frame.request_id) ? { request_id: frame.request_id } : {}), ...(typeof frame.turn_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(frame.turn_id) ? { turn_id: frame.turn_id } : {}) }));
       });
       connection.once('close', () => { const task = Promise.all([runtime.internal.webui.disconnect(peer), runtime.internal.attachments.revoke(peer)]).then(() => {}); disconnects.add(task); void task.finally(() => disconnects.delete(task)).catch(() => {}); });
     });

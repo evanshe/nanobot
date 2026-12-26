@@ -42,7 +42,7 @@ from nanobot.webui.remote_ssh import (
 
 _MAX_BYTES = 64 * 1024 * 1024
 _MAX_CAPABILITIES = 10000
-_MEDIA_PATH = r"/api/media/[A-Za-z0-9_-]{22}/[A-Za-z0-9_-]+"
+_MEDIA_PATH = r"/api/media/(?:[A-Za-z0-9_-]{22}/[A-Za-z0-9_-]+|local/[A-Za-z0-9_-]+)"
 # Consume absolute URLs unchanged before matching gateway-relative media paths.
 # An external site's similarly named route is not this proxy's capability.
 _MEDIA = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^\s<>\"'`()]+|"

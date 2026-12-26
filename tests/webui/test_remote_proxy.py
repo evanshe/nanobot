@@ -402,6 +402,18 @@ async def test_signed_media_wrapped_over_http_and_websocket_and_range_preserved(
     assert (await remote.client.get(remote.proxy.origin + MEDIA)).status_code == 401
 
 
+@pytest.mark.parametrize("path", ["/api/media/local/synthetic_NodeOpaque-123", MEDIA])
+async def test_source_proxy_wraps_each_same_release_runtime_media_family(remote, path):
+    wrapped = remote.proxy._rewrite({"url": path, "markdown": f"![owned]({path})"})
+    assert wrapped["url"].startswith("/api/media/local/")
+    assert wrapped["url"] != path
+    assert remote.proxy._remote_media(wrapped["url"]) == path
+    assert wrapped["markdown"] == f"![owned]({wrapped['url']})"
+    remote.proxy._media_cache.clear()
+    assert remote.proxy._remote_media(wrapped["url"]) == path
+    assert remote.proxy._rewrite("https://outside.invalid" + path) == "https://outside.invalid" + path
+
+
 async def test_http_and_websocket_redirects_cannot_disclose_credentials(remote):
     response = await remote.client.get(remote.proxy.origin + "/redirect")
     assert response.status_code == 404
