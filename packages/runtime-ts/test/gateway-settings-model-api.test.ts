@@ -47,7 +47,7 @@ test('model API preview matches Python routing without loading accounts, calling
       const issued = await (await fetch(gateway.url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic-api-preview' } })).json() as { api_token: string; token: string }; assert.equal((await fetch(endpoint, { headers: { Authorization: `Bearer ${issued.token}` } })).status, 401);
       const headers = { Authorization: `Bearer ${issued.api_token}` }, response = await fetch(endpoint, { headers }); assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store'); assert.deepEqual(await response.json(), await settings.modelApi(new URLSearchParams({ model: 'gpt-5.4', provider: 'openai' }))); assert.equal((await fetch(endpoint, { method: 'POST', headers })).status, 405);
       assert.equal((await fetch(gateway.url + '/api/settings/model-api?model=' + 'x'.repeat(4097), { headers })).status, 413);
-      const unsupported = await fetch(gateway.url + '/api/settings/model-api?model=synthetic-model&provider=github_copilot', { headers }); assert.equal(unsupported.status, 501); assert.equal((await settings.read()).model_api_resolution_supported, false); assert.deepEqual(gateway.identity.webui.capabilities, []);
+      const unsupported = await fetch(gateway.url + '/api/settings/model-api?model=synthetic-model&provider=github_copilot', { headers }); assert.equal(unsupported.status, 501); assert.equal((await settings.read()).model_api_resolution_supported, true); assert.deepEqual(gateway.identity.webui.capabilities, []);
     } finally { await gateway.close(); }
     t.diagnostic(`${cases.length} actual Python model API responses compared`);
   } finally { await rm(directory, { recursive: true, force: true }); }

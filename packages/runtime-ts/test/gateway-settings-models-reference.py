@@ -13,6 +13,6 @@ with patch.dict(os.environ, {}, clear=True):
     config = load_config(Path(args["path"]))
     result = model_settings_payload(config, oauth_status=lambda _spec: {"configured": False, "account": None, "expires_at": None, "login_supported": False})
 # Those operation owners are not implemented by TS; metadata cannot advertise them.
-for flag in ("model_api_resolution_supported", "provider_api_configuration_supported", "model_request_overrides_supported"):
+for flag in ("model_request_overrides_supported",):
     result[flag] = False
 print(json.dumps(result))

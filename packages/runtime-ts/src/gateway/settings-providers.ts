@@ -1,3 +1,4 @@
+import { settingsRequestObject as structured, restoreSettingsRequest as restore, parseSettingsApi } from './settings-request.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { Configuration } from '../config/index.ts';
 import type { ConfigData, ProviderConfig } from '../config/index.ts';
@@ -5,7 +6,7 @@ import { decode, object, DecodeError } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import { normalizeProxy, validateConfig } from '../config/normalize.ts';
 import { stripPythonWhitespace } from '../agent/skills.ts';
-import { settingsCatalog, settingsProviderSpec, settingsProviderConnection, settingsRequestKeyIsSecret, redactSettingsRequest } from './settings-provider-metadata.ts';
+import { settingsCatalog, settingsProviderSpec, settingsProviderConnection, redactSettingsRequest } from './settings-provider-metadata.ts';
 import type { SettingsProviderSpec } from './settings-provider-metadata.ts';
 import { settingsConnectionSpec, settingsDynamicSpec, settingsDynamicConnections } from './settings-models.ts';
 import folding from './casefold.json' with { type: 'json' };
@@ -14,14 +15,6 @@ const foldTable: Readonly<Record<string, string>> = folding;
 const fold = (value: string) => [...stripPythonWhitespace(value)].map(char => foldTable[char] ?? char).join('');
 const fields = { api_key: 'apiKey', api_base: 'apiBase', thinking_style: 'thinkingStyle', region: 'region', profile: 'profile', display_name: 'displayName', use_proxy: 'useProxy', extra_headers: 'extraHeaders', extra_body: 'extraBody', extra_query: 'extraQuery', api: 'api' } as const;
 function scalar(value: Json, field: string): string { if (value === null) return ''; if (typeof value !== 'string') throw new GatewayReadError(400, `${field} must be a string`); return stripPythonWhitespace(value); }
-function structured(value: Json, field: string): ConfigObject | null { if (value === null || typeof value === 'string' && !stripPythonWhitespace(value)) return null; let result: unknown = value; if (typeof value === 'string') { try { result = JSON.parse(value); } catch { throw new GatewayReadError(400, `${field} must be a JSON object`); } } if (!object(result)) throw new GatewayReadError(400, `${field} must be a JSON object`); return Object.keys(result).length ? result : null; }
-function restore(submitted: Json, current: Json | undefined, secret = false, depth = 0): Json {
-  if (depth > 64) throw new GatewayReadError(413, 'request settings nesting is too deep');
-  if (secret && submitted === settingsCatalog.redacted_secret) return current ?? null;
-  if (Array.isArray(submitted)) return submitted.map((item, index) => restore(item, Array.isArray(current) ? current[index] : undefined, false, depth + 1));
-  if (object(submitted)) return Object.fromEntries(Object.entries(submitted).map(([key, item]) => [key, restore(item, object(current) && Object.hasOwn(current, key) ? current[key] : undefined, settingsRequestKeyIsSecret(key), depth + 1)]));
-  return submitted;
-}
 function resolve(config: Configuration, name: string): { key: string; spec: SettingsProviderSpec; connection: ProviderConfig } | null {
   const known = settingsProviderSpec(name), connection = known ? settingsProviderConnection(config, known.name) : null;
   if (known && connection) return { key: known.config_key, spec: settingsConnectionSpec(known, connection), connection };
@@ -51,7 +44,7 @@ export function applySettingsProvider(config: Configuration, action: 'create' | 
     const key = Object.hasOwn(payload, snake) ? snake : Object.hasOwn(payload, camel) ? camel : null; if (key === null) continue; const value = payload[key];
     if (['extra_headers', 'extra_body', 'extra_query'].includes(snake)) { const parsed = structured(value, snake); if (target) updates[camel] = restore(parsed, (target.connection as unknown as ConfigObject)[camel]); else { redactSettingsRequest(parsed); updates[camel] = parsed; } }
     else if (snake === 'use_proxy') { const text = typeof value === 'boolean' ? String(value) : typeof value === 'string' ? stripPythonWhitespace(value).toLowerCase() : ''; if (!['true', 'false', '1', '0', 'yes', 'no'].includes(text)) throw new GatewayReadError(400, 'use_proxy must be a boolean'); updates[camel] = ['true', '1', 'yes'].includes(text); }
-    else if (snake === 'api') { let api: unknown = value; if (typeof value === 'string') { try { api = value ? JSON.parse(value) : null; } catch { throw new GatewayReadError(400, 'api must declare supportedApis and a preferredApi from that list'); } } if (!isDeepStrictEqual(api, target?.connection.api ?? null)) throw new GatewayReadError(501, 'provider API declaration changes are not implemented'); updates.api = target?.connection.api ?? null; }
+    else if (snake === 'api') updates.api = parseSettingsApi(value, 'provider') as unknown as Json;
     else updates[camel] = scalar(value, snake) || null;
   }
   if (target?.spec.is_oauth && (!Array.isArray(target.spec.row_template.advanced_fields) || !target.spec.row_template.advanced_fields.includes('use_proxy'))) throw new GatewayReadError(400, 'unknown provider');
@@ -76,4 +69,4 @@ export function applySettingsProvider(config: Configuration, action: 'create' | 
 
 export const resolveSettingsProvider = resolve;
 
-export { structured as settingsRequestObject, restore as restoreSettingsRequest };
+export { settingsRequestObject, restoreSettingsRequest } from './settings-request.ts';

@@ -1,3 +1,4 @@
+import { parseSettingsApi as parseSettingsModelApi } from './settings-request.ts';
 import { settingsModelName, settingsModelNameFold } from './settings-model-names.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { Configuration } from '../config/index.ts';
@@ -17,7 +18,7 @@ function positive(value: Json, field: string): number { const raw = digits(strip
 function temperature(value: Json): number { const raw = digits(stripPythonWhitespace(text(value, 'temperature'))).replace(/(?<=\d)_(?=\d)/g, ''); if (!/^[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?|nan)$/i.test(raw)) throw new GatewayReadError(400, 'temperature must be a number'); const number = Number(raw); if (!Number.isFinite(number) || number < 0 || number > 2) throw new GatewayReadError(400, 'temperature must be between 0 and 2'); return number; }
 function boolean(value: Json, field: string): boolean { const raw = stripPythonWhitespace(text(value, field)).toLowerCase(); if (!['true', 'false', 'yes', 'no', '1', '0'].includes(raw)) throw new GatewayReadError(400, `${field} must be boolean`); return ['true', 'yes', '1'].includes(raw); }
 function requestObject(value: Json, field: string): ConfigObject | null { if (value === null || typeof value === 'string' && !stripPythonWhitespace(value)) return null; let parsed: unknown = value; if (typeof value === 'string') { try { parsed = JSON.parse(value); } catch { throw new GatewayReadError(400, `${field} must be a JSON object`); } } if (!object(parsed)) throw new GatewayReadError(400, `${field} must be a JSON object`); return Object.keys(parsed).length ? parsed : null; }
-export function parseSettingsModelApi(value: Json): ConfigData['agents']['defaults']['api'] { let api = value; if (typeof api === 'string') { try { api = api ? JSON.parse(api) : null; } catch { throw new GatewayReadError(400, 'api must declare supportedApis and a preferredApi from that list'); } } if (api === null) return null; try { return decode(api, { $ref: '#/$defs/ModelAPIConfig' }) as ConfigData['agents']['defaults']['api']; } catch (error) { if (!(error instanceof DecodeError)) throw error; throw new GatewayReadError(400, 'api must declare supportedApis and a preferredApi from that list'); } }
+export { parseSettingsApi as parseSettingsModelApi } from './settings-request.ts';
 export const settingsModelScalar = text;
 export const settingsModelPositive = positive;
 /** Current-key preset edits; cross-session key renaming remains an explicit separate owner. */
