@@ -41,6 +41,8 @@ export class GatewayWorkspaces {
     const scope = await buildWorkspaceScope(this.#defaults.defaultWorkspace, mode, { ...this.#defaults, sourceChannel: 'websocket' }), host = system();
     return { schema_version: 1, default_access_mode: state.default_access_mode, default_scope: scope.payload(), host: { name: host.host, platform: host.platform }, favorite_projects: directories(state.favorite_projects), recent_projects: directories(state.recent_projects), controls: { can_change_project: true, can_browse_directories: true, can_resolve_project: true, can_manage_favorites: true } };
   }); }
+  defaultRestrictToWorkspace(): Promise<boolean> { return this.#serial(async () => { const state = await this.#read(); return state.default_access_mode === 'full' ? false : this.#defaults.defaultRestrictToWorkspace; }); }
+  setDefaultAccessMode(mode: 'default' | 'full'): Promise<void> { return this.#serial(async () => { const state = await this.#read(); if (state.default_access_mode !== mode) { state.default_access_mode = mode; await this.#write(state); } }); }
   resolveProject(payload: ConfigObject): Promise<ConfigObject> { return this.#serial(async () => {
     if (Object.keys(payload).some(key => key !== 'path') || typeof payload.path !== 'string' || !payload.path.trim()) throw new GatewayReadError(400, 'project_path must be a nonempty string');
     const scope = await validateWorkspaceScopePayload({ project_path: payload.path.trim(), access_mode: 'restricted' }, this.#defaults), state = await this.#read();

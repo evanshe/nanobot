@@ -22,10 +22,11 @@ function canonical(value: Json): Json {
 /** Internal trusted-WebUI request owner; deliberately not wired to the incomplete listener. */
 export class GatewayMutations {
   readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #workspaces?: GatewayWorkspaces; readonly #skills?: GatewaySkills; readonly #hasAutomations: (key: string) => Promise<boolean>;
+  readonly #onSidebarUpdated?: (state: ConfigObject) => void;
   readonly #operations = new Map<string, Operation>();
   readonly #starPrompt?: GatewayStarPrompt; readonly #settings?: GatewaySettings;
   readonly #now: () => number;
-  constructor(chat: GatewayChat, options: { admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
+  constructor(chat: GatewayChat, options: { onSidebarUpdated?: (state: ConfigObject) => void; admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#onSidebarUpdated = options.onSidebarUpdated; this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
   async request(trustedWebui: boolean, envelope: ConfigObject, authority: { localBrowser?: boolean; peer?: object } = {}): Promise<ConfigObject> {
     const request = envelope.request_id;
     if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
@@ -53,6 +54,10 @@ export class GatewayMutations {
           if (action === 'background.style') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateBackgroundStyle(payload) };
+          }
+          if (action === 'settings.network_safety.update') {
+            if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
+            return { event: 'webui_response', request_id: request, ok: true, result: await this.#settings.updateNetworkSafety(payload) };
           }
           if (action === 'settings.transcription.update') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
@@ -105,9 +110,7 @@ export class GatewayMutations {
             return { event: 'webui_response', request_id: request, ok: true, result };
           }
           if (action === 'sidebar.update') {
-            if (!this.#sidebar) throw new GatewayReadError(503, 'sidebar owner unavailable');
-            if (Object.keys(payload).some(key => key !== 'state') || !object(payload.state)) throw new GatewayReadError(400, 'state must be an object');
-            return { event: 'webui_response', request_id: request, ok: true, result: await this.#sidebar.write(payload.state) };
+            return { event: 'webui_response', request_id: request, ok: true, result: await this.#writeSidebar(payload) };
           }
           if (action !== 'session.delete') throw new GatewayReadError(501, 'WebUI mutation is not implemented');
           if (Object.keys(payload).some(key => !['key', 'delete_automations'].includes(key)) || typeof payload.key !== 'string' || !payload.key.trim()) throw new GatewayReadError(400, 'invalid session delete request');
@@ -122,5 +125,11 @@ export class GatewayMutations {
     }
     return structuredClone(await operation.task);
   }
+  async #writeSidebar(payload: ConfigObject): Promise<ConfigObject> {
+    if (!this.#sidebar) throw new GatewayReadError(503, 'sidebar owner unavailable');
+    if (Object.keys(payload).some(key => key !== 'state') || !object(payload.state)) throw new GatewayReadError(400, 'state must be an object');
+    const state = await this.#sidebar.write(payload.state); this.#onSidebarUpdated?.(state); return state;
+  }
+  setSidebarState(state: ConfigObject): Promise<ConfigObject> { return this.#admission.withActivity(() => this.#writeSidebar({ state })); }
   async drain(): Promise<void> { await Promise.all([...this.#operations.values()].map(operation => operation.task)); }
 }

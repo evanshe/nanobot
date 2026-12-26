@@ -1,3 +1,4 @@
+import { updateNetworkSafetySettings } from './settings-network-safety.ts';
 import { updateTranscriptionSettings } from './settings-transcription.ts';
 import { GatewayBackground } from './background.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -66,6 +67,10 @@ export class GatewaySettings {
     return new GatewayRuntimeSettings(this.#configuration).updateAndProject(payload.values, { localBrowser: authority.localBrowser === true, validateChange(before, after) {
       for (const [field, value] of Object.entries(after)) if (!developmentRuntimeFields.has(field) && !isDeepStrictEqual(value, before[field])) throw new GatewayReadError(501, `development runtime change is not implemented: ${field}`);
     } }, config => this.project(config));
+  }
+  updateNetworkSafety(payload: ConfigObject): Promise<ConfigObject> {
+    if (!this.#workspaces) return Promise.reject(new GatewayReadError(503, 'workspace owner unavailable'));
+    return this.#configuration.run(async current => { const change = updateNetworkSafetySettings(current, payload); if (change.changed) await saveConfig(change.next); if (change.defaultAccessMode !== undefined) await this.#workspaces!.setDefaultAccessMode(change.defaultAccessMode); return this.project(change.next); });
   }
   updateTranscription(payload: ConfigObject): Promise<ConfigObject> {
     if (!this.#liveTranscription) return Promise.reject(new GatewayReadError(501, 'transcription settings owner unavailable'));

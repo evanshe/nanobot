@@ -59,12 +59,12 @@ export class GatewayChat {
   readonly #activeTurns = new Map<string, string>(); readonly #active = new Map<string, Promise<void>>(); readonly #turnControllers = new Map<string, AbortController>();
   readonly #pump: Promise<void>; readonly #controller = new AbortController();
   readonly #localAttachments?: GatewayLocalAttachments; readonly #uploads?: GatewayAttachments; readonly #media?: GatewayMedia; readonly #streaming: boolean; readonly #streams = new Map<string, StreamTurn>();
-  readonly #workspaceDefaults?: WorkspaceDefaults; readonly #draftScopes = new Map<string, ConfigObject | undefined>();
+  readonly #webuiDefaultRestriction?: () => Promise<boolean>; readonly #workspaceDefaults?: WorkspaceDefaults; readonly #draftScopes = new Map<string, ConfigObject | undefined>();
   readonly #barriers = new Map<string, () => void>(); readonly #detachModelEvents: () => void;
   #closed = false;
-  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { localAttachments?: GatewayLocalAttachments; sessionCommands?: GatewaySessionCommands; statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; helpCommands?: GatewayHelpCommands; sessionAccess?: GatewaySessionAccess; modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
+  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { webuiDefaultRestriction?: () => Promise<boolean>; localAttachments?: GatewayLocalAttachments; sessionCommands?: GatewaySessionCommands; statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; helpCommands?: GatewayHelpCommands; sessionAccess?: GatewaySessionAccess; modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
     this.#localAttachments = options.localAttachments; this.#sessionCommands = options.sessionCommands; this.#statusCommands = options.statusCommands; this.#helpCommands = options.helpCommands; this.#sessionAccess = options.sessionAccess; this.#modelCommands = options.modelCommands; this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
-    this.#workspaceDefaults = options.workspaceDefaults ? { ...options.workspaceDefaults, environment: { ...options.workspaceDefaults.environment } } : undefined;
+    this.#webuiDefaultRestriction = options.webuiDefaultRestriction; this.#workspaceDefaults = options.workspaceDefaults ? { ...options.workspaceDefaults, environment: { ...options.workspaceDefaults.environment } } : undefined;
     this.#detachPendingWork = bus.admission.registerPendingWork(() => this.#operations.size > 0);
     // This dedicated bus has one channel adapter; temporary streams share its outbound projection.
     const detachAdmission = bus.on('turn_runtime_admitted', event => {
@@ -158,13 +158,13 @@ export class GatewayChat {
   connect(peer: ChatPeer): void { if (this.#closed || this.#retired.has(peer)) throw new GatewayReadError(503, 'gateway chat connection is closed'); this.#connections.add(peer); }
   attach(peer: ChatPeer, chat: string): void { this.connect(peer); const peers = this.#subscribers.get(chat) ?? new Set(); peers.add(peer); this.#subscribers.set(chat, peers); }
   detach(peer: ChatPeer): void { this.#retired.add(peer); this.#connections.delete(peer); for (const query of this.#priority.values()) if (query.peer === peer) query.controller.abort(new AgentLoopCancellation('Status owner disconnected', false)); for (const [chat, peers] of this.#subscribers) { peers.delete(peer); if (!peers.size) this.#subscribers.delete(chat); } }
-  notifyModelReferences(keys: readonly string[]): void { for (const key of keys) { if (!websocketSessionKey(key)) continue; const chat = key.slice('websocket:'.length); for (const peer of this.#subscribers.get(chat) ?? []) { try { peer.send({ event: 'session_updated', chat_id: chat, scope: 'metadata' }); } catch { this.detach(peer); } } } }
+  notifyModelReferences(keys: readonly string[]): void { for (const key of keys) if (websocketSessionKey(key)) this.#sessionUpdated(key.slice('websocket:'.length), 'metadata'); }
   #broadcast(chat: string, frame: ConfigObject, origin?: ChatPeer): void { for (const peer of this.#subscribers.get(chat) ?? []) if (peer !== origin) { try { peer.send({ ...frame, chat_id: chat }); } catch { this.detach(peer); } } }
   async #workspaceScope(raw: unknown, canChangeProject = false): Promise<WorkspaceScope | null> {
     const defaults = this.#workspaceDefaults;
     if (!defaults) { if (raw !== undefined) throw new GatewayWorkspaceError(501, 'chat workspace selection is not implemented'); return null; }
     try {
-      const expected = await defaultWorkspaceScope(defaults.defaultWorkspace, defaults.defaultRestrictToWorkspace, defaults), selected = await validateWorkspaceScopePayload(raw, defaults);
+      const expected = await defaultWorkspaceScope(defaults.defaultWorkspace, defaults.defaultRestrictToWorkspace, defaults), selected = await validateWorkspaceScopePayload(raw, canChangeProject && this.#webuiDefaultRestriction ? { ...defaults, defaultRestrictToWorkspace: await this.#webuiDefaultRestriction() } : defaults);
       const expanded = selected.accessMode !== expected.accessMode || selected.projectPath !== expected.projectPath && (!expected.restrictToWorkspace || !await isPathWithin(selected.projectPath, expected.projectPath, defaults));
       if (expanded && !defaults.authorizeProject) throw new GatewayReadError(501, 'only restricted projects within the configured development workspace are implemented');
       if (expanded && !canChangeProject) throw new GatewayReadError(403, 'project selection is unavailable for this connection');
@@ -191,7 +191,7 @@ export class GatewayChat {
       const scope = await this.#workspaceScope(value.workspace_scope, authenticatedWebui); if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
       if (this.#draftScopes.size >= 256) throw new GatewayReadError(503, 'staged chat capacity exceeded');
       const chat = randomUUID(); this.#draftScopes.set(chat, scope?.metadata());
-      this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat, ...(request === undefined ? {} : { request_id: request }) }); return;
+      this.attach(peer, chat); peer.send({ event: 'attached', chat_id: chat, ...(request === undefined ? {} : { request_id: request }) }); if (scope) peer.send({ event: 'session_updated', chat_id: chat, scope: 'metadata', workspace_scope: scope.payload() }); return;
     }
     if (type === 'fork_chat') {
       const request = value.request_id;
@@ -245,7 +245,7 @@ export class GatewayChat {
           if (current?.projectPath !== scope.projectPath) throw new GatewayWorkspaceError(409, 'project_locked');
           await this.#state.updateMetadata(key, { workspace_scope: scope.metadata() }, { expectedGeneration: header.generation }); await this.#media?.revokeSession(key);
         } else { if (!this.#draftScopes.has(chat) && this.#draftScopes.size >= 256) throw new GatewayReadError(503, 'staged chat capacity exceeded'); this.#draftScopes.delete(chat); this.#draftScopes.set(chat, scope.metadata()); }
-        this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' }, peer);
+        this.#sessionUpdated(chat, 'metadata');
         peer.send({ event: 'session_updated', chat_id: chat, scope: 'metadata', workspace_scope: scope.payload() }); return;
       } finally { this.#controls.delete(chat); release(); }
     }
@@ -442,10 +442,10 @@ export class GatewayChat {
     if (this.#connections.has(peer)) this.attach(peer, chat);
     const display = await commitCommandDisplay(this.#state, session, prepared, content, turn, signal, { recordExchange: !hidden, sessionMentions: mentions, inputRecorded: input !== null, canonicalContent: normalized.content, canonicalMedia: normalized.media }); this.#draftScopes.delete(chat);
     if (signal.aborted || this.#closed) return;
-    if (!existing) this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' });
+    if (!existing) this.#sessionUpdated(chat, 'metadata');
     peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false, ...(input?.mediaUrls.length ? { media_urls: input.mediaUrls } : {}) });
     if (!hidden) this.#broadcast(chat, { event: 'user_message', text: content, input_id: `user:${turn}`, turn_id: turn, starts_turn: false, ...(mentions.length ? { session_mentions: mentions } : {}), ...(input?.mediaUrls.length ? { media_urls: input.mediaUrls } : {}) }, peer);
-    this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); if (hidden) this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' }); else this.#sessionUpdated(chat, 'thread');
+    this.#broadcast(chat, display.reply); this.#broadcast(chat, display.end); if (hidden) this.#sessionUpdated(chat, 'metadata'); else this.#sessionUpdated(chat, 'thread');
   }
   async #prepareChatInput(peer: ChatPeer, chat: string, key: string, turn: string, content: string, attachments: readonly ChatAttachment[], signal: AbortSignal, requestedScope: WorkspaceScope | null | undefined, presentation: ChatPresentation, recordInput = true): Promise<PreparedChatInput> {
     const { authenticatedWebui } = presentation;
