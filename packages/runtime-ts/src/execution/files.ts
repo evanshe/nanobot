@@ -10,6 +10,7 @@ export type { FileSnapshot } from './file-handles.ts';
 export { FileSearch } from './search-files.ts';
 export type { SearchBytes, SearchEntry, SearchBytesReader } from './search-files.ts';
 const exclusions = new AsyncLocalStorage<{ all: readonly string[]; writes: readonly string[] }>();
+export function currentFileExclusions(): Readonly<{ all: readonly string[]; writes: readonly string[] }> { const current = exclusions.getStore(); return { all: [...current?.all ?? []], writes: [...current?.writes ?? []] }; }
 const within = (path: string, root: string) => { const suffix = relative(root, path); return !suffix || suffix !== '..' && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix); };
 export async function withFileExclusions<T>(paths: readonly string[], operation: () => T | Promise<T>, options: { writesOnly?: boolean } = {}): Promise<T> {
   const current = exclusions.getStore() ?? { all: [], writes: [] }, resolved = await Promise.all(paths.map(path => resolvePolicyPath(path)));

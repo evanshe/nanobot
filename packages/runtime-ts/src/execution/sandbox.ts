@@ -40,6 +40,7 @@ export interface SandboxOptions {
   readOnlyBinds?: readonly string[];
   writableBinds?: readonly string[];
   environment?: NodeJS.ProcessEnv;
+  excludedReadPaths?: readonly string[]; readOnlyPaths?: readonly string[];
 }
 const quoteShell = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const quoteSbpl = (value: string) => JSON.stringify(value);
@@ -67,12 +68,21 @@ export async function buildSandboxArgv(command: string, options: SandboxOptions)
   const cwd = await isPathWithin(requestedCwd, ws) ? requestedCwd : ws;
   const ro = await normalizeBinds(options.readOnlyBinds ?? [], ws, options.environment ?? process.env);
   const rw = await normalizeBinds(options.writableBinds ?? [], ws, options.environment ?? process.env);
+  const excludedReads = await Promise.all((options.excludedReadPaths ?? []).map(path => resolvePolicyPath(path))), readOnly = await Promise.all((options.readOnlyPaths ?? []).map(path => resolvePolicyPath(path)));
+  const readOnlyFiles: string[] = []; for (const path of readOnly) { let permitted = await isPathWithin(path, ws); for (const root of [...ro, ...rw]) if (await isPathWithin(path, root)) permitted = true; if (permitted) readOnlyFiles.push(path); }
   const executable = await resolveSandboxLauncher(options.backend, options.launcher, [ws, ...rw]);
   if (options.backend === 'bwrap') {
     const optional = ['/bin', '/lib', '/lib64', '/etc/alternatives', '/etc/ssl/certs', '/etc/pki/tls/certs', '/etc/pki/ca-trust', '/etc/crypto-policies', '/etc/resolv.conf', '/etc/ld.so.cache'];
+    const masks: string[] = [], parents = new Set<string>(), visibleRoots = [ws, media, ...ro, ...rw, '/usr', ...optional];
+    const included = async (path: string, roots: readonly string[]) => { for (const root of roots) if (await isPathWithin(path, root)) return true; return false; };
+    const inspect = async (path: string) => { try { return await stat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; return null; } };
+    const protectMissing = async (path: string) => { if (!await included(path, [ws, ...rw])) return; let parent = dirname(path); while (!await inspect(parent) && dirname(parent) !== parent) parent = dirname(parent); if (await included(parent, [ws, ...rw])) parents.add(parent); };
+    for (const path of excludedReads) { if (!await included(path, visibleRoots)) continue; const info = await inspect(path); if (!info) { await protectMissing(path); continue; } masks.push(...(info.isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path])); }
+    for (const path of readOnlyFiles) { const info = await inspect(path); if (!info) { await protectMissing(path); continue; } masks.push('--ro-bind', path, path); }
+    const parentMasks = [...parents].flatMap(path => ['--ro-bind', path, path]);
     return [executable, '--unshare-pid', '--new-session', '--die-with-parent', '--setenv', 'HOME', ws, '--ro-bind', '/usr', '/usr',
       ...optional.flatMap(path => ['--ro-bind-try', path, path]), '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', dirname(ws), '--dir', ws, '--bind', ws, ws, '--ro-bind-try', media, media,
-      ...ro.flatMap(path => ['--ro-bind-try', path, path]), ...rw.flatMap(path => ['--bind-try', path, path]), '--chdir', cwd, '--', 'sh', '-c', command];
+      ...ro.flatMap(path => ['--ro-bind-try', path, path]), ...rw.flatMap(path => ['--bind-try', path, path]), ...parentMasks, ...masks, '--chdir', cwd, '--', 'sh', '-c', command];
   }
   const systemSubpaths = ['/usr', '/bin', '/sbin', '/dev', '/System', '/Library/Developer/CommandLineTools', '/private/etc/ssl', '/private/var/db/dyld', '/private/var/db/timezone'];
   const systemLiterals = ['/private/etc/hosts', '/private/etc/services', '/private/etc/protocols', '/private/etc/gitconfig', '/etc/gitconfig', '/private/var/run/resolv.conf', '/private/var/select/sh', '/private/var/select/developer_dir', '/private/var/db/xcode_select_link', '/var/select/developer_dir', '/var/db/xcode_select_link'];
@@ -91,5 +101,7 @@ export async function buildSandboxArgv(command: string, options: SandboxOptions)
   }
   const protectedAncestors = ancestors(protectedRoots);
   if (protectedAncestors.length) rules.push(`(deny file-write-unlink ${literals(protectedAncestors)})`);
+  if (excludedReads.length) rules.push(`(deny file-read* file-write* ${subpaths(excludedReads)})`);
+  if (readOnlyFiles.length) rules.push(`(deny file-write* ${subpaths(readOnlyFiles)})`);
   return [executable, '-p', rules.join('\n'), '/usr/bin/env', `HOME=${ws}`, `TMPDIR=${ws}`, 'sh', '-c', `cd ${quoteShell(cwd)} || exit\n${command}`];
 }

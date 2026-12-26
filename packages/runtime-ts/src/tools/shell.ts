@@ -1,3 +1,4 @@
+import { currentFileExclusions } from '../execution/files.ts';
 import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, delimiter, isAbsolute, join } from 'node:path';
@@ -136,7 +137,9 @@ export function createShellTool(options: ShellToolOptions): RuntimeTool {
       for (const key of options.allowedEnvKeys ?? []) if (host[key] !== undefined) environment[key] = host[key];
       const shell = await shellExecutable((args.shell as string | undefined) ?? 'bash', host);
       const launch = [shell, ...args.login && ['bash', 'zsh'].includes(basename(shell)) ? ['-l'] : [], '-c', args.command as string];
-      const argv = options.sandbox ? await buildSandboxArgv(launch.map(quote).join(' '), { backend: options.sandbox, workspace, cwd, mediaDirectory: options.mediaDirectory, launcher: options.sandboxLauncher, readOnlyBinds: options.readOnlyBinds, writableBinds: options.writableBinds, environment: host }) : launch;
+      const exclusions = currentFileExclusions();
+      if (!options.sandbox && (exclusions.all.length || exclusions.writes.length)) throw new WorkspaceBoundaryError('This session requires process-level file exclusions');
+      const argv = options.sandbox ? await buildSandboxArgv(launch.map(quote).join(' '), { backend: options.sandbox, workspace, cwd, mediaDirectory: options.mediaDirectory, launcher: options.sandboxLauncher, readOnlyBinds: options.readOnlyBinds, writableBinds: options.writableBinds, environment: host, excludedReadPaths: exclusions.all, readOnlyPaths: exclusions.writes }) : launch;
       const runtime = (args.max_runtime ?? args.timeout ?? options.maxRuntimeSeconds ?? 3600) as number;
       const result = await supervisor.run(argv, { cwd: options.sandbox ? workspace : cwd, env: environment, signal, ...(runtime ? { timeoutMs: runtime * 1000 } : {}) });
       return { status: result.code === 0 ? 'ok' : 'error', content: `${result.stdout.toString()}${result.stderr.length ? `\nSTDERR:\n${result.stderr}` : ''}\nExit code: ${result.code ?? result.signal}\n` };
