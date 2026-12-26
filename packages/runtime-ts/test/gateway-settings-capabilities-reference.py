@@ -13,5 +13,4 @@ with patch.dict(os.environ, args["environment"], clear=True):
     config = load_config(Path(args["path"]))
     value = capability_settings_payload(config, oauth_status=lambda _spec: {"configured": False, "account": None, "expires_at": None, "login_supported": False})
 # TS has no image settings mutation/adapter owner yet; do not advertise that operation.
-value["image_generation"]["request_overrides_supported"] = False
 print(json.dumps(value))

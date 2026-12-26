@@ -14,5 +14,4 @@ result.pop("environment")
 result["advanced"].pop("exec_sandbox_status")
 for flag in ("model_api_resolution_supported", "provider_api_configuration_supported", "model_request_overrides_supported"):
     result[flag] = False
-result["image_generation"]["request_overrides_supported"] = False
 print(json.dumps(result))

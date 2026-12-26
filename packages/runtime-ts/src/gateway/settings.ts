@@ -1,3 +1,4 @@
+import { updateServiceSettings } from './settings-services.ts';
 import type { GatewayUsageLedger } from './usage-ledger.ts';
 import { updateNetworkSafetySettings } from './settings-network-safety.ts';
 import { updateTranscriptionSettings } from './settings-transcription.ts';
@@ -73,6 +74,9 @@ export class GatewaySettings {
     return new GatewayRuntimeSettings(this.#configuration).updateAndProject(payload.values, { localBrowser: authority.localBrowser === true, validateChange(before, after) {
       for (const [field, value] of Object.entries(after)) if (!developmentRuntimeFields.has(field) && !isDeepStrictEqual(value, before[field])) throw new GatewayReadError(501, `development runtime change is not implemented: ${field}`);
     } }, config => this.project(config));
+  }
+  updateService(service: 'search' | 'image', payload: ConfigObject): Promise<ConfigObject> {
+    return this.#configuration.run(async current => { const change = updateServiceSettings(current, service, payload), result = await this.project(change.next); if (change.changed) await saveConfig(change.next); return result; });
   }
   updateNetworkSafety(payload: ConfigObject): Promise<ConfigObject> {
     if (!this.#workspaces) return Promise.reject(new GatewayReadError(503, 'workspace owner unavailable'));

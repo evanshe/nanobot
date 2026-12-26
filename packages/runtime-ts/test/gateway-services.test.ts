@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { Configuration } from '@nanobot/runtime';
+import type { ConfigData, ConfigObject } from '@nanobot/runtime';
+import { decode } from '../src/config/decoder.ts';
+import { updateServiceSettings } from '../src/gateway/settings-services.ts';
+import { settingsCatalog } from '../src/gateway/settings-provider-metadata.ts';
+import { settingsCapabilitiesPayload } from '../src/gateway/settings-capabilities.ts';
+import { GatewayReadError } from '../src/gateway/reads.ts';
+const root = fileURLToPath(new URL('../../../', import.meta.url)), base: ConfigObject = { providers: { openai: { apiKey: 'SYNTH_IMAGE_KEY', apiBase: 'http://127.0.0.1:1/v1' } }, tools: { imageGeneration: { enabled: false, provider: 'openai', extraHeaders: { Authorization: 'SYNTH_PRIVATE_HEADER' }, extraBody: { api_key: 'SYNTH_PRIVATE_BODY', nested: { token: 'SYNTH_NESTED' } } } } };
+test('ordinary search and image preferences match real Python validation, secrets and complete projection without service execution', () => {
+  const search: ConfigObject[] = [{}, { provider: ' DUCKDUCKGO ', max_results: '٦', timeout: 120, use_jina_reader: 'yes' }, { provider: 'brave', api_key: ' SYNTH_SEARCH ' }, { provider: 'brave' }, { provider: 'searxng', baseUrl: 'http://127.0.0.1:1' }, { provider: 'searxng' }, { provider: 'duckduckgo', apiKey: 'unused', baseUrl: 'unused', maxResults: 0 }, { provider: 'duckduckgo', maxResults: '1.5' }, { provider: 'duckduckgo', timeout: 121 }, { provider: 'duckduckgo', useJinaReader: 'invalid' }, { provider: 'unknown' }];
+  const image: ConfigObject[] = [{}, { enabled: true }, { enabled: false, model: ' synthetic-image ', defaultAspectRatio: '16:9', default_image_size: '1536x1024', max_images_per_turn: '٨' }, { provider: 'OPENAI', extra_headers: { Authorization: settingsCatalog.redacted_secret }, extraBody: { api_key: settingsCatalog.redacted_secret, nested: { token: settingsCatalog.redacted_secret } } }, { provider: 'custom', enabled: false }, { provider: '' }, { provider: 'unknown' }, { model: '' }, { model: '😀'.repeat(201) }, { default_aspect_ratio: '8:7' }, { default_image_size: '' }, { defaultImageSize: '好' }, { maxImagesPerTurn: 9 }, { maxImagesPerTurn: 'no' }, { extra_headers: '[]' }, { extra_headers: { bad: 1 } }, { extra_body: '{bad' }, { extraHeaders: '{}', extraBody: null }];
+  const cases: ConfigObject[] = [...search.map(values => ({ service: 'search', values })), ...image.map(values => ({ service: 'image', values })), { service: 'image', values: { enabled: true }, config: {} }, { service: 'search', values: { provider: 'brave' }, config: { tools: { web: { search: { provider: 'brave', apiKey: 'SYNTH_PRIOR' } } } } }];
+  const child = spawnSync(join(root, '.venv/bin/python'), [fileURLToPath(new URL('./gateway-services-reference.py', import.meta.url))], { cwd: root, env: { PATH: '/usr/bin:/bin', HOME: '/tmp', PYTHONPATH: root }, input: JSON.stringify({ config: base, cases }), encoding: 'utf8' }); assert.equal(child.status, 0, child.stderr); const expected = JSON.parse(child.stdout);
+  const actual = cases.map(item => { const current = new Configuration(decode(item.config ?? base) as ConfigData, '/synthetic/config.json', '/synthetic', {}), original = JSON.stringify(current.data); try { const { next, changed } = updateServiceSettings(current, item.service as 'search' | 'image', item.values as ConfigObject), all = settingsCapabilitiesPayload(next); return { changed, web: next.data.tools.web, image: next.data.tools.imageGeneration, payload: Object.fromEntries(['web_search', 'web', 'image_generation'].map(key => [key, all[key]])) }; } catch (error) { assert.ok(error instanceof GatewayReadError, String(error)); assert.equal(JSON.stringify(current.data), original); return { error: error.message }; } }); assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected);
+});

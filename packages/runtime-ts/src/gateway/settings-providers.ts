@@ -75,3 +75,5 @@ export function applySettingsProvider(config: Configuration, action: 'create' | 
 }
 
 export const resolveSettingsProvider = resolve;
+
+export { structured as settingsRequestObject, restore as restoreSettingsRequest };
