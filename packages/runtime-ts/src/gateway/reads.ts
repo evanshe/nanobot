@@ -114,7 +114,7 @@ export class GatewayReads {
       let normalized = fact, paths: string[] | undefined;
       if (fact.content.media_paths !== undefined) {
         if (!this.#media) throw new GatewayReadError(501, 'media projection is not implemented');
-        if (!Array.isArray(fact.content.media_paths) || fact.content.media_paths.length > 4 || fact.content.media_paths.some(path => typeof path !== 'string')) throw new GatewayReadError(501, 'unsupported media projection');
+        if (!Array.isArray(fact.content.media_paths) || fact.content.media_paths.length > 5 || fact.content.media_paths.some(path => typeof path !== 'string')) throw new GatewayReadError(501, 'unsupported media projection');
         paths = fact.content.media_paths.filter((path): path is string => typeof path === 'string'); const { media_paths: _paths, ...content } = fact.content;
         normalized = new HistoryFact(fact.kind, content, { turnId: fact.turnId, phase: fact.phase, sequence: fact.sequence, createdAtMs: fact.createdAtMs });
       }

@@ -254,7 +254,7 @@ export class GatewayChat {
     const references: string[] = [];
     if (value.media !== undefined) {
       if (!this.#uploads || !this.#media) throw new GatewayReadError(501, 'message attachments are not implemented');
-      if (!Array.isArray(value.media) || value.media.length > 4) throw new GatewayReadError(400, 'invalid message attachments');
+      if (!Array.isArray(value.media) || value.media.length > 5) throw new GatewayReadError(400, 'invalid message attachments');
       for (const item of value.media) { if (!object(item) || Object.keys(item).some(name => !['reference', 'name'].includes(name)) || typeof item.reference !== 'string' || !/^attachment_[a-f0-9]{48}$/.test(item.reference) || item.name !== undefined && typeof item.name !== 'string') throw new GatewayReadError(400, 'invalid attachment reference'); references.push(item.reference); }
       const entries = await this.#media.validateUploaded(this.#uploads, peer, references);
       for (let index = 0; index < value.media.length; index++) { const item = value.media[index]; if (object(item) && typeof item.name === 'string' && [...basename(item.name.replaceAll('\\', '/')).replace(/[\x00-\x1f\x7f]/g, '')].slice(0, 160).join('') !== entries[index].name) throw new GatewayReadError(501, 'attachment display renaming is not implemented'); }

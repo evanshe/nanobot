@@ -79,3 +79,30 @@ test('two real client sockets submit one uploaded image turn and reopened model 
     fresh.send({ type: 'message', chat_id: id, content: 'follow-up synthetic', turn_id: 'image:2' }); await fresh.next('message_accepted'); await fresh.next('turn_end'); assert.equal(calls, 2); assert.ok(modelInputs[1].includes(bytes.toString('base64')));
   } finally { release(); await runtime.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('ordinary uploaded documents and one video retain lazy references, safe downloads and restart replay', { timeout: 20000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-general-media-')), workspace = join(directory, 'workspace'), builtin = join(directory, 'builtin'); await mkdir(workspace); await mkdir(builtin);
+  const defaults = { defaultWorkspace: workspace, defaultRestrictToWorkspace: true }, requests: ConfigObject[][] = [];
+  async function create() {
+    const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'sessions') }), uploads = await GatewayAttachments.create(join(directory, 'staging')), media = await GatewayMedia.create(join(directory, 'media'), store.state, defaults), bus = new MessageBus<AgentRuntime>();
+    const loop = new AgentLoop({ state: store.state, bus, context: new ContextBuilder(workspace, { builtinSkillsDirectory: builtin }), dataDirectory: join(directory, 'data'), tools: { definitions: [], validate: () => [], execute: async () => { throw new Error('no tools'); } }, runtimeForSession: async () => ({ runtimeId: 'synthetic', modelName: 'synthetic', maxTokens: 32, temperature: 0, contextWindowTokens: 10000, model: { chatStream: async request => { requests.push(structuredClone([...request.messages])); return { content: 'synthetic media answer', reasoning_content: null, finish_reason: 'stop', tool_calls: [], usage: null }; } } }) });
+    const chat = new GatewayChat(loop, store.state, bus, { uploads, media, workspaceDefaults: defaults }), gateway = await startGatewayHttp({ secret: 'synthetic', version: 'same-release', chat, attachments: uploads, media, reads: new GatewayReads(store.state, defaults, media) });
+    return { store, gateway, async close() { await gateway.close(); await loop.close(); await store.close(); } };
+  }
+  let runtime = await create();
+  try {
+    const owner = await connect(runtime.gateway.url, true), api = await connect(runtime.gateway.url); owner.send({ type: 'new_chat' }); const chat = String((await owner.next('attached')).chat_id), key = 'websocket:' + chat;
+    const formats = [['application/pdf', 'paper.pdf'], ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'letter.docx'], ['text/markdown', 'notes.md'], ['application/json', 'data.json'], ['video/mp4', 'clip.mp4']];
+    const references = [];
+    for (const [mime, name] of formats) { const upload = await fetch(runtime.gateway.url + '/api/attachments', { method: 'POST', headers: { Authorization: `Bearer ${owner.ready.upload.token}`, 'Content-Type': mime, 'X-Attachment-Name': name }, body: 'synthetic opaque file bytes' }); assert.equal(upload.status, 201); references.push({ reference: (await upload.json()).reference, name }); }
+    owner.send({ type: 'message', chat_id: chat, turn_id: 'general:1', content: 'inspect later', media: references }); const accepted = await owner.next('message_accepted'); await owner.next('turn_end'); assert.equal(requests.length, 1);
+    const descriptors = accepted.media_urls as ConfigObject[]; assert.deepEqual(descriptors.map(item => item.kind), ['file', 'file', 'file', 'file', 'video']);
+    const user = requests[0].at(-1)!; assert.equal(typeof user.content, 'string'); assert.match(String(user.content), /^inspect later\n\n\[Attachment: /); assert.equal(String(user.content).match(/\[Attachment:/g)?.length, 5); assert.doesNotMatch(JSON.stringify(user), /synthetic opaque file bytes|image_url/);
+    for (const descriptor of descriptors) { const response = await fetch(runtime.gateway.url + descriptor.url); assert.equal(response.status, 200); assert.equal(response.headers.get('content-type'), descriptor.mime); assert.match(response.headers.get('content-disposition')!, descriptor.kind === 'video' ? /^inline;/ : /^attachment;/); assert.equal(await response.text(), 'synthetic opaque file bytes'); }
+    const historyPath = '/api/sessions/' + encodeURIComponent(key) + '/webui-thread', headers = { Authorization: 'Bearer ' + api.bootstrap.api_token }, history = await (await fetch(runtime.gateway.url + historyPath, { headers })).json(); assert.equal(history.events[0].text, 'inspect later'); assert.equal(history.events[0].media_urls.length, 5); assert.doesNotMatch(JSON.stringify(history), /\.bin|Attachment:/);
+    const canonical = await runtime.store.state.read(key); assert.equal(canonical!.messages[0].media, undefined);
+    const oldURL = String(descriptors[0].url); await runtime.close(); runtime = await create(); assert.equal((await fetch(runtime.gateway.url + oldURL)).status, 403);
+    const fresh = await connect(runtime.gateway.url, true), freshApi = await connect(runtime.gateway.url); fresh.send({ type: 'attach', chat_id: chat }); await fresh.next('attached'); const reopened = await (await fetch(runtime.gateway.url + historyPath, { headers: { Authorization: 'Bearer ' + freshApi.bootstrap.api_token } })).json(); assert.deepEqual(reopened.events[0].media_urls.map((item: ConfigObject) => item.mime), formats.map(([mime]) => mime));
+    fresh.send({ type: 'message', chat_id: chat, turn_id: 'general:2', content: 'continue' }); await fresh.next('message_accepted'); await fresh.next('turn_end'); assert.equal(requests.length, 2); assert.match(JSON.stringify(requests[1]), /Attachment:/); assert.doesNotMatch(JSON.stringify(requests[1]), /synthetic opaque file bytes/);
+  } finally { await runtime.close(); await rm(directory, { recursive: true, force: true }); }
+});

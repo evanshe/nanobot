@@ -12,16 +12,21 @@ import type { SessionState } from '../session/state.ts';
 import { atomicPrivateWrite, fsyncDirectory } from '../session/files.ts';
 import { workspaceScopeFromMetadata } from '../security/workspace.ts';
 import type { WorkspaceDefaults } from '../security/workspace.ts';
+import { images, videos, documents } from './attachments.ts';
 import type { GatewayAttachments, StagedAttachment } from './attachments.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
-const imageMimes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const imageMimes = new Set(images), allowedMimes = new Set([...images, ...videos, ...documents]);
+function validateBatch(entries: readonly StagedAttachment[]): void {
+  const videoCount = entries.filter(item => videos.includes(item.mime)).length;
+  if (videoCount > 1 || entries.length - videoCount > 4 || entries.some(item => !allowedMimes.has(item.mime))) throw new GatewayReadError(400, 'invalid attachment batch');
+}
 type MediaEntry = { generation: string; mime: string; size: number; name: string; scope: ConfigObject };
 function entry(value: unknown): value is MediaEntry {
-  return object(value) && typeof value.generation === 'string' && typeof value.mime === 'string' && imageMimes.has(value.mime) && typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size > 0 && value.size <= 6 * 1024 * 1024 && typeof value.name === 'string' && value.name.length <= 320 && object(value.scope) && typeof value.scope.project_path === 'string' && ['restricted', 'full'].includes(String(value.scope.access_mode));
+  return object(value) && typeof value.generation === 'string' && typeof value.mime === 'string' && allowedMimes.has(value.mime) && typeof value.size === 'number' && Number.isSafeInteger(value.size) && value.size > 0 && value.size <= (videos.includes(value.mime) ? 20 : 6) * 1024 * 1024 && typeof value.name === 'string' && value.name.length <= 320 && object(value.scope) && typeof value.scope.project_path === 'string' && ['restricted', 'full'].includes(String(value.scope.access_mode));
 }
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const remove = async (path: string) => unlink(path).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; });
-/** Durable uploaded raster media: opaque signed URLs bind session generation and accepted scope. */
+/** Durable uploaded media: opaque signed URLs bind session generation and accepted scope. */
 export class GatewayMedia {
   readonly #root: string; readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #secret = randomBytes(32);
   readonly #issued = new Map<string, number>(); readonly #now: () => number; readonly #ttl: number; readonly #controllers = new Set<AbortController>();
@@ -47,25 +52,25 @@ export class GatewayMedia {
   }
   adopt(uploads: GatewayAttachments, owner: object, references: readonly string[], key: string, generation: string, input: (media: readonly StagedAttachment[]) => readonly HistoryFact[]): Promise<readonly StagedAttachment[]> { return this.#track(uploads.claim(owner, references, entries => this.#adopt(entries, key, generation, input))); }
   async validateUploaded(uploads: GatewayAttachments, owner: object, references: readonly string[]): Promise<readonly StagedAttachment[]> {
-    const entries = uploads.inspect(owner, references); if (entries.length > 4 || entries.some(item => !imageMimes.has(item.mime))) throw new GatewayReadError(501, 'only uploaded raster images are implemented for chat');
-    for (const source of entries) await this.#validateImage(source); return entries;
+    const entries = uploads.inspect(owner, references); validateBatch(entries);
+    for (const source of entries) await this.#validateSource(source); return entries;
   }
-  async #validateImage(source: StagedAttachment): Promise<void> {
+  async #validateSource(source: StagedAttachment): Promise<void> {
     const file = await open(source.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const info = await file.stat(), bytes = Buffer.alloc(12), read = await file.read(bytes, 0, bytes.length, 0), head = bytes.subarray(0, read.bytesRead);
       const mime = head.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png' : head.subarray(0, 3).equals(Buffer.from([255, 216, 255])) ? 'image/jpeg' : ['GIF87a', 'GIF89a'].includes(head.subarray(0, 6).toString()) ? 'image/gif' : head.subarray(0, 4).toString() === 'RIFF' && head.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : '';
-      if (!info.isFile() || info.size !== source.size || mime !== source.mime) throw new GatewayReadError(400, 'uploaded image MIME does not match its content');
+      if (!info.isFile() || info.size !== source.size || (imageMimes.has(source.mime) && mime !== source.mime)) throw new GatewayReadError(400, 'uploaded image MIME does not match its content');
     } finally { await file.close(); }
   }
   async #adopt(entries: readonly StagedAttachment[], key: string, generation: string, input?: (media: readonly StagedAttachment[]) => readonly HistoryFact[]): Promise<readonly StagedAttachment[]> {
     if (this.#closed || !websocketSessionKey(key)) throw new GatewayReadError(403, 'media scope unavailable');
-    if (entries.length > 4 || entries.some(item => !imageMimes.has(item.mime))) throw new GatewayReadError(501, 'only uploaded raster images are implemented for durable media');
+    validateBatch(entries);
     const header = await this.#state.readHeader(key); if (!header || !header.policy.persist || header.generation !== generation || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(403, 'media scope unavailable');
     const scope = await workspaceScopeFromMetadata(header.metadata, this.#defaults), prepared: { id: string; target: string; marker: string; source: StagedAttachment }[] = []; let committed = false;
     try {
       for (const source of entries) {
-        await this.#validateImage(source);
+        await this.#validateSource(source);
         const id = randomUUID(), target = join(this.#root, id + '.bin'), marker = join(this.#root, '.pending-media', id + '.json');
         prepared.push({ id, target, marker, source }); await atomicPrivateWrite(marker, JSON.stringify({ key, generation })); await copyFile(source.path, target, constants.COPYFILE_EXCL);
         const file = await open(target, 'r'); try { await file.sync(); } finally { await file.close(); } await fsyncDirectory(this.#root);
@@ -92,7 +97,7 @@ export class GatewayMedia {
       for (const [payload, expires] of this.#issued) if (this.#now() > expires) this.#issued.delete(payload);
       if (this.#issued.size >= 10000) throw new GatewayReadError(503, 'media URL capacity exceeded');
       const payload = Buffer.from(JSON.stringify({ id, key, generation, nonce: randomBytes(8).toString('hex') })).toString('base64url'), signature = createHmac('sha256', this.#secret).update(payload).digest('base64url'); this.#issued.set(payload, this.#now() + this.#ttl);
-      result.push({ url: `/api/media/${signature}/${payload}`, mime: value.mime, name: value.name, kind: 'image' });
+      result.push({ url: `/api/media/${signature}/${payload}`, mime: value.mime, name: value.name, kind: value.mime.startsWith('image/') ? 'image' : value.mime.startsWith('video/') ? 'video' : 'file' });
     }
     return result;
   }
@@ -108,8 +113,8 @@ export class GatewayMedia {
     const controller = new AbortController(), abort = () => controller.abort(); this.#controllers.add(controller); response.once('close', abort);
     let file; try {
       file = await open(join(this.#root, raw.id + '.bin'), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); const info = await file.stat(); if (!info.isFile() || info.size !== value.size || this.#closed || !this.#issued.has(payload) || this.#now() > this.#issued.get(payload)!) throw denied();
-      response.writeHead(200, { 'Content-Type': value.mime, 'Content-Length': value.size, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Referrer-Policy': 'no-referrer', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(value.name)}` });
-      const stream = file.createReadStream({ autoClose: false, signal: controller.signal });
+      response.strictContentLength = true; response.writeHead(200, { 'Content-Type': value.mime, 'Content-Length': value.size, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox", 'Referrer-Policy': 'no-referrer', 'Content-Disposition': `${value.mime.startsWith('image/') || value.mime.startsWith('video/') ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(value.name)}` });
+      const stream = file.createReadStream({ autoClose: false, signal: controller.signal, start: 0, end: value.size - 1 });
       for await (const chunk of stream) { controller.signal.throwIfAborted(); if (!response.write(chunk)) await once(response, 'drain', { signal: controller.signal }); } response.end();
     } catch (error) { if (!response.headersSent && !response.destroyed) throw error instanceof GatewayReadError ? error : denied(); response.destroy(); }
     finally { response.off('close', abort); this.#controllers.delete(controller); if (file) await file.close(); }

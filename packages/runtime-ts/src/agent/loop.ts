@@ -11,6 +11,7 @@ import { SessionState } from '../session/state.ts';
 import { cloneRecoveryInbound, restoreRuntimeCheckpoint, restorePendingInterruption, discardRuntimeCheckpoint, runtimeCheckpointIsWellFormed, pendingFollowups } from '../session/recovery.ts';
 import { normalizeSessionMentionsMetadata } from '../session/mentions.ts';
 import { ContextBuilder } from './context.ts';
+import { referenceNonImageAttachments } from './media.ts';
 import type { ContextOptions, RuntimeContextBlock } from './context.ts';
 import { AgentRunner } from './runner.ts';
 import type { AgentModel, AgentTools, AgentCheckpoint, AgentRunSpec } from './runner.ts';
@@ -239,6 +240,7 @@ export class AgentLoop {
     message.sessionGeneration = draft.generation;
     const ephemeral = !draft.policy.persist;
     try {
+      await referenceNonImageAttachments(message);
       signal.throwIfAborted();
       if (restoreRuntimeCheckpoint(draft) || (!options.resume && restorePendingInterruption(draft))) await state.restoreInterruption(draft);
       const scope = await this.#scopeFor(message, draft, options);
@@ -274,7 +276,8 @@ export class AgentLoop {
         const rows: ConfigObject[] = [];
         for (const entry of snapshot) {
           await entry.ready; signal.throwIfAborted();
-          const input = entry.message;
+          const input = cloneRecoveryInbound(entry.message);
+          await referenceNonImageAttachments(input);
           if (input.sessionGeneration !== null && input.sessionGeneration !== draft.generation) break;
           const inputScope = await this.#scopeFor(input, draft, entry.options);
           if (inputScope.projectPath !== scope.projectPath || inputScope.accessMode !== scope.accessMode || inputScope.sourceChannel !== scope.sourceChannel || JSON.stringify(inputScope.sandboxStatus) !== JSON.stringify(scope.sandboxStatus)) break;
