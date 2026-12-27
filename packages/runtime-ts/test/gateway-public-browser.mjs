@@ -41,6 +41,24 @@ try {
     await call('Page.reload'); await until(() => evaluate(`(${switcher})?.getAttribute('aria-checked') === 'true'`));
     assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
     console.log(JSON.stringify({ dreamToggle: true, restoredAfterReload: true, restartRequired: true }));
+  } else if (args.channelSettings) {
+    await evaluate(`location.hash = '/settings?section=channels'`);
+    const enabledOnly = `document.querySelector('button[role="switch"][aria-label="Enabled only"]')`;
+    const napcat = `document.querySelector('button[role="switch"][aria-label*="Napcat" i]')`;
+    const discord = `document.querySelector('button[aria-label="View Discord settings"]')`;
+    await until(() => evaluate(`!!(${enabledOnly}) && !!(${napcat}) && !(${napcat}).disabled`));
+    if (await evaluate(`(${enabledOnly}).getAttribute('aria-checked') === 'true'`)) await evaluate(`(${enabledOnly}).click()`);
+    await until(() => evaluate(`!!(${discord}) && (${discord}).disabled`));
+    for (const [action, enabled] of [['disable', false], ['enable', true]]) {
+      await until(() => evaluate(`!!(${napcat}) && !(${napcat}).disabled && (${napcat}).getAttribute('aria-checked') === '${!enabled}'`));
+      await evaluate(`(${napcat}).click()`);
+      const request = await until(() => outgoing.find(frame => frame.action === 'settings.channel.' + action && frame.payload?.name === 'napcat'));
+      const result = await until(() => incoming.find(frame => frame.request_id === request.request_id));
+      assert.equal(result.ok, true, JSON.stringify(result.error));
+      assert.equal(result.result.features.find(row => row.name === 'napcat').enabled, enabled);
+    }
+    assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
+    console.log(JSON.stringify({ channelControls: true, ungrantedControlBlocked: true }));
   } else if (args.subagents) {
     await evaluate(`document.querySelector('[aria-label="Message input"]').focus()`);
     await call('Input.insertText', { text: 'Start the installed fixture subagents' });

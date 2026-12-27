@@ -547,7 +547,21 @@ test('installed external channel runs OneBot through the selected TypeScript gat
     for await (const data of request) text += data;
     const wire = JSON.parse(text);
     calls.push(wire.messages);
-    const content = 'Installed external reply ' + calls.length;
+    const input = String(wire.messages.at(-1)?.content);
+    if (input.includes('Schedule a fixture notice') || input.includes('Schedule an uncertain notice')) {
+      assert.ok(wire.tools.some((tool: { function: { name: string } }) => tool.function.name === 'cron'));
+      const toolCall = { id: 'installed-cron-call-' + calls.length, type: 'function', function: { name: 'cron', arguments: JSON.stringify({
+        action: 'add', name: 'Installed OneBot notification', message: input.includes('uncertain') ? 'Send an uncertain scheduled notification' : 'Send the isolated scheduled notification', at: new Date(Date.now() + 4500).toISOString(),
+      }) } };
+      if (wire.stream) {
+        response.setHeader('Content-Type', 'text/event-stream');
+        return response.end('data: ' + JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, ...toolCall }] }, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+      }
+      response.setHeader('Content-Type', 'application/json');
+      return response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [toolCall] }, finish_reason: 'tool_calls' }] }));
+    }
+    const content = input.includes('The scheduled time has arrived.') ? input.includes('uncertain') ? 'Unconfirmed OneBot notice' : 'Scheduled OneBot notice'
+      : wire.messages.at(-1)?.role === 'tool' ? 'Created installed external reminder' : 'Installed external reply ' + calls.length;
     if (wire.stream) {
       response.setHeader('Content-Type', 'text/event-stream');
       response.end('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
@@ -567,7 +581,8 @@ test('installed external channel runs OneBot through the selected TypeScript gat
         connections.push(socket);
       } else if (frame.action === 'send_msg') {
         deliveries.push(frame.params);
-        socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 2000 + deliveries.length }, echo: frame.echo }));
+        const uncertain = JSON.stringify(frame.params.message).includes('Unconfirmed OneBot notice');
+        socket.send(JSON.stringify({ status: uncertain ? 'failed' : 'ok', retcode: uncertain ? 1200 : 0, data: { message_id: 2000 + deliveries.length }, echo: frame.echo }));
       }
     });
   });
@@ -576,18 +591,23 @@ test('installed external channel runs OneBot through the selected TypeScript gat
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const services = join(directory, 'services.json');
-  await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${address.port}/v1`, apiKey: 'SYNTHETIC_PROVIDER_KEY' }], httpOrigins: [], channelConnect: ['weixin'], channels: {
+  await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${address.port}/v1`, apiKey: 'SYNTHETIC_PROVIDER_KEY' }], httpOrigins: [], cron: true, channelDelivery: true, channelConnect: ['weixin'], channels: {
     napcat: { enabled: true, wsUrl: `ws://127.0.0.1:${address.port}/onebot`, accessToken: 'SYNTHETIC_ONEBOT_TOKEN', allowFrom: ['42'] },
     weixin: { enabled: false, baseUrl: `http://127.0.0.1:${address.port}`, cdnBaseUrl: `http://127.0.0.1:${address.port}/cdn`, token: 'SYNTHETIC_INITIAL_TOKEN', allowFrom: ['synthetic-linked-user'] },
   } }), { mode: 0o600 });
   let gateway: ReturnType<typeof launch> | undefined;
   const waitFor = async <T>(read: () => T | undefined): Promise<T> => {
-    for (let attempt = 0; attempt < 160; attempt++) {
+    for (let attempt = 0; attempt < 300; attempt++) {
       const value = read();
       if (value !== undefined) return value;
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    assert.fail('Missing OneBot exchange. ' + gateway?.diagnostics());
+    const runs = await readdir(join(directory, 'pilot/config/cron/runs')).catch(() => []);
+    const results = await Promise.all(runs.filter(name => /^[a-f0-9]+\.json$/u.test(name)).map(async name => {
+      const value = JSON.parse(await readFile(join(directory, 'pilot/config/cron/runs', name), 'utf8'));
+      return { status: value.status, error: value.error, response: value.response, prompt: value.prompt_vars };
+    }));
+    assert.fail('Missing OneBot exchange. ' + JSON.stringify({ results, deliveries, calls: calls.map(messages => messages.at(-1)) }) + gateway?.diagnostics());
   };
   const input = (socket: WebSocket, user: number, id: number, text: string) => socket.send(JSON.stringify({
     post_type: 'message', message_type: 'private', user_id: user, self_id: 999, message_id: id, message: [{ type: 'text', data: { text } }],
@@ -680,6 +700,39 @@ test('installed external channel runs OneBot through the selected TypeScript gat
     input(two, 44, 105, 'Newly allowed installed input');
     assert.equal((await waitFor(() => deliveries[3])).user_id, 44);
     assert.equal(calls.length, 3);
+    input(two, 44, 106, 'Schedule a fixture notice');
+    const immediate = await waitFor(() => deliveries.find(item => JSON.stringify(item.message).includes('Created installed external reminder')));
+    assert.equal(immediate.user_id, 44);
+    const notice = await waitFor(() => deliveries.find(item => JSON.stringify(item.message).includes('Scheduled OneBot notice')));
+    assert.equal(notice.user_id, 44);
+    assert.equal(deliveries.filter(item => JSON.stringify(item.message).includes('Scheduled OneBot notice')).length, 1);
+    const auditRoot = join(directory, 'pilot/config/cron/runs');
+    async function readAudit(status: string, expected?: string): Promise<ConfigObject> {
+      for (let attempt = 0; attempt < 160; attempt++) {
+        for (const name of (await readdir(auditRoot)).filter(name => /^[a-f0-9]{32,64}\.json$/u.test(name))) {
+          const row = JSON.parse(await readFile(join(auditRoot, name), 'utf8'));
+          if (row.status === status && (expected === undefined || row.response === expected)) return row;
+        }
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.fail('The scheduled delivery acknowledgement was not audited');
+    }
+    const audit = await readAudit('ok', 'Scheduled OneBot notice');
+    assert.equal(audit.session_key, 'napcat:private:44');
+    assert.equal(audit.response, 'Scheduled OneBot notice');
+    input(two, 44, 107, 'Schedule an uncertain notice');
+    const submitted = await waitFor(() => deliveries.find(item => JSON.stringify(item.message).includes('Unconfirmed OneBot notice')));
+    assert.equal(submitted.user_id, 44);
+    const failure = await readAudit('error');
+    assert.equal(failure.session_key, 'napcat:private:44');
+    assert.equal(failure.error, 'The channel did not confirm scheduled delivery');
+    assert.equal(deliveries.filter(item => JSON.stringify(item.message).includes('Unconfirmed OneBot notice')).length, 1);
+
+    const browser = browserDriver({ url: restarted.url, secret: config.channels.websocket.tokenIssueSecret, browserRoot: join(directory, 'channels-browser'), channelSettings: true });
+    try {
+      assert.deepEqual(await browser.next(), { channelControls: true, ungrantedControlBlocked: true });
+      await browser.done();
+    } finally { if (browser.child.exitCode === null) browser.child.kill('SIGTERM'); }
   } finally {
     if (gateway) await stop(gateway.child);
     for (const socket of broker.clients) socket.terminate();
@@ -688,5 +741,5 @@ test('installed external channel runs OneBot through the selected TypeScript gat
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
-  t.diagnostic('Actual installed CLI and same-version settings mutations, loopback OneBot delivery and staged policy, guarded endpoints, and owned synthetic Weixin QR sign-in persisted across restart');
+  t.diagnostic('Actual installed CLI and same-version settings mutations, loopback OneBot delivery and staged policy, guarded endpoints, owned synthetic Weixin QR sign-in persisted across restart, bound Cron delivery, and production Chrome controls');
 });

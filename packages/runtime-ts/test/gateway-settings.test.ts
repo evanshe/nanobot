@@ -12,6 +12,7 @@ import { GatewayConfiguration } from '../src/gateway/configuration.ts';
 import { GatewayRuntimeSettings } from '../src/gateway/runtime-settings.ts';
 import { GatewaySettings } from '../src/gateway/settings.ts';
 import { startGatewayHttp } from '../src/gateway/http.ts';
+import { object } from '../src/config/decoder.ts';
 test('complete authenticated settings reads match Python and track reversible pending config without exposing credentials', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-settings-full-')), workspace = join(directory, 'workspace'), path = join(directory, 'config.json'), root = fileURLToPath(new URL('../../../', import.meta.url)); await mkdir(workspace);
   const configuration = new GatewayConfiguration(path, { home: directory, userHome: directory, env: {}, timezone: 'UTC' }), runtime = new GatewayRuntimeSettings(configuration);
@@ -37,6 +38,33 @@ test('complete authenticated settings reads match Python and track reversible pe
     assert.equal((await configuration.run(config => config.data.providers.openai.apiKey)), 'SYNTH_PRIVATE_SETTINGS_KEY');
     assert.equal((await fetch(gateway.url + '/health')).status, 503);
   } finally { await gateway.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('pilot settings stay live when the gateway publishes its actual WebSocket address', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-settings-listener-'));
+  const configuration = new GatewayConfiguration(join(directory, 'config.json'), { home: directory, userHome: directory, env: {}, timezone: 'UTC' });
+  try {
+    await configuration.run(async config => {
+      config.data.channels.websocket = { enabled: true, host: '127.0.0.1', port: 0, maxMessageBytes: 37748736 };
+      await saveConfig(config);
+    });
+    const settings = await GatewaySettings.create(configuration, { version: '0.4.2', liveWebsocketAddress: true });
+    await configuration.run(async config => {
+      const websocket = config.data.channels.websocket;
+      assert.ok(object(websocket));
+      websocket.host = '127.0.0.1';
+      websocket.port = 51912;
+      await saveConfig(config);
+    });
+    assert.equal((await settings.read()).requires_restart, false);
+    await configuration.run(async config => {
+      const websocket = config.data.channels.websocket;
+      assert.ok(object(websocket));
+      websocket.maxMessageBytes = 41943040;
+      await saveConfig(config);
+    });
+    assert.equal((await settings.read()).requires_restart, true);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 test('restricted settings mutation projects inside the config FIFO and refuses unimplemented changes atomically', async () => {

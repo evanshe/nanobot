@@ -10,6 +10,7 @@ import type { ConfigObject } from '../config/decoder.ts';
 import type { GatewayChannelCommands } from './channel-commands.ts';
 import type { ChannelGrants } from './channel-access.ts';
 import { GatewayReadError } from './reads.ts';
+import { allowedChannelInstances } from './channel-settings.ts';
 
 const frameLimit = 8 * 1024 * 1024;
 export type ChannelState = 'starting' | 'running' | 'failed' | 'stopped';
@@ -28,7 +29,7 @@ class ChannelWorker {
   readonly #controller = new AbortController();
   readonly #deliveries = new Map<number, Delivery>();
   readonly #controls = new Map<number, Control>();
-  readonly #routes = new Map<string, Promise<void>>();
+  readonly #routes = new Map<string, Promise<boolean>>();
   readonly #replyFingerprints = new Map<string, string>();
   readonly #options: WorkerOptions;
   readonly #name: string;
@@ -42,7 +43,10 @@ class ChannelWorker {
   constructor(name: string, config: ConfigObject, options: WorkerOptions) {
     this.#name = name;
     this.#options = options;
-    this.states.set(name, 'starting');
+    for (const [id, instance] of allowedChannelInstances(name, config)) {
+      const runtime = id === 'default' ? name : name + '.' + id;
+      this.states.set(runtime, (instance.enabled ?? config.enabled) === true ? 'starting' : 'stopped');
+    }
     this.#child = spawn(options.python, ['-IB', '-m', 'nanobot.cli.typescript_channel_transport', name, options.directory], {
       cwd: options.directory, env: { PATH: '/usr/bin:/bin', HOME: options.directory, LANG: 'C.UTF-8' },
       stdio: ['pipe', 'pipe', 'pipe'], detached: true,
@@ -166,14 +170,15 @@ class ChannelWorker {
     } finally { this.#activeIngress--; release(); }
   }
 
-  route(message: OutboundMessage<AgentRuntime>): void {
-    if (this.#closed || !this.#owns(message.channel) || this.#queued >= 256) return;
+  async route(message: OutboundMessage<AgentRuntime>, callerSignal?: AbortSignal, current?: () => Promise<boolean>): Promise<boolean> {
+    if (this.#closed || !this.#owns(message.channel) || this.#queued >= 256) return false;
+    const signal = callerSignal ? AbortSignal.any([callerSignal, this.#controller.signal]) : this.#controller.signal;
     const key = JSON.stringify([message.channel, message.chatId]);
     const { content, event, metadata } = message;
     if (content.trim() && !event && !message.delivery) {
       const fingerprint = content.trim().replace(/\s+/gu, ' ');
       const origin = metadata.origin_message_id;
-      if (typeof origin === 'string' && origin && this.#replyFingerprints.get(JSON.stringify([key, origin])) === fingerprint) return;
+      if (typeof origin === 'string' && origin && this.#replyFingerprints.get(JSON.stringify([key, origin])) === fingerprint) return false;
       for (const source of [origin, metadata.message_id]) if (typeof source === 'string' && source) {
         const id = JSON.stringify([key, source]);
         this.#replyFingerprints.delete(id);
@@ -183,27 +188,32 @@ class ChannelWorker {
     }
     const release = this.#options.bus.admission.activity();
     this.#queued++;
-    const task = (this.#routes.get(key) ?? Promise.resolve()).then(async () => {
-      if (this.#controller.signal.aborted) return;
+    const task = (this.#routes.get(key) ?? Promise.resolve()).catch(() => false).then(async () => {
+      if (signal.aborted) return false;
       const { channel, chatId, content, metadata, media, replyTo, buttons, event } = message;
       const payload = { channel, chat_id: chatId, content, metadata, media, reply_to: replyTo, buttons, event };
       const attempts = Math.max(1, Math.min(4, this.#options.sendMaxRetries));
       for (let attempt = 0; attempt < attempts && !this.#closed; attempt++) {
+        if (signal.aborted || current && !await current()) return false;
+        if (signal.aborted) return false;
         const outcome = await this.#send(payload);
-        if (outcome === 'sent' || this.#closed) return;
+        if (outcome === 'sent') return true;
+        if (this.#closed) return false;
         if (outcome !== 'unavailable' || attempt + 1 === attempts) {
           console.warn(`External channel delivery failed for ${channel}`);
-          return;
+          return false;
         }
-        try { await delay(1000 * 2 ** attempt, undefined, { signal: this.#controller.signal }); }
-        catch { return; }
+        try { await delay(1000 * 2 ** attempt, undefined, { signal }); }
+        catch { return false; }
       }
+      return false;
     }).finally(() => {
       this.#queued--;
       release();
       if (this.#routes.get(key) === task) this.#routes.delete(key);
     });
     this.#routes.set(key, task);
+    return task;
   }
 
   get hasPendingSetup(): boolean { return !this.#closed && (this.#connecting || this.#controls.size > 0); }
@@ -286,13 +296,14 @@ export class GatewayChannels {
     if (!isAbsolute(options.python)) throw new TypeError('Channel transports require an explicit Python interpreter');
     this.#options = options;
     for (const [name, config] of Object.entries(grants)) if (this.#enabled(name, config)) this.#workers.set(name, new ChannelWorker(name, config, options));
-    this.#detach = options.bus.subscribeOutbound(message => this.#workers.get(message.channel.split('.', 1)[0])?.route(message));
+    this.#detach = options.bus.subscribeOutbound(message => {
+      const pending = this.#workers.get(message.channel.split('.', 1)[0])?.route(message);
+      void pending?.catch(() => console.warn('External channel delivery was interrupted'));
+    });
     this.#detachPending = options.bus.admission.registerPendingWork(() => [...this.#workers.values()].some(worker => worker.hasPendingSetup));
   }
   #enabled(name: string, config: ConfigObject): boolean {
-    return name === 'feishu' && Array.isArray(config.instances)
-      ? config.instances.some(item => object(item) && (item.enabled ?? config.enabled) === true)
-      : config.enabled === true;
+    return [...allowedChannelInstances(name, config).values()].some(instance => (instance.enabled ?? config.enabled) === true);
   }
   async replace(name: string, config: ConfigObject): Promise<void> {
     const previous = this.#workers.get(name);
@@ -310,6 +321,13 @@ export class GatewayChannels {
       this.#workers.set(name, worker);
     }
     return worker.control(operation, payload);
+  }
+  hasActive(name: string): boolean {
+    const state = this.state(name);
+    return state === 'running' || state === 'starting';
+  }
+  deliver(message: OutboundMessage<AgentRuntime>, signal: AbortSignal, current: () => Promise<boolean>): Promise<boolean> {
+    return this.#workers.get(message.channel.split('.', 1)[0])?.route(message, signal, current) ?? Promise.resolve(false);
   }
   state(name: string): ChannelState | undefined { return this.#workers.get(name.split('.', 1)[0])?.states.get(name); }
   async close(): Promise<void> {

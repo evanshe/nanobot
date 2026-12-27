@@ -46,6 +46,7 @@ class PilotServices(TypedDict):
     channels: NotRequired[dict[str, dict[str, Any]]]
     channelProxy: NotRequired[str]
     channelConnect: NotRequired[list[str]]
+    channelDelivery: NotRequired[bool]
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
@@ -54,7 +55,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect", "channelDelivery"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -170,6 +171,11 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
                 raise ValueError("Channel sign-in requires an explicit platform grant")
             selected.append(name)
         result["channelConnect"] = selected
+    if "channelDelivery" in data:
+        delivery = data["channelDelivery"]
+        if not isinstance(delivery, bool) or delivery and (not result.get("cron") or not result.get("channels")):
+            raise ValueError("Scheduled external delivery requires explicit Cron and channel grants")
+        result["channelDelivery"] = delivery
     return result
 
 

@@ -23,7 +23,7 @@ import { persistAgentMessages } from './persistence.ts';
 import { WorkspaceScopeResolver, buildWorkspaceScope, currentWorkspaceScope, withWorkspaceScope } from '../security/workspace.ts';
 import type { WorkspaceScope } from '../security/workspace.ts';
 export type AgentRuntime = Readonly<{ runtimeId: string; modelName: string; model: AgentModel; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset?: string | null; providerStateEnabled?: boolean }>;
-export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean; onInputAdmitted?: () => void; automationHistory?: string; subagentResultId?: string };
+export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; routeChannelEvents?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean; onInputAdmitted?: () => void; automationHistory?: string; subagentResultId?: string };
 export type AgentLoopOptions = {
   bus: MessageBus<AgentRuntime>; state: SessionState; context: ContextBuilder; dataDirectory: string; tools: AgentTools;
   toolsForTurn?: (session: SessionRecord, message: InboundMessage, base: AgentTools, runtime: AgentRuntime, scope: WorkspaceScope) => AgentTools;
@@ -297,7 +297,7 @@ export class AgentLoop {
       await state.prepareInput(draft); signal.throwIfAborted();
       if (options.publishAcceptance !== false) await this.#publisher.userInputAccepted(message, key);
       await this.#publisher.sessionTurnStarted(message, key); await this.#publisher.turnRuntimeAdmitted(message, key, runtime, turnId); await this.#publisher.runStatusChanged(message, key, 'running', Date.now() / 1000);
-      const events = new EventSink(async (event, eventSignal) => { eventSignal?.throwIfAborted(); if (routable(event, message, options.enableStreaming === true)) await bus.publishEvent(event, message.channel, message.chatId, message.metadata); });
+      const events = new EventSink(async (event, eventSignal) => { eventSignal?.throwIfAborted(); if (options.routeChannelEvents !== false && routable(event, message, options.enableStreaming === true)) await bus.publishEvent(event, message.channel, message.chatId, message.metadata); });
       const injectedEntries = new Map<string, InboxEntry>();
       const inject = async (): Promise<ConfigObject[]> => {
         if (options.ephemeral || options.automationHistory !== undefined || message.content.trimStart().startsWith('/')) return [];

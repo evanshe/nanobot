@@ -1,3 +1,4 @@
+import type { ChannelAutomationRoute } from './channel-route.ts';
 import { CronDate } from 'cron-parser';
 import type { AgentTools, AgentToolResult } from '../agent/runner.ts';
 import type { ConfigObject } from '../config/decoder.ts';
@@ -48,7 +49,7 @@ function schedule(args: ConfigObject, zone: string, current?: AutomationJob): Au
 }
 
 const success = (content: string): AgentToolResult => ({ status: 'ok', content });
-export function withCronTool(base: AgentTools, owner: GatewayAutomations, key: string, generation: string, zone: string): AgentTools {
+export function withCronTool(base: AgentTools, owner: GatewayAutomations, key: string, generation: string, zone: string, destination?: ChannelAutomationRoute): AgentTools {
   const registry = new ToolRegistry([{ name: 'cron', parameters,
     description: 'Schedule reminders and recurring tasks for this chat. New cron schedules and naive dates default to ' + zone + '. Updates retain the existing cron timezone.',
     async execute(args, signal) {
@@ -58,7 +59,7 @@ export function withCronTool(base: AgentTools, owner: GatewayAutomations, key: s
         const message = typeof args.message === 'string' ? args.message.trim() : '', rule = schedule(args, zone);
         if (!message || !rule) return { status: 'error', content: 'Use a non-empty message and one schedule.' };
         const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : [...message].slice(0, 30).join('');
-        const job = await owner.createCron({ key, generation, name, message, schedule: rule, signal });
+        const job = await owner.createCron({ key, generation, name, message, schedule: rule, signal, destination });
         return success("Created job '" + job.name + "' (id: " + job.id + ')');
       }
       const jobs = await owner.cronJobs(key);

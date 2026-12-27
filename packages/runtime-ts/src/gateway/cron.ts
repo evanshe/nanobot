@@ -1,3 +1,5 @@
+import { channelBoundRoute } from './channel-route.ts';
+import type { ChannelAutomationRoute, ChannelAvailability } from './channel-route.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,6 +17,7 @@ export type AutomationTurn = {
   key: string; generation: string; id: string; kind: 'cron' | 'local_trigger';
   label: string; prompt: string; history: string;
   beforeSubmit?: () => Promise<void>;
+  destination?: ChannelAutomationRoute;
 };
 export class AutomationTurnFailure extends Error {
   constructor(reason: 'empty_final_response' | 'max_iterations') {
@@ -32,7 +35,7 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 function asClaim(raw: ConfigObject | null, jobId: string): Claim | null {
   if (raw === null) return null;
   if (typeof raw.run_id !== 'string' || !/^[a-f0-9]{32,64}$/.test(raw.run_id) ||
-      raw.job_id !== jobId || typeof raw.session_key !== 'string' || !websocketSessionKey(raw.session_key) ||
+      raw.job_id !== jobId || typeof raw.session_key !== 'string' || !/^[a-z_]+(?:\.[a-zA-Z0-9_-]+)?:[^\x00\r\n]{1,1024}$/u.test(raw.session_key) ||
       typeof raw.started_at_ms !== 'number' || !Number.isSafeInteger(raw.started_at_ms) ||
       raw.due_at_ms !== null && (typeof raw.due_at_ms !== 'number' || !Number.isSafeInteger(raw.due_at_ms)) ||
       !object(raw.schedule)) throw new Error('Invalid cron execution claim');
@@ -51,10 +54,10 @@ function asAudit(raw: ConfigObject | null, claim: Claim): Audit | null {
     ...(typeof raw.error === 'string' ? { error: raw.error } : {}) };
 }
 
-function validTarget(job: AutomationJob): job is AutomationJob & { payload: { session_key: string; session_generation: string; message: string } } {
+function validTarget(job: AutomationJob, external?: ChannelAvailability): job is AutomationJob & { payload: { session_key: string; session_generation: string; message: string } } {
   const { session_key: key, origin_channel: channel, origin_chat_id: chat, session_generation: generation, message } = job.payload;
-  return boundAutomation(job) && typeof key === 'string' && websocketSessionKey(key) &&
-    channel === 'websocket' && key === 'websocket:' + chat && typeof generation === 'string' && !!generation && automationMessage(message);
+  return boundAutomation(job) && typeof key === 'string' && typeof generation === 'string' && !!generation && automationMessage(message) &&
+    (websocketSessionKey(key) && channel === 'websocket' && key === 'websocket:' + chat || channelBoundRoute(job.payload, external) !== null);
 }
 
 export class GatewayCron {
@@ -64,19 +67,21 @@ export class GatewayCron {
   readonly #render: (message: string) => string;
   readonly #generation: (key: string) => Promise<string | null>;
   readonly #now: () => number;
+  readonly #external?: ChannelAvailability;
   readonly #active = new Map<string, Active>();
   readonly #unpublished = new Map<string, Outcome>();
   readonly #abort = new AbortController();
   #timer?: NodeJS.Timeout;
   #ticking?: Promise<void>;
   constructor(files: AutomationStorage, admission: RuntimeAdmission, submit: SubmitAutomation,
-    render: (message: string) => string, generation: (key: string) => Promise<string | null>, now = Date.now) {
+    render: (message: string) => string, generation: (key: string) => Promise<string | null>, now = Date.now, external?: ChannelAvailability) {
     this.#files = files;
     this.#admission = admission;
     this.#submit = submit;
     this.#render = render;
     this.#generation = generation;
     this.#now = now;
+    this.#external = external;
   }
 
   pending(id: string): boolean { return this.#active.has(id) || this.#unpublished.has(id); }
@@ -99,7 +104,7 @@ export class GatewayCron {
           changed = true;
           continue;
         }
-        if (!validTarget(job)) continue;
+        if (!validTarget(job, this.#external)) continue;
         const due = job.state.next_run_at_ms;
         const next = job.schedule.kind === 'every' && due !== null && due > now &&
           due - now <= (job.schedule.every_ms ?? 0) ? due : nextAutomationRun(job.schedule, now);
@@ -141,7 +146,7 @@ export class GatewayCron {
         }
         for (const job of [...jobs]) {
           this.#abort.signal.throwIfAborted();
-          if (!job.enabled || !validTarget(job) || this.pending(job.id)) continue;
+          if (!job.enabled || !validTarget(job, this.#external) || this.pending(job.id)) continue;
           const due = job.state.next_run_at_ms;
           if (due === null) continue;
           if (due > this.#now()) { delay = Math.min(delay, due - this.#now()); continue; }
@@ -164,7 +169,7 @@ export class GatewayCron {
 
   async run(job: AutomationJob, jobs: AutomationJob[], save: () => Promise<void>, request?: string): Promise<void> {
     if (!job.enabled) throw new GatewayReadError(409, 'automation is disabled');
-    if (!validTarget(job) || await this.#generation(job.payload.session_key) !== job.payload.session_generation) throw new GatewayReadError(409, 'automation target is unavailable in this pilot');
+    if (!validTarget(job, this.#external) || await this.#generation(job.payload.session_key) !== job.payload.session_generation) throw new GatewayReadError(409, 'automation target is unavailable in this pilot');
     if (this.pending(job.id)) throw new GatewayReadError(409, 'automation is already running');
     if (this.#active.size >= 16) throw new GatewayReadError(503, 'automation execution capacity exceeded');
     const runId = request ? digest('manual\0' + job.id + '\0' + request) : undefined;
@@ -190,7 +195,8 @@ export class GatewayCron {
       await this.#files.write(this.#claimPath(job.id), claim, 16_384);
       await this.#files.write(this.#auditPath(runId), { ...base, status: 'queued' }, maxAuditBytes);
       const controller = new AbortController();
-      const turn: AutomationTurn = { key: claim.session_key, generation,
+      const destination = channelBoundRoute(job.payload, this.#external) ?? undefined;
+      const turn: AutomationTurn = { key: claim.session_key, generation, destination,
         id: 'cron:' + runId, kind: 'cron', label: job.name, prompt, history: 'Scheduled cron job triggered: ' + job.name + '\n\n' + job.payload.message };
       const task = this.#execute(turn, claim, base, AbortSignal.any([controller.signal, this.#abort.signal]))
         .catch(() => console.warn('Could not record the private cron result.'))
@@ -206,7 +212,7 @@ export class GatewayCron {
       const unavailable = error instanceof GatewayReadError && error.status === 404;
       audit = { status: unavailable ? 'skipped' : 'error', completed_at_ms: this.#now(),
         error: signal.aborted || error instanceof Error && error.name === 'AbortError' ? 'Automation cancelled.' :
-          unavailable ? 'Bound session is unavailable.' : error instanceof AutomationTurnFailure ? error.message : 'Automation turn failed.' };
+          unavailable ? 'Bound session is unavailable.' : error instanceof AutomationTurnFailure || error instanceof GatewayReadError && error.status === 503 ? error.message : 'Automation turn failed.' };
     }
     const result = { claim, base, audit };
     try { await this.#files.cronTransaction((jobs, save) => this.#publish(result, jobs, save)); }
