@@ -115,3 +115,12 @@ The owner distinguishes queued, running, cancelled, failed, incomplete and compl
 A private installed profile opts in with `"subagents": true` in the services manifest. The gateway publishes the existing WebUI task, event and history capabilities. The task dock and result archive read parent-owned tasks, refresh from saved revisions, open the private child transcript and cancel the selected task. Task windows include current work along with requested historical turns and tracked tasks. A temporary conversation does not expose a public task archive. When copying a Python profile, the pilot binds legacy child records to the copied parent generation after verifying the original input turn and task ownership. It reports the count of legacy records that remain isolated when ownership cannot be verified.
 
 The same-version installed fixture starts three tasks from the production browser, checks live progress, cancels one from its drawer, reads a completed child's thread, verifies the idle parent model's summary in the browser, and kills and restarts the Node gateway while another child is active. The reopened gateway shows the interrupted task and retains the completed and cancelled results without new child model calls. The compiled TUI sees the same committed parent summary. A separate loopback fixture verifies that an active parent receives the report in its current model turn and that the raw report stays out of the public thread.
+
+### Deferred 6.4 review findings
+
+Keep `subagents` disabled when running isolated pilot tests until these findings are resolved. The pilot requires an explicit grant for the service.
+
+- **P1** The parent loop inserts a child report as a system message. Responses and Anthropic can retain only the last system message, so a child report can replace the parent's instructions and earlier reports can be dropped.
+- **P1** The parent loop writes an interim model-input checkpoint when it accepts a child report. Recovery rejects the inserted system message, and the interim checkpoint lacks the `v1` provider-state version marker. Restart can invalidate that checkpoint.
+- **P1** A normal follow-up accepted during a tool-free idle summary can be consumed by that summary turn. The turn can then discard the follow-up without running its requested tools.
+- **P2** A terminal child result is stored with the child, while delivery to the parent model is queued in memory. A gateway restart can leave a completed result visible in the child archive without delivering it to the parent model.
