@@ -193,6 +193,22 @@ def resolve_tui_command(*, data_dir: Path | None = None) -> list[str]:
     if packaged.is_file():
         return [str(packaged)]
 
+    compressed = packaged.with_name(asset + ".xz")
+    if compressed.is_file():
+        from lzma import LZMAError
+
+        from nanobot.utils.packaged_executable import materialize_packaged_executable
+
+        try:
+            expected = _release_manifest(packaged.with_name("MANIFEST.sha256").read_bytes(), asset)
+            cache = (data_dir if data_dir is not None else get_data_dir()).resolve() / "run/executables/tui"
+            resolved = materialize_packaged_executable(
+                compressed, cache, name=asset, digest=expected[asset], max_size=150 * 1024 * 1024,
+            )
+        except (OSError, ValueError, LZMAError) as exc:
+            raise TuiUnavailableError("could not verify the TUI bundled in this wheel") from exc
+        return [str(resolved)]
+
     downloaded = _download_release_tui(asset, data_dir=data_dir)
     if downloaded is not None:
         return [str(downloaded)]

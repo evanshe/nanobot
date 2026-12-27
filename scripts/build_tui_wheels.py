@@ -11,6 +11,7 @@ import base64
 import csv
 import hashlib
 import io
+import lzma
 import runpy
 import stat
 import struct
@@ -24,6 +25,13 @@ from pathlib import Path, PurePosixPath
 # Packaging must use the same archive checks as the installed launcher.
 from nanobot.cli.tui_launcher import (
     _verified_release_archive,  # pyright: ignore[reportPrivateUsage]
+)
+from nanobot.cli.typescript_package import (
+    MANAGED_PACKAGES,
+    NODE_PAYLOAD,
+    PACKAGE_ROOT,
+    payload_files,
+    verify_payload,
 )
 from nanobot.releases import PLATFORMS
 
@@ -126,10 +134,11 @@ def release_bundle(tui_dir: Path, target: str, *, root: Path = ROOT) -> dict[str
 
 
 def build_wheel(wheel: Path, tui_dir: Path, out_dir: Path, target: str, *,
-                root: Path = ROOT) -> Path:
-    """Fail closed on stale sources, damaged archives, or existing output files."""
+                root: Path = ROOT, runtime_bundle: Path | None = None) -> Path:
+    """Combine the verified UI and optional TypeScript runtime into a native wheel."""
     version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
-    tag = f"py3-none-{PLATFORMS[target]}"
+    platform = MANAGED_PACKAGES[target] if runtime_bundle is not None else PLATFORMS[target]
+    tag = f"py3-none-{platform}"
     output = out_dir / f"nanobot_ai-{version}-{tag}.whl"
     if output.exists():
         raise FileExistsError(output)
@@ -137,9 +146,21 @@ def build_wheel(wheel: Path, tui_dir: Path, out_dir: Path, target: str, *,
     asset = f"nanobot-tui-{target}" + (".exe" if target.startswith("win32-") else "")
     bundle = release_bundle(tui_dir, target, root=root)
     for name, content in bundle.items():
-        path = f"nanobot/tui/bin/{name}"
-        files[path] = content
-        modes[path] = stat.S_IFREG | (0o755 if name == asset else 0o644)
+        compress = name == asset and runtime_bundle is not None
+        path = f"nanobot/tui/bin/{name}" + (".xz" if compress else "")
+        files[path] = lzma.compress(content) if compress else content
+        modes[path] = stat.S_IFREG | (0o755 if name == asset and not compress else 0o644)
+    if runtime_bundle is not None:
+        runtime_files = {name: path.read_bytes() for name, path in payload_files(runtime_bundle).items()}
+        verify_payload(runtime_files, version=version, target=target)
+        with lzma.LZMAFile(io.BytesIO(runtime_files[NODE_PAYLOAD])) as executable:
+            _verify_architecture(executable.read(64 * 1024), target)
+        for name, content in runtime_files.items():
+            entry = PACKAGE_ROOT + name
+            if entry in files:
+                raise ValueError("Intermediate wheel already contains a TypeScript runtime")
+            files[entry] = content
+            modes[entry] = stat.S_IFREG | 0o644
     metadata = BytesParser().parsebytes(files[f"{info_dir}/WHEEL"])
     metadata.replace_header("Root-Is-Purelib", "false")
     metadata.replace_header("Tag", tag)
@@ -163,6 +184,8 @@ def build_wheel(wheel: Path, tui_dir: Path, out_dir: Path, target: str, *,
                 entry.external_attr = (modes.get(name, stat.S_IFREG | 0o644) or 0o100644) << 16
                 entry.compress_type = zipfile.ZIP_DEFLATED
                 result.writestr(entry, content)
+        if candidate.stat().st_size > 100 * 1024 * 1024:
+            raise ValueError("Platform wheel exceeds the 100 MiB package index limit")
         # Exclusive creation: a second invocation must not replace an accepted candidate.
         output.hardlink_to(candidate)
     return output
@@ -174,9 +197,15 @@ def main() -> None:
     parser.add_argument("--tui-dir", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--target", choices=PLATFORMS)
+    parser.add_argument("--runtime-bundle", type=Path, help="Verified native TypeScript payload for --target")
     args = parser.parse_args()
+    if args.runtime_bundle is not None and args.target is None:
+        parser.error("--runtime-bundle requires --target")
     for target in [args.target] if args.target else PLATFORMS:
-        result = build_wheel(args.wheel, args.tui_dir, args.out_dir, target)
+        result = build_wheel(
+            args.wheel, args.tui_dir, args.out_dir, target,
+            runtime_bundle=args.runtime_bundle.resolve(strict=True) if args.runtime_bundle is not None else None,
+        )
         print(f"{result} ({result.stat().st_size / 1024 / 1024:.1f} MiB)")
 
 

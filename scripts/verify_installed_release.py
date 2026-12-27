@@ -216,8 +216,13 @@ async def verify_installed_release(
 
     command = resolve_tui_command(data_dir=data_dir)
     executable = Path(command[0]).resolve()
-    if len(command) != 1 or not executable.is_relative_to(package.parent / "tui" / "bin"):
-        raise ValueError("TUI command must use the installed native bundle, not source or cache")
+    bundle = package.parent / "tui/bin"
+    packaged = executable.is_relative_to(bundle)
+    if executable.parent == data_dir.resolve() / "run/executables/tui":
+        _, separator, asset = executable.name.partition("-")
+        packaged = bool(separator and (bundle / (asset + ".xz")).is_file())
+    if len(command) != 1 or not packaged:
+        raise ValueError("TUI command must use the installed native bundle")
     if not os.access(executable, os.X_OK):
         raise ValueError("Installed TUI is not executable")
     native = subprocess.run(
@@ -248,7 +253,9 @@ def install_and_probe(wheel: Path, *, version: str, commit: str, gateway: bool, 
         # Removing them creates an artificial unknown-architecture host, not a
         # clean installation. Keep host identity, never user package/tool paths.
         system = host_environment(dict(os.environ))
-        system.update(HOME=str(root), USERPROFILE=str(root), PYTHON=sys._base_executable,
+        base_python: object = getattr(sys, "_base_executable", None)
+        system.update(HOME=str(root), USERPROFILE=str(root),
+                      PYTHON=base_python if isinstance(base_python, str) and base_python else sys.executable,
                       NANOBOT_VENV=str(root / "managed"), NANOBOT_BIN_DIR=str(root / "bin"),
                       NANOBOT_SKIP_WIZARD="1", PIP_CONFIG_FILE=os.devnull, PIP_ONLY_BINARY=":all:",
                       PIP_DISABLE_PIP_VERSION_CHECK="1", PIP_NO_INPUT="1", PYTHONUTF8="1",
