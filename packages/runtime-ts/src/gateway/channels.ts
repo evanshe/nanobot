@@ -13,6 +13,7 @@ import { GatewayReadError } from './reads.ts';
 import { allowedChannelInstances } from './channel-settings.ts';
 
 const frameLimit = 8 * 1024 * 1024;
+const outboundCapacity = 256;
 export type ChannelState = 'starting' | 'running' | 'failed' | 'stopped';
 type WorkerOptions = {
   python: string; directory: string; policy: ConfigObject; toolHintMaxLength: number; sendMaxRetries: number; pairingChanged?: () => void; channelProxy?: string; workspace: string; connects: readonly string[];
@@ -30,6 +31,7 @@ class ChannelWorker {
   readonly #deliveries = new Map<number, Delivery>();
   readonly #controls = new Map<number, Control>();
   readonly #routes = new Map<string, Promise<boolean>>();
+  readonly #outboundWaiters = new Set<() => void>();
   readonly #replyFingerprints = new Map<string, string>();
   readonly #options: WorkerOptions;
   readonly #name: string;
@@ -170,11 +172,34 @@ class ChannelWorker {
     } finally { this.#activeIngress--; release(); }
   }
 
+  publish(message: OutboundMessage<AgentRuntime>): void | Promise<void> {
+    const full = this.#queued >= outboundCapacity;
+    const pending = this.route(message).then(() => {}, () => console.warn('External channel delivery was interrupted'));
+    if (full) return pending;
+  }
+
+  #waitForOutboundRoom(signal: AbortSignal): Promise<void> {
+    return new Promise(resolve => {
+      const wake = () => {
+        this.#outboundWaiters.delete(wake);
+        signal.removeEventListener('abort', wake);
+        resolve();
+      };
+      this.#outboundWaiters.add(wake);
+      signal.addEventListener('abort', wake, { once: true });
+    });
+  }
+
   async route(message: OutboundMessage<AgentRuntime>, callerSignal?: AbortSignal, current?: () => Promise<boolean>): Promise<boolean> {
-    if (this.#closed || !this.#owns(message.channel) || this.#queued >= 256) return false;
+    if (this.#closed || !this.#owns(message.channel)) return false;
     const signal = callerSignal ? AbortSignal.any([callerSignal, this.#controller.signal]) : this.#controller.signal;
-    const key = JSON.stringify([message.channel, message.chatId]);
     const { content, event, metadata } = message;
+    while (this.#queued >= outboundCapacity && !signal.aborted) {
+      if (event?.kind === 'progress' || event?.kind === 'file_edit') return false;
+      await this.#waitForOutboundRoom(signal);
+    }
+    if (signal.aborted) return false;
+    const key = JSON.stringify([message.channel, message.chatId]);
     if (content.trim() && !event && !message.delivery) {
       const fingerprint = content.trim().replace(/\s+/gu, ' ');
       const origin = metadata.origin_message_id;
@@ -191,7 +216,7 @@ class ChannelWorker {
     const task = (this.#routes.get(key) ?? Promise.resolve()).catch(() => false).then(async () => {
       if (signal.aborted) return false;
       const { channel, chatId, content, metadata, media, replyTo, buttons, event } = message;
-      const payload = { channel, chat_id: chatId, content, metadata, media, reply_to: replyTo, buttons, event };
+      const payload = { channel, chat_id: chatId, content, metadata, media, reply_to: replyTo, buttons, event, delivery_id: message.deliveryId ?? message.delivery?.runId };
       const attempts = Math.max(1, Math.min(4, this.#options.sendMaxRetries));
       for (let attempt = 0; attempt < attempts && !this.#closed; attempt++) {
         if (signal.aborted || current && !await current()) return false;
@@ -209,6 +234,7 @@ class ChannelWorker {
       return false;
     }).finally(() => {
       this.#queued--;
+      for (const wake of this.#outboundWaiters) wake();
       release();
       if (this.#routes.get(key) === task) this.#routes.delete(key);
     });
@@ -296,10 +322,7 @@ export class GatewayChannels {
     if (!isAbsolute(options.python)) throw new TypeError('Channel transports require an explicit Python interpreter');
     this.#options = options;
     for (const [name, config] of Object.entries(grants)) if (this.#enabled(name, config)) this.#workers.set(name, new ChannelWorker(name, config, options));
-    this.#detach = options.bus.subscribeOutbound(message => {
-      const pending = this.#workers.get(message.channel.split('.', 1)[0])?.route(message);
-      void pending?.catch(() => console.warn('External channel delivery was interrupted'));
-    });
+    this.#detach = options.bus.subscribeOutbound(message => this.#workers.get(message.channel.split('.', 1)[0])?.publish(message));
     this.#detachPending = options.bus.admission.registerPendingWork(() => [...this.#workers.values()].some(worker => worker.hasPendingSetup));
   }
   #enabled(name: string, config: ConfigObject): boolean {

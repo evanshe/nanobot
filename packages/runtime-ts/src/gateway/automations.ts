@@ -116,12 +116,23 @@ export class GatewayAutomations {
     });
   }
 
-  cronJobs(key: string): Promise<AutomationJob[]> {
-    return this.#files.transaction(async jobs => jobs.filter(job => job.payload.session_key === key && boundAutomation(job)));
+  async #scopedCronJobs(jobs: AutomationJob[], key: string, generation?: string): Promise<AutomationJob[]> {
+    if (generation !== undefined && await this.#boundGeneration(key) !== generation) return [];
+    return jobs.filter(job => job.payload.session_key === key && boundAutomation(job) &&
+      (generation === undefined || job.payload.session_generation === generation && channelBoundRoute(job.payload, this.#external) !== null));
   }
 
-  mutate(action: string, payload: ConfigObject, request?: string, scopedKey?: string): Promise<ConfigObject> { return this.#files.transaction(async (jobs, triggers, save) => {
-    const id = stripPythonWhitespace(typeof payload.id === 'string' && payload.id || typeof payload.job_id === 'string' && payload.job_id || ''); if (!id) throw new GatewayReadError(400, 'missing automation id'); const trigger = triggers.find(job => job.id === id), job = jobs.find(job => job.id === id), current = trigger ?? job; if (!current || scopedKey !== undefined && (trigger || job?.payload.session_key !== scopedKey)) throw new GatewayReadError(404, 'automation not found'); if (!trigger && job!.payload.kind === 'system_event') throw new GatewayReadError(403, 'system automation is protected'); if (!trigger && ['enable', 'run'].includes(action) && !boundAutomation(job!)) throw new GatewayReadError(409, 'automation has no linked chat');
+  cronJobs(key: string, generation?: string): Promise<AutomationJob[]> {
+    return this.#files.transaction(jobs => this.#scopedCronJobs(jobs, key, generation));
+  }
+
+  mutate(action: string, payload: ConfigObject, request?: string, scopedKey?: string, scopedGeneration?: string): Promise<ConfigObject> { return this.#files.transaction(async (jobs, triggers, save) => {
+    const id = stripPythonWhitespace(typeof payload.id === 'string' && payload.id || typeof payload.job_id === 'string' && payload.job_id || '');
+    if (!id) throw new GatewayReadError(400, 'missing automation id');
+    const trigger = triggers.find(job => job.id === id), job = jobs.find(job => job.id === id), current = trigger ?? job;
+    if (!current || scopedKey !== undefined && (trigger || !job || !(await this.#scopedCronJobs([job], scopedKey, scopedGeneration)).length)) throw new GatewayReadError(404, 'automation not found');
+    if (!trigger && job!.payload.kind === 'system_event') throw new GatewayReadError(403, 'system automation is protected');
+    if (!trigger && ['enable', 'run'].includes(action) && !boundAutomation(job!)) throw new GatewayReadError(409, 'automation has no linked chat');
     if (action === 'run') {
       if (trigger || !this.#cron) throw new GatewayReadError(trigger ? 409 : 501, trigger ? 'local trigger requires a CLI message' : 'automation execution requires webui.automation-execution.v1');
       await this.#cron.run(job!, jobs, () => save('cron'), request);

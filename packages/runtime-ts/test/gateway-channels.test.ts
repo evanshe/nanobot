@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,10 @@ import { test } from 'node:test';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
 import { channelGrants } from '../src/gateway/channel-access.ts';
+import type { AgentLoop, AgentRuntime } from '../src/agent/loop.ts';
+import { MessageBus } from '../src/bus/index.ts';
+import { GatewayChannels } from '../src/gateway/channels.ts';
+import type { GatewayChannelCommands } from '../src/gateway/channel-commands.ts';
 
 test('channel grants reject coerced Teams auth, nonlocal MoChat sockets and duplicate Feishu IDs', () => {
   for (const key of ['validateInboundAuth', 'validate_inbound_auth']) {
@@ -28,14 +32,74 @@ test('channel grants reject coerced Teams auth, nonlocal MoChat sockets and dupl
   }
 });
 
-async function until<T>(read: () => T | undefined): Promise<T> {
+async function until<T>(read: () => T | undefined | Promise<T | undefined>): Promise<T> {
   for (let index = 0; index < 160; index++) {
-    const value = read();
+    const value = await read();
     if (value !== undefined) return value;
     await delay(50);
   }
   assert.fail('Timed out waiting for the external channel');
 }
+
+test('channel backpressure preserves terminal frames and scheduled delivery identity', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nanobot-ts-channel-pressure-'));
+  const records = join(root, 'frames.jsonl'), release = join(root, 'release'), worker = join(root, 'synthetic-adapter');
+  const source = [
+    '#!' + process.execPath,
+    "const { appendFileSync, existsSync } = require('node:fs');",
+    "const { createInterface } = require('node:readline');",
+    "const { setTimeout: delay } = require('node:timers/promises');",
+    "const reply = frame => process.stdout.write(JSON.stringify(frame) + '\\n');",
+    "(async () => {",
+    "  for await (const line of createInterface({input: process.stdin})) {",
+    "    const frame = JSON.parse(line);",
+    "    if (frame.kind === 'stop') break;",
+    "    if (frame.kind === 'start') reply({kind: 'status', states: {weixin: 'running'}});",
+    "    if (frame.kind !== 'send') continue;",
+    "    appendFileSync(" + JSON.stringify(records) + ", JSON.stringify(frame.message) + '\\n');",
+    "    while (!existsSync(" + JSON.stringify(release) + ")) await delay(10);",
+    "    reply({kind: 'delivered', id: frame.id, outcome: 'sent'});",
+    "  }",
+    "})().catch(() => { process.exitCode = 1; });",
+  ].join('\n') + '\n';
+  await writeFile(worker, source, { mode: 0o700 });
+  const bus = new MessageBus<AgentRuntime>();
+  const inboundIsUnexpected = new Proxy({}, { get() { assert.fail('The outbound fixture issued an unexpected inbound turn'); } });
+  const channels = new GatewayChannels({ weixin: { enabled: true } }, {
+    python: worker, directory: root, workspace: root, connects: [], policy: {}, toolHintMaxLength: 200, sendMaxRetries: 1,
+    bus, loop: inboundIsUnexpected as AgentLoop, commands: inboundIsUnexpected as GatewayChannelCommands,
+    authorizeMedia: async () => {}, transcribe: async () => '',
+  });
+  const message = { channel: 'weixin', chatId: 'fixture', metadata: {} };
+  try {
+    await until(() => channels.state('weixin') === 'running' ? true : undefined);
+    for (let index = 0; index < 256; index++) {
+      const content = 'delta-' + index;
+      await bus.publishOutbound({ ...message, content, event: { kind: 'stream_delta', content } });
+    }
+    await until(async () => (await readFile(records, 'utf8').catch(() => '')) ? true : undefined);
+    let settled = false;
+    const terminal = bus.publishOutbound({ ...message, content: 'terminal', event: { kind: 'stream_end', content: 'terminal' } });
+    const final = bus.publishOutbound({ ...message, content: 'final' });
+    const pending = Promise.all([terminal, final]).then(() => { settled = true; });
+    await bus.publishOutbound({ ...message, content: 'unnecessary progress', event: { kind: 'progress', content: 'unnecessary progress' } });
+    assert.equal(settled, false);
+    await writeFile(release, '');
+    await pending;
+    const signal = new AbortController().signal;
+    assert.equal(await channels.deliver({ ...message, content: 'scheduled', deliveryId: 'cron:fixture', delivery: {
+      runId: 'cron:fixture', sessionKey: 'weixin:fixture', sessionGeneration: 'scheduled-generation',
+    } }, signal, async () => true), true);
+    const frames = (await readFile(records, 'utf8')).trim().split('\n').map(row => JSON.parse(row));
+    assert.deepEqual(frames.map(row => row.content), [...Array.from({ length: 256 }, (_, index) => 'delta-' + index), 'terminal', 'final', 'scheduled']);
+    assert.equal(frames.at(-3).event.kind, 'stream_end');
+    assert.equal(frames.at(-1).delivery_id, 'cron:fixture');
+  } finally {
+    await writeFile(release, '');
+    await channels.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('Signal connects through its real SSE and JSON-RPC adapter, enforces permission, retains model history and cancels a running turn', { timeout: 40000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'nanobot-ts-channels-'));

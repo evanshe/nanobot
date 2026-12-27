@@ -62,7 +62,8 @@ export function withCronTool(base: AgentTools, owner: GatewayAutomations, key: s
         const job = await owner.createCron({ key, generation, name, message, schedule: rule, signal, destination });
         return success("Created job '" + job.name + "' (id: " + job.id + ')');
       }
-      const jobs = await owner.cronJobs(key);
+      const scopedGeneration = destination ? generation : undefined;
+      const jobs = await owner.cronJobs(key, scopedGeneration);
       signal.throwIfAborted();
       if (action === 'list') {
         const selected = jobs.filter(job => job.enabled || args.include_disabled === true);
@@ -75,7 +76,7 @@ export function withCronTool(base: AgentTools, owner: GatewayAutomations, key: s
       const values: ConfigObject = { ...(rule ? { schedule: rule } : {}),
         ...(args.message !== undefined ? { message: args.message } : {}), ...(args.name !== undefined ? { name: args.name } : {}) };
       if (action === 'update' && !Object.keys(values).length) return { status: 'error', content: 'Supply a name, message, or schedule to update.' };
-      await owner.mutate(action === 'remove' ? 'delete' : String(action), { id: job.id, values }, undefined, key);
+      await owner.mutate(action === 'remove' ? 'delete' : String(action), { id: job.id, values }, undefined, key, scopedGeneration);
       return success('Updated automation ' + job.id + '.');
     },
   }]);

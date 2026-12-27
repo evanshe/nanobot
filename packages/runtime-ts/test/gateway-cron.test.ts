@@ -107,6 +107,38 @@ test('a transient terminal audit write failure retries publication without a mod
   } finally { await cron.close(); await files.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test('external Cron tools cannot discover or change jobs from a replaced conversation generation', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nanobot-external-cron-scope-'));
+  const workspace = join(root, 'work'), sessions = await openSessionStore({ workspace, sessionsRoot: join(root, 'state') });
+  const owner = new GatewayAutomations({ configRoot: join(root, 'config'), workspaceRoot: workspace, authorize: async () => {},
+    sessions: sessions.state, defaults: { defaultWorkspace: workspace, defaultRestrictToWorkspace: true },
+    cron: { admission: new RuntimeAdmission(), submit: async () => { throw new Error('fixture must not run'); }, external: channel => channel === 'weixin' } });
+  const key = 'weixin:fixture-account', destination = { channel: 'weixin', chatId: 'fixture-account', metadata: {} };
+  const schedule = { kind: 'every' as const, every_ms: 60_000, at_ms: null, expr: null, tz: null };
+  try {
+    const original = await sessions.state.get(key);
+    const job = await owner.createCron({ key, destination, generation: original.generation, name: 'First', message: 'First receipt', schedule });
+    assert.deepEqual((await owner.cronJobs(key, original.generation)).map(row => row.id), [job.id]);
+    await sessions.state.reset(key);
+    const current = await sessions.state.get(key);
+    assert.notEqual(current.generation, original.generation);
+    assert.deepEqual(await owner.cronJobs(key, original.generation), []);
+    assert.deepEqual(await owner.cronJobs(key, current.generation), []);
+    for (const generation of [original.generation, current.generation]) {
+      for (const action of ['update', 'disable', 'delete']) {
+        await assert.rejects(owner.mutate(action, { id: job.id, values: { name: 'Unexpected' } }, undefined, key, generation), /automation not found/);
+      }
+    }
+    const next = await owner.createCron({ key, destination, generation: current.generation, name: 'Current', message: 'Current receipt', schedule });
+    assert.deepEqual((await owner.cronJobs(key, current.generation)).map(row => row.id), [next.id]);
+    await owner.mutate('disable', { id: next.id }, undefined, key, current.generation);
+    assert.equal((await owner.cronJobs(key, current.generation))[0].enabled, false);
+    const entries = (await owner.payload()).jobs as ConfigObject[];
+    assert.equal(entries.find(row => row.id === job.id)?.name, 'First');
+    assert.equal(entries.find(row => row.id === job.id)?.enabled, true);
+  } finally { await owner.close(); await sessions.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test('Cron authoring, enabling, and rebind validate before publishing state', async () => {
   const root = await mkdtemp(join(tmpdir(), 'nanobot-cron-validation-'));
   const config = join(root, 'config'), workspace = join(root, 'work');
