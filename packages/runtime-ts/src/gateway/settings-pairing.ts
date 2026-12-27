@@ -3,7 +3,7 @@ import type { Configuration, ConfigObject } from '../config/index.ts';
 import type { Json } from '../config/decoder.ts';
 import { object } from '../config/decoder.ts';
 import { pythonString, stripPythonWhitespace } from '../python-text.ts';
-import { atomicPrivateWrite } from '../session/files.ts';
+import { atomicPrivateWrite, withNamespaceLock } from '../session/files.ts';
 import { GatewayReadError } from './reads.ts';
 import { readInstanceBytes } from './settings-local-json.ts';
 type PairingState = { approved: ConfigObject; pending: ConfigObject; order: string[] };
@@ -38,11 +38,15 @@ export async function settingsPairing(config: Configuration, now = Date.now() / 
 export async function mutateSettingsPairing(config: Configuration, action: 'approve' | 'deny', values: ConfigObject, now = Date.now() / 1000, authorize?: (path: string) => Promise<void>): Promise<ConfigObject> {
   if (Object.keys(values).some(key => key !== 'code')) throw new GatewayReadError(400, 'invalid pairing request');
   const raw = values.code, code = typeof raw === 'string' ? stripPythonWhitespace(raw) : typeof raw === 'number' || typeof raw === 'boolean' ? String(raw) : ''; if (!code) throw new GatewayReadError(400, 'Missing pairing code'); if ([...code].length > 512) throw new GatewayReadError(413, 'pairing code is too long');
+  const lock = join(config.runtimeDataDir, '.pairing.lock');
+  await authorize?.(lock);
+  return withNamespaceLock(lock, async () => {
   const data = await state(config, authorize); for (const key of data.order) if (!live(data.pending[key], now)) delete data.pending[key]; const entry = Object.hasOwn(data.pending, code) ? data.pending[code] : undefined; if (!object(entry)) throw new GatewayReadError(404, 'Pairing code not found or expired');
   const channel = String(entry.channel), sender = pythonString(entry.sender_id); delete data.pending[code];
   if (action === 'approve') { const existing = Object.hasOwn(data.approved, channel) ? data.approved[channel] : undefined; data.approved = { ...data.approved, [channel]: [...new Set([...(Array.isArray(existing) ? existing.map(item => String(item)) : []), sender])].sort(binary) }; }
   const result: ConfigObject = { ...payload(data, now), last_action: action === 'approve' ? { ok: true, action, message: `Approved ${sender} for ${channel}`, channel, sender_id: sender, code } : { ok: true, action, message: `Denied pairing code ${code}`, code } };
   await saveState(config, data, authorize); return result;
+  });
 }
 
 async function saveState(config: Configuration, data: PairingState, authorize?: (path: string) => Promise<void>): Promise<void> {
@@ -52,6 +56,10 @@ async function saveState(config: Configuration, data: PairingState, authorize?: 
 
 /** The slash revoke shares the exact private store and FIFO with settings approval. */
 export async function revokePairing(config: Configuration, channel: string, sender: string, authorize?: (path: string) => Promise<void>): Promise<boolean> {
+  const lock = join(config.runtimeDataDir, '.pairing.lock');
+  await authorize?.(lock);
+  return withNamespaceLock(lock, async () => {
   const data = await state(config, authorize), users = Object.hasOwn(data.approved, channel) ? data.approved[channel] : undefined; if (!Array.isArray(users) || !users.includes(sender)) return false;
   const retained = users.filter(value => value !== sender); if (retained.length) data.approved[channel] = retained; else delete data.approved[channel]; await saveState(config, data, authorize); return true;
+  });
 }

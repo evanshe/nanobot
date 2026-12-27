@@ -124,3 +124,11 @@ Keep `subagents` disabled when running isolated pilot tests until these findings
 - **P1** The parent loop writes an interim model-input checkpoint when it accepts a child report. Recovery rejects the inserted system message, and the interim checkpoint lacks the `v1` provider-state version marker. Restart can invalidate that checkpoint.
 - **P1** A normal follow-up accepted during a tool-free idle summary can be consumed by that summary turn. The turn can then discard the follow-up without running its requested tools.
 - **P2** A terminal child result is stored with the child, while delivery to the parent model is queued in memory. A gateway restart can leave a completed result visible in the child archive without delivering it to the parent model.
+
+## 6.5 External channels
+
+The first channel batch runs the existing Signal platform adapter against a signal-cli daemon selected in the private pilot service manifest. A `channels.signal` grant has `enabled`, `phoneNumber`, `daemonHost`, `daemonPort` and the existing Signal DM and group policy fields. A synthetic manifest requires an explicit loopback daemon. Signal attachment files for this pilot belong under `config/signal-attachments`. An ordinary copied profile grants no external channels and the default gateway remains Python.
+
+TypeScript owns external channel process lifetime, inbound turn admission, conversation generation and SQLite history. The platform process adapts the bundled Signal SSE and JSON-RPC transport and keeps its native allowlist, pairing, typing and formatting behavior. The parent schedules ordered outbound writes by destination, tracks acknowledgements and retries only deliveries the adapter reports were never submitted. It cancels owned turns when the transport exits and stops the adapter on shutdown. Authenticated feature settings project the live adapter state. Pairing edits and platform-created requests share the private store and process lock.
+
+The loopback Signal fixture exercises a denied DM and pairing reply without a model call, an allowed DM and model response, persistent conversation history after gateway restart and cancellation of a running response through `/stop`.

@@ -379,7 +379,8 @@ class ChannelManager:
             return False
         return ch.send_tool_hints if tool_hint else ch.send_progress
 
-    def _resolve_bool_override(self, section: Any, key: str, default: bool) -> bool:
+    @staticmethod
+    def _resolve_bool_override(section: Any, key: str, default: bool) -> bool:
         if isinstance(section, dict):
             section_data = cast(dict[str, Any], section)
             value = section_data.get(key)

@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import shutil
+import stat
 import unicodedata
 from collections import deque
 from collections.abc import AsyncGenerator, Callable
@@ -863,11 +864,12 @@ class SignalChannel(BaseChannel):
                 attachment_id = attachment.get("id")
                 content_type = attachment.get("contentType", "")
                 filename = attachment.get("filename") or f"attachment_{attachment_id}"
-                if not attachment_id:
+                if not isinstance(attachment_id, str) or attachment_id in {"", ".", ".."} or Path(attachment_id).name != attachment_id or "\\" in attachment_id:
                     continue
                 try:
                     source_path = self._signal_attachments_dir() / attachment_id
-                    if source_path.exists():
+                    source_info = source_path.lstat() if source_path.exists() else None
+                    if source_info is not None and stat.S_ISREG(source_info.st_mode) and source_info.st_nlink == 1:
                         dest_path = media_dir / f"signal_{safe_filename(filename)}"
                         shutil.copy2(source_path, dest_path)
                         media_paths.append(str(dest_path))

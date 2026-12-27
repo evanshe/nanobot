@@ -1,3 +1,5 @@
+import { channelGrants } from './channel-access.ts';
+import type { ChannelGrants } from './channel-access.ts';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
@@ -14,7 +16,7 @@ import { oauthAccess } from './oauth-contract.ts';
 import type { OAuthAccess } from './oauth-contract.ts';
 import { gatewayInstallation } from './installation.ts';
 import type { GatewayInstallation } from './installation.ts';
-export type PilotServices = Readonly<{ providers: readonly { providerBase: string; apiKey: string }[]; httpOrigins: readonly string[]; oauthProviders: readonly OAuthAccess[]; providerProxy?: string; dream?: boolean; cron?: boolean; triggers?: boolean; subagents?: boolean }>;
+export type PilotServices = Readonly<{ providers: readonly { providerBase: string; apiKey: string }[]; httpOrigins: readonly string[]; oauthProviders: readonly OAuthAccess[]; providerProxy?: string; dream?: boolean; cron?: boolean; triggers?: boolean; subagents?: boolean; channels: ChannelGrants }>;
 async function privateJson(path: string, maximumBytes = 2 * 1024 * 1024): Promise<ConfigObject> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try { const info = await file.stat(); if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || info.mode & 0o077 || info.size > maximumBytes) throw new GatewayIsolationError('private pilot metadata has unsupported identity'); const raw: unknown = JSON.parse(await file.readFile('utf8')); if (!object(raw)) throw new GatewayIsolationError('invalid private pilot metadata'); return raw; } finally { await file.close(); }
@@ -50,12 +52,14 @@ export class GatewayPilotAdmission {
     }
     await verify(installationRoot); if (Object.keys(files).length !== inventory.size) throw new GatewayIsolationError('installed pilot payload is incomplete');
     const raw = await privateJson(profile), profileRoot = dirname(profile), source = roots(raw.source), target = roots(raw.target);
-    if (raw.schema_version !== 1 || raw.runtime !== 'typescript' || raw.version !== manifest.version || !['synthetic-fixture', 'explicit-source'].includes(String(raw.provenance)) || !object(raw.source_snapshot) || !Object.keys(raw.source_snapshot).length || !Array.isArray(raw.external_owners_disabled) || !['delivery', 'channels', 'write_recovery'].every(name => (raw.external_owners_disabled as unknown[]).includes(name))) throw new GatewayIsolationError('complete explicit copied pilot profile required');
+    if (raw.schema_version !== 1 || raw.runtime !== 'typescript' || raw.version !== manifest.version || !['synthetic-fixture', 'explicit-source'].includes(String(raw.provenance)) || !object(raw.source_snapshot) || !Object.keys(raw.source_snapshot).length || !Array.isArray(raw.external_owners_disabled) || !['delivery', 'write_recovery'].every(name => (raw.external_owners_disabled as unknown[]).includes(name))) throw new GatewayIsolationError('complete explicit copied pilot profile required');
     for (const [name, leaf] of [['configRoot', 'config'], ['stateRoot', 'state'], ['workspaceRoot', 'workspace']] as const) if (target[name] !== join(profileRoot, leaf)) throw new GatewayIsolationError('private pilot roots do not match the selected profile');
     const marker = await privateJson(join(target.configRoot, '.typescript-pilot.json')); if (marker.manifest !== profile || marker.runtime !== 'typescript') throw new GatewayIsolationError('private pilot profile owner mismatch');
     for (const path of [installationRoot, profileRoot, ...Object.values(target)]) { const info = await lstat(path); if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & 0o077) throw new GatewayIsolationError('pilot roots must be private owned directories'); }
     const isolation = await validateGatewayIsolation(source, target); if (Object.values(target).some(path => path !== Object.values(isolation.target).find(value => value === path))) throw new GatewayIsolationError('private pilot root alias');
     if (!object(raw.services) || !Array.isArray(raw.services.providers) || !raw.services.providers.length || raw.services.providers.length > 32 || !Array.isArray(raw.services.httpOrigins)) throw new GatewayIsolationError('explicit bounded pilot services required');
+    const channels = channelGrants(raw.services.channels, raw.provenance === 'synthetic-fixture');
+    if ((Object.keys(channels).length > 0) === raw.external_owners_disabled.includes('channels')) throw new GatewayIsolationError('Conflicting external channel authority');
     const oauthProviders = oauthAccess(raw.services.oauthProviders, raw.provenance === 'synthetic-fixture');
     if (raw.services.dream !== undefined && typeof raw.services.dream !== 'boolean') throw new GatewayIsolationError('Dream authority must be an explicit boolean');
     const dream = raw.services.dream === true;
@@ -74,6 +78,6 @@ export class GatewayPilotAdmission {
     if (httpOrigins.length > 64 || new Set(httpOrigins).size !== httpOrigins.length || typeof raw.model !== 'string' || !raw.model.trim()) throw new GatewayIsolationError('invalid pilot model or service scope');
     if (!isAbsolute(manifest.python_executable)) throw new GatewayIsolationError('installed Python interpreter required'); const python = await open(manifest.python_executable, 'r'); try { const hash = createHash('sha256'); for await (const bytes of python.createReadStream({ autoClose: false })) hash.update(bytes); if (hash.digest('hex') !== manifest.python_sha256) throw new GatewayIsolationError('owning Python interpreter changed'); } finally { await python.close(); }
     const assets = await GatewayLocalClientAssets.open(join(installationRoot, 'python/nanobot/web/dist'), manifest.assets as Record<string, string>), installation = gatewayInstallation(observer, manifest.version);
-    return new GatewayPilotAdmission({ profile, installationRoot: base, source: isolation.source, target: isolation.target, services: Object.freeze({ providers: Object.freeze(providers), httpOrigins: Object.freeze(httpOrigins), oauthProviders, ...(dream ? { dream } : {}), ...(cron ? { cron } : {}), ...(triggers ? { triggers } : {}), ...(subagents ? { subagents } : {}), ...(providerProxy ? { providerProxy } : {}) }), model: raw.model, version: manifest.version, installation, assets, pythonExecutable: manifest.python_executable });
+    return new GatewayPilotAdmission({ profile, installationRoot: base, source: isolation.source, target: isolation.target, services: Object.freeze({ providers: Object.freeze(providers), httpOrigins: Object.freeze(httpOrigins), oauthProviders, channels, ...(dream ? { dream } : {}), ...(cron ? { cron } : {}), ...(triggers ? { triggers } : {}), ...(subagents ? { subagents } : {}), ...(providerProxy ? { providerProxy } : {}) }), model: raw.model, version: manifest.version, installation, assets, pythonExecutable: manifest.python_executable });
   }
 }

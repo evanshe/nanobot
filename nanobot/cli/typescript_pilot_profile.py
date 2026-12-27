@@ -41,6 +41,7 @@ class PilotServices(TypedDict):
     cron: NotRequired[bool]
     triggers: NotRequired[bool]
     subagents: NotRequired[bool]
+    channels: NotRequired[dict[str, dict[str, Any]]]
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
@@ -49,7 +50,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -125,6 +126,26 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         if not isinstance(data["subagents"], bool):
             raise ValueError("Subagent authority must be an explicit boolean")
         result["subagents"] = data["subagents"]
+    if "channels" in data:
+        configs = data["channels"]
+        if not isinstance(configs, dict):
+            raise ValueError("Invalid explicit channel registry")
+        channel_configs: dict[str, dict[str, Any]] = {}
+        for name, section in cast(dict[str, object], configs).items():
+            if name not in {"signal"} or not isinstance(section, dict):
+                raise ValueError("Invalid explicit channel grant")
+            values = cast(dict[str, Any], section)
+            if not isinstance(values.get("enabled"), bool) or "${" in json.dumps(values):
+                raise ValueError("Invalid explicit channel grant")
+            if synthetic and name == "signal" and (
+                values.get("daemonHost") not in ("127.0.0.1", "localhost")
+                or type(values.get("daemonPort")) is not int
+                or not 1 <= values["daemonPort"] <= 65535
+                or "attachmentsDir" in values or "attachments_dir" in values
+            ):
+                raise ValueError("Synthetic Signal channels require an explicit loopback daemon")
+            channel_configs[name] = values
+        result["channels"] = channel_configs
     return result
 
 
@@ -488,6 +509,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
                 warnings.warn(note, stacklevel=2)
         first = services["providers"][0]
         projected = {"agents": {"defaults": defaults}, "providers": {"openai": {"apiBase": first["providerBase"], "apiKey": first["apiKey"], "api": {"supportedApis": ["chat_completions"], "preferredApi": "chat_completions"}}}, "modelPresets": presets, "tools": tools, "channels": {"websocket": {"enabled": True, "host": "127.0.0.1", "port": 0, "tokenIssueSecret": secrets.token_urlsafe(32)}}, "gateway": {"host": "127.0.0.1", "port": 0, "heartbeat": {"enabled": False}}}
+        projected["channels"].update(services.get("channels", {}))
         if "providerProxy" in services:
             projected["network"] = {"proxy": services["providerProxy"]}
         _private_json(temporary["configRoot"] / "config.json", projected)
@@ -501,7 +523,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
                 note = f"{isolated} copied subagent task(s) remain isolated because their original parent conversation generation could not be verified."
                 projection_notes.append(note)
                 warnings.warn(note, stacklevel=2)
-        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["delivery", "channels", "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"]), *([] if services.get("triggers") else ["triggers"]), *([] if services.get("subagents") else ["subagents"])]}
+        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["delivery", *([] if services.get("channels") else ["channels"]), "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"]), *([] if services.get("triggers") else ["triggers"]), *([] if services.get("subagents") else ["subagents"])]}
         if projection_notes:
             manifest["projection_notes"] = projection_notes
         _private_json(staging / "pilot.json", manifest)

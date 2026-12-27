@@ -6,11 +6,14 @@ Each instance stores approved senders and pending codes per channel in ``pairing
 from __future__ import annotations
 
 import json
+import os
 import secrets
+import stat
 import string
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -21,6 +24,42 @@ from nanobot.utils.helpers import _write_text_atomic  # pyright: ignore[reportPr
 
 # Both synchronous CLI calls and async channel handlers use this store.
 _LOCK = threading.Lock()
+_shared_process_lock = False
+
+
+def enable_shared_process_lock() -> None:
+    """Coordinate an isolated Linux channel transport with its parent gateway."""
+    global _shared_process_lock
+    _shared_process_lock = True
+
+
+@contextmanager
+def _locked() -> Generator[None]:
+    with _LOCK:
+        if not _shared_process_lock:
+            yield
+            return
+        import fcntl
+
+        root = _store_path().parent
+        path = root / ".pairing.lock"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise OSError("Unsupported pairing lock identity")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            store = _store_path()
+            try:
+                info = store.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise OSError("Unsupported pairing store identity")
+            except FileNotFoundError:
+                pass
+            yield
+        finally:
+            os.close(fd)
+
 _ALPHABET = string.ascii_uppercase + string.digits
 _CODE_LENGTH = 8
 _TTL_DEFAULT_S = 600
@@ -125,7 +164,7 @@ def generate_code(
 
     Returns the code (e.g. ``"ABCD-EFGH"``).
     """
-    with _LOCK:
+    with _locked():
         data = _load()
         _gc_pending(data)
         sender = str(sender_id)
@@ -159,7 +198,7 @@ def record_delivery(
     transport result or reset any approvals.
     """
     try:
-        with _LOCK:
+        with _locked():
             data = _load()
             _gc_pending(data)
             info = data["pending"].get(code)
@@ -181,7 +220,7 @@ def approve_code(
     Returns ``(channel, sender_id)`` on success, or ``None`` if the code
     does not exist or has expired.
     """
-    with _LOCK:
+    with _locked():
         data = _load()
         _gc_pending(data)
         pending: dict[str, Any] = data.get("pending", {})
@@ -202,7 +241,7 @@ def deny_code(code: str, *, on_change: Callable[[], object] | None = None) -> bo
 
     Returns ``True`` if the code existed and was removed.
     """
-    with _LOCK:
+    with _locked():
         data = _load()
         _gc_pending(data)
         pending: dict[str, Any] = data.get("pending", {})
@@ -217,7 +256,7 @@ def deny_code(code: str, *, on_change: Callable[[], object] | None = None) -> bo
 
 def is_approved(channel: str, sender_id: str) -> bool:
     """Check whether *sender_id* has been approved on *channel*."""
-    with _LOCK:
+    with _locked():
         try:
             data = _load()
         except OSError:
@@ -229,7 +268,7 @@ def is_approved(channel: str, sender_id: str) -> bool:
 
 def list_pending() -> list[dict[str, Any]]:
     """Return all non-expired pending pairing requests."""
-    with _LOCK:
+    with _locked():
         try:
             data = _load()
         except OSError:
@@ -249,7 +288,7 @@ def revoke(
 
     Returns ``True`` if the sender was present and removed.
     """
-    with _LOCK:
+    with _locked():
         data = _load()
         approved: dict[str, set[str]] = data.get("approved", {})
         users = approved.get(channel, set())
@@ -270,7 +309,7 @@ def revoke_channel(channel: str) -> int:
 
     Returns the number of approved senders that were removed.
     """
-    with _LOCK:
+    with _locked():
         data = _load()
         approved: dict[str, set[str]] = data.get("approved", {})
         users = approved.pop(channel, set())
@@ -283,7 +322,7 @@ def revoke_channel(channel: str) -> int:
 
 def clear_channel(channel: str) -> dict[str, int]:
     """Remove approved senders and pending requests for *channel*."""
-    with _LOCK:
+    with _locked():
         data = _load()
         _gc_pending(data)
         approved: dict[str, set[str]] = data.get("approved", {})
@@ -313,7 +352,7 @@ def clear_channel(channel: str) -> dict[str, int]:
 
 def get_approved(channel: str) -> list[str]:
     """Return all approved sender IDs for *channel*."""
-    with _LOCK:
+    with _locked():
         try:
             data = _load()
         except OSError:
