@@ -301,11 +301,15 @@ class WeixinChannel(BaseChannel):
     def default_config(cls) -> dict[str, Any]:
         return WeixinConfig().model_dump(by_alias=True)
 
-    def __init__(self, config: Any, bus: MessageBus):
+    def __init__(self, config: Any, bus: MessageBus, *, restrict_endpoints: bool = False):
         if isinstance(config, dict):
             config = WeixinConfig.model_validate(config)
         super().__init__(config, bus)
         self.config: WeixinConfig = config
+        self._api_origin = self._http_origin(httpx.URL(config.base_url)) if restrict_endpoints else None
+        self._cdn_origin = self._http_origin(httpx.URL(config.cdn_base_url)) if restrict_endpoints else None
+        if restrict_endpoints and (self._api_origin is None or self._cdn_origin is None):
+            raise ValueError("The WeChat profile requires explicit HTTP endpoints")
 
         self._client: httpx.AsyncClient | None = None
         self._get_updates_buf: str = ""
@@ -349,12 +353,32 @@ class WeixinChannel(BaseChannel):
         return None
 
     @staticmethod
-    def _new_http_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
+    def _http_origin(url: httpx.URL) -> tuple[str, str, int | None] | None:
+        if url.scheme not in {"http", "https"} or not url.host or url.userinfo:
+            return None
+        return url.scheme, url.host, url.port
+
+    def connect_allows_base_url(self, base_url: str) -> bool:
+        """Restrict selected-profile QR polling and new account credentials."""
+        if self._api_origin is None or not base_url:
+            return True
+        try:
+            url = httpx.URL(base_url)
+            return not (url.query or url.fragment) and self._http_origin(url) == self._api_origin
+        except (TypeError, httpx.InvalidURL):
+            return False
+
+    async def _authorize_request(self, request: httpx.Request) -> None:
+        if self._http_origin(request.url) not in (self._api_origin, self._cdn_origin):
+            raise ValueError("The WeChat request is outside the selected channel endpoints")
+
+    def _new_http_client(self, timeout: httpx.Timeout) -> httpx.AsyncClient:
         """Create a direct-route client shared by login, connect, and polling."""
         return httpx.AsyncClient(
             timeout=timeout,
             follow_redirects=True,
             trust_env=False,
+            event_hooks={"request": [self._authorize_request]} if self._api_origin else None,
         )
 
 
@@ -387,6 +411,9 @@ class WeixinChannel(BaseChannel):
                 != self._token_fingerprint(required_replaced_config_token)
             ):
                 return False
+            base_url = data.get("base_url", "")
+            if not self.connect_allows_base_url(base_url):
+                return False
             self._token = data.get("token", "")
             self._replaced_config_token_hash = replaced_config_token_hash
             self._get_updates_buf = data.get("get_updates_buf", "")
@@ -408,7 +435,6 @@ class WeixinChannel(BaseChannel):
                 }
             else:
                 self._typing_tickets = {}
-            base_url = data.get("base_url", "")
             if base_url:
                 self.config.base_url = base_url
             return bool(self._token)
@@ -464,6 +490,8 @@ class WeixinChannel(BaseChannel):
             state_file.write_text(json.dumps(data, ensure_ascii=False))
 
     def _commit_account(self, *, token: str, base_url: str) -> None:
+        if not self.connect_allows_base_url(base_url):
+            raise ValueError("The WeChat account is outside the selected channel endpoint")
         self._token = token
         self._auth_required = False
         # A successful QR scan replaces only the configured token it was started
@@ -671,6 +699,8 @@ class WeixinChannel(BaseChannel):
         auth: bool = True,
     ) -> dict[str, Any]:
         assert self._client is not None
+        if not self.connect_allows_base_url(base_url):
+            raise ValueError("The WeChat login is outside the selected channel endpoint")
         url = f"{base_url.rstrip('/')}/{endpoint}"
         hdrs = self._make_headers(auth=auth)
         return await self._request_json(

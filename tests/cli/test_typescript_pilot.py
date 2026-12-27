@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from nanobot.cli.typescript_pilot_profile import create_private_pilot
+from nanobot.cli.typescript_pilot_profile import create_private_pilot, read_services
 
 
 def fixture(tmp_path: Path) -> tuple[dict[str, str], Path]:
@@ -250,3 +250,22 @@ async def test_subagent_copy_binds_only_the_generation_that_owns_the_original_tu
             assert "parent_generation" not in copied_metadata(task)
     with sqlite3.connect(state / sqlite_path) as original:
         assert not original.execute("SELECT 1 FROM sessions WHERE json_extract(metadata,'$.parent_generation') IS NOT NULL").fetchone()
+
+
+@pytest.mark.parametrize(("name", "grant", "synthetic", "reason"), [
+    ("msteams", {"host": "127.0.0.1", "validateInboundAuth": "false"}, False, "authenticated ingress"),
+    ("msteams", {"host": "127.0.0.1", "validate_inbound_auth": 0}, False, "authenticated ingress"),
+    ("mochat", {"baseUrl": "http://127.0.0.1:12345", "socketUrl": "https://synthetic.invalid:12345"}, True, "local fixtures"),
+    ("mochat", {"baseUrl": "http://127.0.0.1:12345", "socket_url": "https://synthetic.invalid:12345"}, True, "local fixtures"),
+    ("feishu", {"instances": [{"id": "default"}, {"instance_id": " default "}]}, False, "duplicate Feishu"),
+    ("feishu", {"instances": [{"instanceId": "assistant-2"}, {}]}, False, "duplicate Feishu"),
+])
+def test_rejects_ambiguous_or_out_of_scope_channel_grants(tmp_path, name, grant, synthetic, reason):
+    _, services = fixture(tmp_path)
+    data = json.loads(services.read_text())
+    if not synthetic:
+        data["providers"][0]["providerBase"] = "https://synthetic.invalid/v1"
+    data["channels"] = {name: {"enabled": True, **grant}}
+    services.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=reason):
+        read_services(services, synthetic=synthetic)

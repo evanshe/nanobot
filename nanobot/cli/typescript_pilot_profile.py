@@ -154,8 +154,22 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
                 raise ValueError("Channel listeners require explicit loopback scope")
             if name == "telegram" and values.get("webhookListenHost", values.get("webhook_listen_host", "127.0.0.1")) not in ("127.0.0.1", "::1"):
                 raise ValueError("Channel listeners require explicit loopback scope")
-            if name == "msteams" and (values.get("validateInboundAuth") is False or values.get("validate_inbound_auth") is False):
+            if name == "msteams" and any(
+                key in values and values[key] is not True for key in ("validateInboundAuth", "validate_inbound_auth")
+            ):
                 raise ValueError("Teams requires authenticated ingress")
+            if name == "feishu" and isinstance(instances := values.get("instances"), list):
+                from nanobot.channels.feishu.instances import validate_instance_id
+
+                ids: set[str] = set()
+                for index, instance in enumerate(cast(list[object], instances)):
+                    if not isinstance(instance, dict):
+                        raise ValueError("Invalid Feishu channel instance")
+                    entry = cast(dict[str, Any], instance)
+                    raw_id = entry.get("id") or entry.get("instanceId") or entry.get("instance_id") or ("default" if index == 0 else f"assistant-{index + 1}")
+                    if not isinstance(raw_id, str) or len(instance_id := validate_instance_id(raw_id)) > 64 or instance_id in ids:
+                        raise ValueError("Invalid or duplicate Feishu channel instance ID")
+                    ids.add(instance_id)
             if synthetic and not _synthetic_channel(name, values):
                 raise ValueError("Synthetic channels require explicit local fixtures")
             channel_configs[name] = values
@@ -216,6 +230,11 @@ def _synthetic_channel(name: str, values: dict[str, Any]) -> bool:
     spec = endpoints.get(name)
     if spec is None or spec[1] in values or not local_url(spec[0], spec[2]):
         return False
+    if name == "mochat":
+        fields = {"socketUrl", "socket_url"}.intersection(values)
+        return len(fields) == 0 or len(fields) == 1 and (
+            values[field := next(iter(fields))] == "" or local_url(field, ("http", "https"))
+        )
     return name != "weixin" or (local_url("cdnBaseUrl", ("http", "https"))
                                and "cdn_base_url" not in values
                                and isinstance(values.get("token"), str) and bool(values["token"]))

@@ -4,6 +4,7 @@ import type { ConfigObject, Json } from '../config/decoder.ts';
 import { saveConfig } from '../config/index.ts';
 import type { Configuration } from '../config/index.ts';
 import type { GatewayConfiguration } from './configuration.ts';
+import { feishuChannelInstances } from './channel-access.ts';
 import type { ChannelGrants } from './channel-access.ts';
 import type { GatewayChannels } from './channels.ts';
 import { GatewayReadError } from './reads.ts';
@@ -21,11 +22,7 @@ const credentialPaths: Readonly<Record<string, readonly string[]>> = {
 };
 
 export function allowedChannelInstances(name: string, section: ConfigObject): Map<string, ConfigObject> {
-  if (name !== 'feishu' || !Array.isArray(section.instances)) return new Map([['default', section]]);
-  return new Map(section.instances.filter(object).map((item, index) => {
-    const id = String(item.id || item.instanceId || item.instance_id || (index === 0 ? 'default' : `assistant-${index + 1}`));
-    return [id, item];
-  }).filter(([id]) => typeof id === 'string' && instanceName.test(id)) as [string, ConfigObject][]);
+  return name === 'feishu' ? feishuChannelInstances(section) : new Map([['default', section]]);
 }
 
 function snake(part: string): string { return part.replace(/[A-Z]/gu, letter => '_' + letter.toLowerCase()); }

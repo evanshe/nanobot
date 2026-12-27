@@ -136,6 +136,8 @@ async def run(output: TextIO, name: str, root: Path) -> None:
             options["network"] = network
         if name == "matrix":
             options.update(restrict_to_workspace=True, workspace=workspace)
+        if name == "weixin":
+            options["restrict_endpoints"] = True
         try:
             channel = cls(values, bus, **options)
         except Exception:
@@ -248,7 +250,13 @@ async def run(output: TextIO, name: str, root: Path) -> None:
                 else:
                     connector = connectors.get(name)
                     if connector is None:
-                        connector = connectors[name] = plugin.load_connector()
+                        if name == "weixin":
+                            from nanobot.channels.weixin.connect import WeixinConnectStore
+
+                            connector = WeixinConnectStore(restrict_endpoints=True)
+                        else:
+                            connector = plugin.load_connector()
+                        connectors[name] = connector
                     params = {
                         key: [str(value).lower() if isinstance(value, bool) else value]
                         for key, value in args.items()

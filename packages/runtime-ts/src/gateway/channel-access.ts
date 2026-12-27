@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
+import { stripPythonWhitespace } from '../python-text.ts';
 import { GatewayIsolationError } from './isolation.ts';
 import featureCatalog from './feature-catalog.json' with { type: 'json' };
 
@@ -27,7 +28,12 @@ function syntheticChannel(name: string, config: ConfigObject): boolean {
     case 'napcat': return localUrl(config.wsUrl, ['ws:', 'wss:']) && config.ws_url === undefined;
     case 'mattermost': return localUrl(config.serverUrl, ['http:', 'https:']) && config.server_url === undefined;
     case 'matrix': return localUrl(config.homeserver, ['http:', 'https:']);
-    case 'mochat': return localUrl(config.baseUrl, ['http:', 'https:']) && config.base_url === undefined;
+    case 'mochat': {
+      const socket = Object.hasOwn(config, 'socketUrl') ? config.socketUrl : config.socket_url;
+      return localUrl(config.baseUrl, ['http:', 'https:']) && !Object.hasOwn(config, 'base_url') &&
+        !(Object.hasOwn(config, 'socketUrl') && Object.hasOwn(config, 'socket_url')) &&
+        (socket === undefined || socket === '' || localUrl(socket, ['http:', 'https:']));
+    }
     case 'email': return [config.imapHost, config.smtpHost].every(host => loopback.has(String(host))) && localPort(config.imapPort) && localPort(config.smtpPort) && ['imap_host', 'smtp_host', 'imap_port', 'smtp_port'].every(key => !(key in config));
     case 'weixin': return localUrl(config.baseUrl, ['http:', 'https:']) && localUrl(config.cdnBaseUrl, ['http:', 'https:']) && config.base_url === undefined && config.cdn_base_url === undefined && typeof config.token === 'string' && !!config.token;
     default: return false;
@@ -43,12 +49,26 @@ function localListener(name: string, config: ConfigObject): boolean {
   return true;
 }
 
+export function feishuChannelInstances(section: ConfigObject): Map<string, ConfigObject> {
+  if (!Array.isArray(section.instances)) return new Map([['default', section]]);
+  const instances = new Map<string, ConfigObject>();
+  for (const [index, instance] of section.instances.entries()) {
+    if (!object(instance)) throw new GatewayIsolationError('Invalid Feishu channel instance');
+    const rawId = instance.id || instance.instanceId || instance.instance_id || (index === 0 ? 'default' : `assistant-${index + 1}`);
+    const id = typeof rawId === 'string' ? stripPythonWhitespace(rawId) : '';
+    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(id) || instances.has(id)) throw new GatewayIsolationError('Invalid or duplicate Feishu channel instance ID');
+    instances.set(id, instance);
+  }
+  return instances;
+}
+
 export function channelGrants(value: unknown, synthetic: boolean, adapterFixture = false): ChannelGrants {
   if (value === undefined) return Object.freeze({});
   if (!object(value) || Object.keys(value).length > supportedChannels.size) throw new GatewayIsolationError('Invalid explicit channel registry');
   for (const [name, config] of Object.entries(value)) {
     if (!supportedChannels.has(name) || !object(config) || typeof config.enabled !== 'boolean' || JSON.stringify(config).includes('${') || Object.keys(config).some(key => privatePath.has(key))) throw new GatewayIsolationError('Invalid explicit channel grant');
-    if (!localListener(name, config) || name === 'msteams' && (config.validateInboundAuth === false || config.validate_inbound_auth === false)) throw new GatewayIsolationError('Channel listeners require local scope and authenticated ingress');
+    if (!localListener(name, config) || name === 'msteams' && ['validateInboundAuth', 'validate_inbound_auth'].some(key => Object.hasOwn(config, key) && config[key] !== true)) throw new GatewayIsolationError('Channel listeners require local scope and authenticated ingress');
+    if (name === 'feishu') feishuChannelInstances(config);
     if (synthetic && !adapterFixture && !syntheticChannel(name, config)) throw new GatewayIsolationError('Synthetic channels require explicit local fixtures');
   }
   return Object.freeze(structuredClone(value) as Record<string, ConfigObject>);

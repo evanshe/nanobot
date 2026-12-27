@@ -9,6 +9,24 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
+import { channelGrants } from '../src/gateway/channel-access.ts';
+
+test('channel grants reject coerced Teams auth, nonlocal MoChat sockets and duplicate Feishu IDs', () => {
+  for (const key of ['validateInboundAuth', 'validate_inbound_auth']) {
+    for (const value of [false, 'false', 0, null]) {
+      assert.throws(() => channelGrants({ msteams: { enabled: true, host: '127.0.0.1', [key]: value } }, false), /authenticated ingress/);
+    }
+    assert.ok(channelGrants({ msteams: { enabled: true, host: '127.0.0.1', [key]: true } }, false).msteams);
+  }
+  for (const key of ['socketUrl', 'socket_url']) {
+    const mochat = { enabled: true, baseUrl: 'http://127.0.0.1:12345', [key]: 'https://synthetic.invalid:12345' };
+    assert.throws(() => channelGrants({ mochat }, true), /explicit local fixtures/);
+    assert.ok(channelGrants({ mochat: { ...mochat, [key]: 'http://127.0.0.1:12346' } }, true).mochat);
+  }
+  for (const instances of [[{ id: 'default' }, { instance_id: ' default ' }], [{ instanceId: 'assistant-2' }, {}]]) {
+    assert.throws(() => channelGrants({ feishu: { enabled: true, instances } }, false), /duplicate Feishu/);
+  }
+});
 
 async function until<T>(read: () => T | undefined): Promise<T> {
   for (let index = 0; index < 160; index++) {

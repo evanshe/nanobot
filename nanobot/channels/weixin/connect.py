@@ -28,7 +28,8 @@ class WeixinConnectSession:
 class WeixinConnectStore:
     """In-memory WeChat QR login sessions for the WebUI."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, restrict_endpoints: bool = False) -> None:
+        self._restrict_endpoints = restrict_endpoints
         self._sessions: dict[str, WeixinConnectSession] = {}
 
     @property
@@ -150,6 +151,8 @@ class WeixinConnectStore:
                     "message": "WeChat confirmed the scan but returned no token.",
                 }
             base_url = str(status_payload.get("baseurl", "") or "")
+            if not session.channel.connect_allows_base_url(base_url):
+                return await self._reject_endpoint(session)
             session.channel.connect_commit_account(token=token, base_url=base_url)
             self._sessions.pop(session_id, None)
             await self._close_channel(session.channel)
@@ -163,11 +166,14 @@ class WeixinConnectStore:
         if status == "scaned_but_redirect":
             redirect_host = str(status_payload.get("redirect_host", "") or "").strip()
             if redirect_host:
-                session.current_poll_base_url = (
+                base_url = (
                     redirect_host
                     if redirect_host.startswith(("http://", "https://"))
                     else f"https://{redirect_host}"
                 )
+                if not session.channel.connect_allows_base_url(base_url):
+                    return await self._reject_endpoint(session)
+                session.current_poll_base_url = base_url
             return self._pending_payload(session)
 
         if status == "need_verifycode":
@@ -267,6 +273,15 @@ class WeixinConnectStore:
 
         return self._pending_payload(session)
 
+    async def _reject_endpoint(self, session: WeixinConnectSession) -> dict[str, Any]:
+        self._sessions.pop(session.id, None)
+        await self._close_channel(session.channel)
+        return {
+            "session_id": session.id,
+            "status": "failed",
+            "message": "WeChat requested an endpoint outside this profile's grant.",
+        }
+
     async def cancel(self, session_id: str) -> dict[str, Any]:
         session = self._sessions.pop(session_id, None)
         if session is not None:
@@ -289,8 +304,7 @@ class WeixinConnectStore:
             if session is not None:
                 await self._close_channel(session.channel)
 
-    @staticmethod
-    def _build_channel() -> WeixinChannel:
+    def _build_channel(self) -> WeixinChannel:
         from nanobot.bus.queue import MessageBus
         from nanobot.channels.weixin.runtime import WeixinChannel
 
@@ -301,7 +315,7 @@ class WeixinConnectStore:
             config = dict(cast(dict[str, Any], section))
         else:
             config = {}
-        return WeixinChannel(config, MessageBus())
+        return WeixinChannel(config, MessageBus(), restrict_endpoints=self._restrict_endpoints)
 
     @staticmethod
     async def _close_channel(channel: WeixinChannel) -> None:

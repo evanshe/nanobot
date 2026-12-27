@@ -529,12 +529,32 @@ test('installed external channel runs OneBot through the selected TypeScript gat
   for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, channels: { napcat: { enabled: true, wsUrl: 'ws://wrong.synthetic.invalid', accessToken: 'EXCLUDED_SOURCE_KEY' } } }));
   const calls: ConfigObject[][] = [], deliveries: ConfigObject[] = [];
-  let weixinPolls = 0;
+  let weixinPolls = 0, qrAttempts = 0, outOfScopeRequests = 0;
+  const otherEndpoint = createServer((_request, response) => {
+    outOfScopeRequests++;
+    response.end(JSON.stringify({ status: 'confirmed', bot_token: 'SYNTHETIC_OUT_OF_SCOPE_TOKEN' }));
+  });
+  otherEndpoint.listen(0, '127.0.0.1');
+  await once(otherEndpoint, 'listening');
+  const otherAddress = otherEndpoint.address();
+  assert.ok(otherAddress && typeof otherAddress === 'object');
+  const otherOrigin = 'http://127.0.0.1:' + otherAddress.port;
   const server = createServer(async (request, response) => {
     if (request.url?.startsWith('/ilink/bot/')) {
       response.setHeader('Content-Type', 'application/json');
-      if (request.url.startsWith('/ilink/bot/get_bot_qrcode')) return response.end(JSON.stringify({ qrcode: 'synthetic-qr-id', qrcode_img_content: `http://${request.headers.host}/synthetic-qr` }));
-      if (request.url.startsWith('/ilink/bot/get_qrcode_status')) return response.end(JSON.stringify({ status: 'confirmed', bot_token: 'SYNTHETIC_LINKED_TOKEN', ilink_user_id: 'synthetic-linked-user' }));
+      if (request.url.startsWith('/ilink/bot/get_bot_qrcode')) {
+        return response.end(JSON.stringify({ qrcode: String(++qrAttempts), qrcode_img_content: `http://${request.headers.host}/synthetic-qr` }));
+      }
+      if (request.url.startsWith('/ilink/bot/get_qrcode_status')) {
+        const id = new URL(request.url, 'http://127.0.0.1').searchParams.get('qrcode');
+        if (id === '1') return response.end(JSON.stringify({ status: 'scaned_but_redirect', redirect_host: otherOrigin }));
+        if (id === '2') return response.end(JSON.stringify({ status: 'confirmed', bot_token: 'SYNTHETIC_OUT_OF_SCOPE_TOKEN', baseurl: otherOrigin }));
+        if (id === '3') {
+          response.writeHead(307, { Location: otherOrigin + '/qr-redirect' });
+          return response.end();
+        }
+        return response.end(JSON.stringify({ status: 'confirmed', bot_token: 'SYNTHETIC_LINKED_TOKEN', ilink_user_id: 'synthetic-linked-user' }));
+      }
       if (request.url === '/ilink/bot/getupdates') {
         if (request.headers.authorization === 'Bearer SYNTHETIC_LINKED_TOKEN') weixinPolls++;
         await new Promise(resolve => setTimeout(resolve, 100));
@@ -636,9 +656,10 @@ test('installed external channel runs OneBot through the selected TypeScript gat
     assert.ok(auth.terminal.webui.capabilities.includes('webui.channels.execution.v1'));
     const peer = new WebSocket(String(ready.url).replace('http:', 'ws:') + '/ws?token=' + auth.token);
     await once(peer, 'open');
+    let serial = 0;
     async function mutate(action: string, payload: ConfigObject): Promise<ConfigObject> {
       return new Promise((resolve, reject) => {
-        const id = 'fixture:' + action + ':' + JSON.stringify(payload).length;
+        const id = 'fixture:' + ++serial;
         const timer = setTimeout(() => { peer.off('message', receive); reject(new Error(action + ' timed out')); }, 12000);
         function receive(bytes: { toString(): string }) {
           const frame = JSON.parse(bytes.toString());
@@ -666,6 +687,15 @@ test('installed external channel runs OneBot through the selected TypeScript gat
     const disabled = await mutate('settings.channel.disable', { name: 'napcat' });
     assert.equal(disabled.ok, true, JSON.stringify(disabled.error));
     await waitFor(() => managed.readyState === WebSocket.CLOSED ? true : undefined);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const qr = await mutate('settings.channel.connect.start', { channel: 'weixin', force: true });
+      assert.equal((qr.result as ConfigObject).status, 'pending');
+      const refused = await mutate('settings.channel.connect.poll', { channel: 'weixin', session_id: (qr.result as ConfigObject).session_id });
+      assert.equal(refused.ok, true, JSON.stringify(refused.error));
+      assert.equal((refused.result as ConfigObject).status, 'failed');
+      assert.doesNotMatch(JSON.stringify(refused), /SYNTHETIC_OUT_OF_SCOPE_TOKEN/);
+    }
+    assert.equal(outOfScopeRequests, 0);
     const connect = await mutate('settings.channel.connect.start', { channel: 'weixin', force: true });
     assert.equal(connect.ok, true, JSON.stringify(connect.error));
     assert.equal((connect.result as ConfigObject).status, 'pending');
@@ -738,7 +768,8 @@ test('installed external channel runs OneBot through the selected TypeScript gat
     for (const socket of broker.clients) socket.terminate();
     await new Promise<void>(resolve => broker.close(() => resolve()));
     server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    otherEndpoint.closeAllConnections();
+    await Promise.all([new Promise<void>(resolve => server.close(() => resolve())), new Promise<void>(resolve => otherEndpoint.close(() => resolve()))]);
     await rm(directory, { recursive: true, force: true });
   }
   t.diagnostic('Actual installed CLI and same-version settings mutations, loopback OneBot delivery and staged policy, guarded endpoints, owned synthetic Weixin QR sign-in persisted across restart, bound Cron delivery, and production Chrome controls');
