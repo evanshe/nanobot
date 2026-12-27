@@ -174,7 +174,11 @@ def create_gateway_app(
 
             selected = Path(config).expanduser() if config is not None else get_config_path()
             if python_tool_requirements(selected):
-                ctx.fail("This gateway depends on nanobot.tools. Select --runtime python explicitly.")
+                ctx.fail(
+                    "This gateway depends on nanobot.tools. Select --runtime python explicitly. "
+                    "For an existing service, regenerate its unit with nanobot gateway install-service "
+                    "using the original instance selectors."
+                )
         if foreground and background:
             console.print("[red]Error: --foreground and --background cannot be used together.[/red]")
             raise typer.Exit(1)

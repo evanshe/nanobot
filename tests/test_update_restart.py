@@ -223,9 +223,16 @@ def test_actual_gateway_is_parked_until_exact_runtime_activation(private_home, t
         assert previous.launch.working_directory == str(cwd)
         assert previous.launch.runtime == "python"
         assert plugin_probe.read_text() == str(previous.pid)
+        tool_receipt = profile / ".config.json.python-tools.json"
+        assert json.loads(tool_receipt.read_text()) == ["fixture_entrypoint"]
         assert runtime.stop(timeout_s=10).ok
         assert children[-1].wait(timeout=10) == 0
         marker.unlink()
+        with (plugin_site / "fixture_python_entrypoint.py").open("a") as plugin_module:
+            plugin_module.write("\nclass FixtureUpdatedTool(FixtureEntryPointTool):\n"
+                                "    name = 'updated_entrypoint'\n")
+        with (dist_info / "entry_points.txt").open("a") as entries:
+            entries.write("updated_entrypoint = fixture_python_entrypoint:FixtureUpdatedTool\n")
         directory, spec = _job(previous, legacy_scope=legacy_scope)
         original_wait = update_restart._wait_verified
 
@@ -251,6 +258,7 @@ def test_actual_gateway_is_parked_until_exact_runtime_activation(private_home, t
         status, body = _http(health_port, "/health")
         assert status == 200 and json.loads(body)["maintenance"] is True
         assert not marker.exists(), "MCP started before gateway activation"
+        assert json.loads(tool_receipt.read_text()) == ["fixture_entrypoint"]
         assert not (Path(previous.data_dir) / "delivery/outbox.sqlite3").exists()
         assert _http(web_port, "/webui/bootstrap")[0] == 503
         assert _http(web_port, "/api/uploads", method="POST")[0] == 503
@@ -270,6 +278,7 @@ def test_actual_gateway_is_parked_until_exact_runtime_activation(private_home, t
         assert current.launch.runtime == "python"
         assert plugin_probe.read_text() == str(current.pid)
         _wait(marker.exists, "MCP did not start after activation")
+        assert json.loads(tool_receipt.read_text()) == ["fixture_entrypoint", "updated_entrypoint"]
         assert _http(web_port, "/webui/bootstrap")[0] == 200
         with installation_access(), data_access([workspace / "sessions"]):
             pass

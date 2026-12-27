@@ -202,10 +202,6 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
         raise ValueError("Startup grant belongs to a different gateway instance")
     with profile_data_access(home=Path(receipt.home), data_dir=Path(receipt.data_dir),
                              config=Path(receipt.config), workspace=Path(receipt.workspace), grant=grant):
-        if grant is None:
-            from nanobot.config.runtime_owner import record_python_tool_requirements
-
-            record_python_tool_requirements(instance.config_path)
         with FileLock(str(directory / "profiles.lock"), timeout=5):
             _save(directory, receipt)
         try:

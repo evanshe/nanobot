@@ -35,6 +35,14 @@ class RunStream:
         self._events_done = False
         self._stream_active = False
         self._closed = False
+        task.add_done_callback(self._finish_cancelled_events)
+
+    def _finish_cancelled_events(self, task: asyncio.Task[RunResult]) -> None:
+        if task.cancelled() and not self._events_done:
+            # A cancelled producer may never run or may stop at a full queue.
+            if self._queue.full():
+                self._queue.get_nowait()
+            self._queue.put_nowait(_STREAM_SENTINEL)
 
     @property
     def done(self) -> bool:

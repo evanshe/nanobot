@@ -672,6 +672,7 @@ class AgentLoop:
         )
         loader = ToolLoader()
         registered = loader.load(ctx, self.tools)
+        self.python_tool_entry_points = loader.observed_entry_points
 
         logger.info("Registered {} tools: {}", len(registered), registered)
 

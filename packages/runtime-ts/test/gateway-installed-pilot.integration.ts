@@ -1651,6 +1651,13 @@ test('installed Python tool entry points require runtime selection and work from
     await stop(child);
     child = undefined;
 
+    const gatewayReceipt = join(source.configRoot, '.config.json.python-tools.json');
+    assert.deepEqual(JSON.parse(await readFile(gatewayReceipt, 'utf8')), ['fixture_entrypoint']);
+    const sdkConfigRoot = join(folder, 'sdk-config');
+    await mkdir(sdkConfigRoot, { mode: 0o700 });
+    const sdkConfig = join(sdkConfigRoot, 'config.json');
+    const sdkReceipt = join(sdkConfigRoot, '.config.json.python-tools.json');
+    await cp(configPath, sdkConfig);
     const sdkScript = [
       'import asyncio, json, sys',
       'from nanobot.agent.hook import AgentHook',
@@ -1673,16 +1680,26 @@ test('installed Python tool entry points require runtime selection and work from
       '        print(json.dumps({"content": result.content, "tools": result.tools_used, "hooks": seen}))',
       'asyncio.run(main())',
     ].join('\n');
-    const sdk = await command(python, ['-IB', '-c', sdkScript, configPath, join(folder, 'pilot/config/config.json')], environment);
+    const sdk = await command(python, ['-IB', '-c', sdkScript, sdkConfig, join(folder, 'pilot/config/config.json')], environment);
     assert.deepEqual(JSON.parse(sdk.trim().split('\n').at(-1)!), {
       content: 'Python entry-point reply', tools: ['fixture_entrypoint'],
       hooks: ['fixture_entrypoint', 'Synthetic entry-point success'],
     });
     assert.equal(requests, 6);
 
+    const observed = await readFile(sdkReceipt, 'utf8');
+    assert.deepEqual(JSON.parse(observed), ['fixture_entrypoint']);
     await rename(record, join(folder, 'removed-distribution-metadata'));
-    await rejected(python, [...pilotArgs, '--destination', join(folder, 'refused-recorded-pilot')]);
-    assert.equal(JSON.parse(await readFile(join(source.configRoot, '.config.json.python-tools.json'), 'utf8'))[0], 'fixture_entrypoint');
+    const sdkPilotArgs = pilotArgs.map(arg => arg === source.configRoot ? sdkConfigRoot : arg);
+    await rejected(python, [...sdkPilotArgs, '--destination', join(folder, 'refused-recorded-pilot')]);
+    async function refusesMissingDependency(executable: string, args: string[]) {
+      await assert.rejects(command(executable, args, environment), /Required nanobot\.tools entry points are unavailable: fixture_entrypoint/u);
+    }
+    await refusesMissingDependency(entry, [...home, 'gateway', '--runtime', 'python', '--foreground', '--config', configPath]);
+    await refusesMissingDependency(python, ['-IB', '-c', sdkScript, sdkConfig, join(folder, 'pilot/config/config.json')]);
+    assert.equal(await readFile(gatewayReceipt, 'utf8'), observed);
+    assert.equal(await readFile(sdkReceipt, 'utf8'), observed);
+    assert.equal(requests, 6);
   } finally {
     peer?.close();
     if (child) await stop(child);

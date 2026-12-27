@@ -34,6 +34,7 @@ class ToolLoader:
         self._test_classes = test_classes
         self._discovered: list[type[Tool]] | None = None
         self._plugins: dict[str, type[Tool]] | None = None
+        self.observed_entry_points: tuple[str, ...] = ()
 
     def discover(self) -> list[type[Tool]]:
         if self._test_classes is not None:
@@ -95,9 +96,14 @@ class ToolLoader:
         registered: list[str] = []
         supplied_names = set(registry.tool_names)
         builtin_names: set[str] = set()
-        sources = [(self.discover(), False), (self._discover_plugins().values(), True)]
-        for source, is_plugin_source in sources:
-            for tool_cls in source:
+        observed: list[str] = []
+        sources: list[list[tuple[str | None, type[Tool]]]] = [
+            [(None, cls) for cls in self.discover()],
+            [(name, cls) for name, cls in self._discover_plugins().items()],
+        ]
+        for index, source in enumerate(sources):
+            is_plugin_source = index == 1
+            for entry_name, tool_cls in source:
                 cls_label = tool_cls.__name__
                 try:
                     if scope not in getattr(tool_cls, "_scopes", {"core"}):
@@ -124,6 +130,8 @@ class ToolLoader:
                         )
                     registry.register(tool)
                     registered.append(tool.name)
+                    if entry_name is not None:
+                        observed.append(entry_name)
                     if not is_plugin_source:
                         builtin_names.add(tool.name)
                 except Exception:
@@ -134,6 +142,7 @@ class ToolLoader:
                     registry.unregister(name)
                 registered = [name for name in registered if name not in replaced]
                 builtin_names.difference_update(replaced)
+        self.observed_entry_points = tuple(sorted(observed))
         return registered
 
 

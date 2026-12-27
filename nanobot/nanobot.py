@@ -12,10 +12,17 @@ from nanobot.agent.loop import AgentLoop
 from nanobot.agent.tools.image_generation import register_image_generation_tool
 from nanobot.agent.tools.mcp import MCPProvider
 from nanobot.agent.tools.registry import ToolRegistry
-from nanobot.config.runtime_owner import require_python_profile, require_python_workspace
+from nanobot.config.runtime_owner import (
+    record_python_tool_requirements,
+    require_python_profile,
+    require_python_storage,
+    require_python_tool_dependencies,
+    require_python_workspace,
+)
 from nanobot.config.schema import Config
 from nanobot.providers.base import LLMUsage
 from nanobot.sdk.clients import MemoryClient, RuntimeClient, SessionClient
+from nanobot.sdk.lifecycle import SDKLifecycle
 from nanobot.sdk.runtime import (
     build_process_direct_kwargs,
     ensure_single_model_selector,
@@ -84,12 +91,14 @@ class Nanobot:
     ) -> None:
         require_python_workspace(loop.workspace)
         self._profile_access = ExitStack()
+        self._lifecycle = SDKLifecycle()
+        self._close_task: asyncio.Task[None] | None = None
         self._loop = loop
         self._config = config
         self._mcp_provider = mcp_provider
-        self.sessions = SessionClient(loop)
-        self.memory = MemoryClient(loop)
-        self.runtime = RuntimeClient(loop)
+        self.sessions = SessionClient(loop, self._lifecycle)
+        self.memory = MemoryClient(loop, self._lifecycle)
+        self.runtime = RuntimeClient(loop, self._lifecycle)
 
     @classmethod
     def from_config(
@@ -121,6 +130,7 @@ class Nanobot:
 
         selected = resolved or get_config_path()
         require_python_profile(selected)
+        require_python_tool_dependencies(selected)
         config: Config = resolve_config_env_vars(
             load_config(resolved),
             config_path=resolved,
@@ -136,7 +146,12 @@ class Nanobot:
         elif model_preset is not None:
             config.agents.defaults.model_preset = model_preset
 
-        require_python_workspace(config.workspace_path)
+        require_python_storage(
+            selected,
+            config.workspace_path,
+            home=get_home_path(),
+            data_dir=config.runtime_data_dir or selected.parent,
+        )
         with ExitStack() as access:
             access.enter_context(profile_data_access(
                 home=get_home_path(),
@@ -155,6 +170,7 @@ class Nanobot:
                 tool_registry=tools,
                 builtin_assembly=install_goal,
             )
+            record_python_tool_requirements(selected, loop.python_tool_entry_points)
             bot = cls(loop, config=config, mcp_provider=mcp_provider)
             bot._profile_access = access.pop_all()
             return bot
@@ -192,33 +208,34 @@ class Nanobot:
             model: Override the model for this run only.
             model_preset: Override the model preset for this run only.
         """
-        capture = SDKCaptureHook()
-        per_run_hooks = [capture, *(hooks or [])]
-        runtime = self._loop.runtime_resolver.resolve_override(
-            model=model,
-            model_preset=model_preset,
-            config=self._config,
-        )
-        kwargs = build_process_direct_kwargs(
-            session_key=session_key,
-            channel=channel,
-            chat_id=chat_id,
-            sender_id=sender_id,
-            media=media,
-            ephemeral=ephemeral,
-            attributes=attributes,
-        )
-        if runtime is not None:
-            kwargs["runtime"] = runtime
-        if self._mcp_provider is not None:
-            await self._mcp_provider.connect()
-        response = await self._loop.process_direct(
-            message,
-            **kwargs,
-            hooks=per_run_hooks,
-        )
+        with self._lifecycle.operation():
+            capture = SDKCaptureHook()
+            per_run_hooks = [capture, *(hooks or [])]
+            runtime = self._loop.runtime_resolver.resolve_override(
+                model=model,
+                model_preset=model_preset,
+                config=self._config,
+            )
+            kwargs = build_process_direct_kwargs(
+                session_key=session_key,
+                channel=channel,
+                chat_id=chat_id,
+                sender_id=sender_id,
+                media=media,
+                ephemeral=ephemeral,
+                attributes=attributes,
+            )
+            if runtime is not None:
+                kwargs["runtime"] = runtime
+            if self._mcp_provider is not None:
+                await self._mcp_provider.connect()
+            response = await self._loop.process_direct(
+                message,
+                **kwargs,
+                hooks=per_run_hooks,
+            )
 
-        return result_from_response(response, capture)
+            return result_from_response(response, capture)
 
     async def run_streamed(
         self,
@@ -236,11 +253,12 @@ class Nanobot:
         model_preset: str | None = None,
     ) -> RunStream:
         """Start a streamed run and return a handle for events and final result."""
-        override_runtime = self._loop.runtime_resolver.resolve_override(
-            model=model,
-            model_preset=model_preset,
-            config=self._config,
-        )
+        with self._lifecycle.synchronous_operation():
+            override_runtime = self._loop.runtime_resolver.resolve_override(
+                model=model,
+                model_preset=model_preset,
+                config=self._config,
+            )
         queue: asyncio.Queue[StreamEvent | object] = asyncio.Queue(maxsize=256)
         emitter = SDKStreamEmitter(queue)
         stream_hook = SDKStreamingHook(emitter)
@@ -310,6 +328,7 @@ class Nanobot:
                     usage=result.usage,
                     metadata=dict(result.metadata),
                 ))
+                await emitter.close()
                 return result
             except Exception as exc:
                 await _emit_run_started()
@@ -318,12 +337,13 @@ class Nanobot:
                     error=str(exc),
                     metadata={"exception_type": type(exc).__name__},
                 ))
-                raise
-            finally:
                 await emitter.close()
+                raise
 
-        task = asyncio.create_task(_run())
-        return RunStream(task, queue)
+        with self._lifecycle.synchronous_operation():
+            task = asyncio.create_task(_run())
+            self._lifecycle.track(task)
+            return RunStream(task, queue)
 
     async def stream(
         self,
@@ -363,7 +383,19 @@ class Nanobot:
                 await run.aclose()
 
     async def aclose(self) -> None:
-        """Release resources held by this instance."""
+        """Stop SDK operations before releasing runtime resources and profile ownership."""
+        operations = self._lifecycle.request_close()
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(self._close(operations))
+        await asyncio.shield(self._close_task)
+
+    async def _close(
+        self, operations: tuple[tuple[asyncio.Task[Any], asyncio.Future[None]], ...],
+    ) -> None:
+        for task, _ in operations:
+            if not task.cancelling():
+                task.cancel()
+        await asyncio.gather(*(finished for _, finished in operations))
         try:
             await self._loop.aclose()
         finally:

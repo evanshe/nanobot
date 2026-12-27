@@ -97,6 +97,11 @@ def webui(
 ) -> None:
     """Prepare the local WebUI, start the gateway, and open the browser workbench."""
     from nanobot.config.loader import resolve_config_env_vars, save_config
+    from nanobot.config.runtime_owner import (
+        require_python_profile,
+        require_python_storage,
+        require_python_tool_dependencies,
+    )
     from nanobot.gateway import (
         GatewayClientLease,
         GatewayInstance,
@@ -113,6 +118,10 @@ def webui(
 
     cli_terminal._ensure_interactive_tty_mode()
     config_path = _resolve_webui_config_path(config)
+    require_python_profile(config_path)
+    require_python_tool_dependencies(config_path)
+    if workspace:
+        require_python_storage(config_path, Path(workspace))
     if background:
         import shlex
 
@@ -137,6 +146,7 @@ def webui(
     setup_config = _load_webui_setup_config(config_path)
     if workspace:
         setup_config.agents.defaults.workspace = workspace
+    require_python_storage(config_path, setup_config.workspace_path, data_dir=setup_config.runtime_data_dir)
 
     try:
         resolved_setup_config = resolve_config_env_vars(

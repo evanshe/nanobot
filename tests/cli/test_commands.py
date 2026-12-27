@@ -93,6 +93,7 @@ class _StopGatewayError(RuntimeError):
 
 
 def _patch_fake_agent_loop(monkeypatch, target, fake):
+    monkeypatch.setattr(fake, "python_tool_entry_points", (), raising=False)
     monkeypatch.setattr(target, fake)
     monkeypatch.setattr("nanobot.goal.assembly.install_goal", MagicMock())
 
@@ -4256,3 +4257,48 @@ def test_channels_login_requires_channel_name() -> None:
     result = runner.invoke(app, ["channels", "login"])
 
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize("entry", ["trigger", "webui", "onboard"])
+@pytest.mark.parametrize("workspace_choice", ["workspace", "config", "state", "alias"])
+def test_python_cli_refuses_pilot_storage_before_writing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entry: str, workspace_choice: str,
+) -> None:
+    from nanobot.triggers.local_store import LocalTriggerStore
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(cli_terminal, "_ensure_interactive_tty_mode", lambda: None)
+    pilot = tmp_path / "pilot"
+    for name in ("config", "state", "workspace"):
+        (pilot / name).mkdir(parents=True)
+    (pilot / "config/.typescript-pilot.json").write_text("{}")
+    (pilot / "workspace/memory").mkdir()
+    (pilot / "workspace/memory/MEMORY.md").write_text("original memory")
+    workspace = pilot / workspace_choice
+    if workspace_choice == "alias":
+        workspace = tmp_path / "ordinary-workspace"
+        workspace.mkdir()
+        (workspace / "memory").symlink_to(pilot / "workspace/memory", target_is_directory=True)
+    source_config = tmp_path / "source/config.json"
+    source_config.parent.mkdir()
+    original = b"{}\n"
+    source_config.write_bytes(original)
+    store = LocalTriggerStore(workspace)
+    trigger_id = store.create(
+        name="Local fixture", channel="websocket", chat_id="fixture", session_key="websocket:fixture",
+    ).id
+    before = {p.relative_to(pilot): p.read_bytes() for p in pilot.rglob("*") if p.is_file()}
+
+    args = [entry, "--config", str(source_config), "--workspace", str(workspace)]
+    if entry == "trigger":
+        args += [trigger_id, "should never be queued"]
+    elif entry == "onboard":
+        args += ["--refresh"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 1
+    assert "owned by the TypeScript pilot" in (result.output + str(result.exception))
+    assert source_config.read_bytes() == original
+    assert {p.relative_to(pilot): p.read_bytes() for p in pilot.rglob("*") if p.is_file()} == before
+    assert store.claim_deliveries() == []

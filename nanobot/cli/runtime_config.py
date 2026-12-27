@@ -6,6 +6,11 @@ from rich.console import Console
 from rich.markup import escape
 from rich.text import Text
 
+from nanobot.config.runtime_owner import (
+    require_python_profile,
+    require_python_storage,
+    require_python_tool_dependencies,
+)
 from nanobot.config.schema import Config
 
 __all__ = [
@@ -122,11 +127,12 @@ def _load_runtime_config(config: str | None = None, workspace: str | None = None
         console.print(f"[dim]Using config: {config_path}[/dim]")
 
     selected = config_path or get_config_path()
-    if (selected.parent / ".typescript-pilot.json").exists():
-        raise ValueError("This copied profile is owned by the explicit TypeScript pilot; Python runtime access is disabled")
+    require_python_profile(selected)
+    require_python_tool_dependencies(selected)
     loaded = _load_config_for_cli(config_path, resolve_env=True)
     if workspace:
         loaded.agents.defaults.workspace = workspace
+    require_python_storage(selected, loaded.workspace_path, data_dir=loaded.runtime_data_dir)
     _validate_session_storage(loaded, workspace_override=workspace)
     langfuse.enabled = loaded.agents.defaults.langfuse_enabled
     return loaded

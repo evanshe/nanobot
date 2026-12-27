@@ -54,7 +54,7 @@ from nanobot.cli.webui_support import (  # noqa: E402
     _validate_gateway_startup,
 )
 from nanobot.config.paths import get_workspace_path  # noqa: E402
-from nanobot.config.runtime_owner import require_python_profile  # noqa: E402
+from nanobot.config.runtime_owner import require_python_profile, require_python_storage  # noqa: E402
 from nanobot.config.schema import Config  # noqa: E402
 from nanobot.utils.helpers import sanitize_surrogates as _sanitize_surrogates  # noqa: E402,F401
 from nanobot.utils.helpers import (  # noqa: E402
@@ -170,10 +170,14 @@ def onboard(
         console.print(f"[dim]Using config: {config_path}[/dim]")
     else:
         config_path = get_config_path()
+    require_python_profile(config_path)
+    if workspace:
+        require_python_storage(config_path, Path(workspace))
 
     def _apply_workspace_override(loaded: Config) -> Config:
         if workspace:
             loaded.agents.defaults.workspace = workspace
+        require_python_storage(config_path, loaded.workspace_path, data_dir=loaded.runtime_data_dir)
         return loaded
 
     loaded_config: Config | None = None
@@ -222,6 +226,7 @@ def onboard(
                 return
 
             loaded_config = result.config
+            require_python_storage(config_path, loaded_config.workspace_path, data_dir=loaded_config.runtime_data_dir)
             save_config(loaded_config, config_path)
             console.print(f"[green]✓[/green] Config saved at {config_path}")
         except Exception as e:

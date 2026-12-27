@@ -2060,3 +2060,90 @@ async def test_sdk_uses_python_data_lease_and_preserves_live_tool_hooks(tmp_path
     assert "Python SDK fixture text." in observed[1][1]
     with data_access([managed_store], updating=True):
         pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_sdk_close_cancels_operations_before_releasing_profile(
+    tmp_path, monkeypatch, streamed,
+):
+    from nanobot.data_access import data_access
+    from nanobot.installation_lock import InstallationBusyError
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    config_path = _write_config(tmp_path)
+    workspace = tmp_path / "workspace"
+    memory_path = workspace / "memory"
+    bot = Nanobot.from_config(config_path, workspace=workspace)
+    memory, sessions, runtime = bot.memory, bot.sessions, bot.runtime
+    entered, cancelling, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def connect():
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelling.set()
+            await release.wait()
+
+    assert bot._mcp_provider is not None
+    bot._mcp_provider.connect = connect
+    memory.write("existing memory")
+    if streamed:
+        handle = await bot.run_streamed("in progress")
+        pending = asyncio.create_task(handle.wait())
+    else:
+        pending = asyncio.create_task(bot.run("in progress"))
+    await asyncio.wait_for(entered.wait(), 2)
+    close = asyncio.create_task(bot.aclose())
+    try:
+        await asyncio.wait_for(cancelling.wait(), 2)
+        with pytest.raises(InstallationBusyError):
+            with data_access([memory_path], updating=True):
+                pytest.fail("SDK released the profile while an operation was draining")
+        with pytest.raises(RuntimeError, match="SDK is closed"):
+            await bot.run("late admission")
+        with pytest.raises(RuntimeError, match="SDK is closed"):
+            await bot.run_streamed("late admission")
+        with pytest.raises(RuntimeError, match="SDK is closed"):
+            memory.write("late write")
+        with pytest.raises(RuntimeError, match="SDK is closed"):
+            await sessions.ingest("sdk:late", [{"role": "user", "content": "late"}])
+        with pytest.raises(RuntimeError, match="SDK is closed"):
+            await runtime.compact_idle_session("sdk:late")
+        close.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await close
+    finally:
+        release.set()
+        await asyncio.wait_for(bot.aclose(), 2)
+        await asyncio.gather(pending, return_exceptions=True)
+    assert pending.cancelled()
+    with data_access([memory_path], updating=True):
+        with pytest.raises(RuntimeError, match="SDK is closed"):
+            memory.append_history("late write after release")
+        assert (memory_path / "MEMORY.md").read_text().strip() == "existing memory"
+
+
+@pytest.mark.asyncio
+async def test_sdk_close_unblocks_cancelled_stream_with_full_event_queue(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    bot = Nanobot.from_config(_write_config(tmp_path), workspace=tmp_path / "workspace")
+    filled = asyncio.Event()
+
+    async def fill_queue(message, **kwargs):
+        for index in range(257):
+            if index == 256:
+                filled.set()
+            await kwargs["on_stream"](str(index))
+
+    bot._loop.process_direct = fill_queue
+    handle = await bot.run_streamed("producer without a consumer")
+    await asyncio.wait_for(filled.wait(), 2)
+    await asyncio.wait_for(bot.aclose(), 2)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(handle.wait(), 2)

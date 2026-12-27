@@ -40,7 +40,11 @@ from nanobot.cli.webui_support import (
     _webui_endpoint_reachable,
 )
 from nanobot.config.paths import get_data_dir, is_default_workspace
-from nanobot.config.runtime_owner import require_python_profile, require_python_workspace
+from nanobot.config.runtime_owner import (
+    record_python_tool_requirements,
+    require_python_storage,
+    require_python_tool_dependencies,
+)
 from nanobot.config.schema import Config
 from nanobot.gateway.runtime import GatewayHealthIdentity, GatewayInstance, GatewayRuntime
 from nanobot.installation_lock import installation_access
@@ -399,8 +403,8 @@ def _run_gateway(
     from nanobot.config.loader import get_config_path
     from nanobot.update_profiles import record_gateway_profile
 
-    require_python_profile(get_config_path())
-    require_python_workspace(config.workspace_path)
+    require_python_storage(get_config_path(), config.workspace_path)
+    require_python_tool_dependencies(get_config_path())
     port = port if port is not None else config.gateway.port
     instance = gateway_instance or GatewayInstance.resolve(config_path=get_config_path())
     gateway_runtime = GatewayRuntime(paths=instance.paths)
@@ -587,6 +591,9 @@ def _run_claimed_gateway(
         recovery_admission=recovery,
         builtin_assembly=install_goal,
     )
+    require_python_tool_dependencies(gateway_instance.config_path, agent.python_tool_entry_points)
+    if update_startup is None:
+        record_python_tool_requirements(gateway_instance.config_path, agent.python_tool_entry_points)
 
     def _schedule_webui_background(awaitable: Awaitable[None]) -> None:
         agent.schedule_background(cast(Coroutine[Any, Any, None], awaitable))
@@ -980,6 +987,7 @@ def _run_claimed_gateway(
             if update_startup is not None:
                 async def activate(startup: "GatewayStartup") -> None:
                     await startup.wait_for_activation(health_identity)
+                    record_python_tool_requirements(gateway_instance.config_path, agent.python_tool_entry_points)
                     startup_gate.close()
                     desktop_activated.set()
 

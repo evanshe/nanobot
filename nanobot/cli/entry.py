@@ -5,6 +5,7 @@ import sys
 from contextlib import suppress
 
 from nanobot.cli.process_identity import set_cli_process_identity
+from nanobot.config.runtime_owner import RuntimeOwnershipError
 from nanobot.installation_lock import InstallationBusyError, installation_access
 
 _ROOT_OPTIONS = frozenset(
@@ -99,7 +100,7 @@ def main() -> None:
         stop_or_inspect = args[:2] in (["gateway", "stop"], ["gateway", "status"], ["gateway", "logs"])
         with installation_access(allow_incomplete=diagnostics or stop_or_inspect):
             _dispatch()
-    except InstallationBusyError as exc:
+    except (InstallationBusyError, RuntimeOwnershipError) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from exc
 
