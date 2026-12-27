@@ -61,11 +61,11 @@ from nanobot.update_worker import (
 )
 
 
-def request(port: int, route: str, secret: str | None = None) -> bytes:
+def request(port: int, route: str, secret: str | None = None, *, status: int = 200) -> bytes:
     with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=2)) as client:
         client.request("GET", route, headers={"Authorization": f"Bearer {secret}"} if secret else {})
         response = client.getresponse()
-        if response.status != 200:
+        if response.status != status:
             raise OSError(f"Installed gateway returned HTTP {response.status}")
         return response.read()
 
@@ -204,23 +204,26 @@ def verify_supervisor_exit(
     wait_for(lambda: json.loads(request(port, "/health")).get("ready"))
 
 
-def verify_windows_acl(root: Path) -> bool:
-    if os.name != "nt":
-        return False
+def share_windows_fixture(path: Path) -> None:
     ntsecuritycon = import_module("ntsecuritycon")
     security = import_module("win32security")
-
-    inherited = root / "inherited résumé.txt"
-    inherited.write_text("Synthetic ACL fixture", encoding="utf-8")
-    check_windows_pilot_acl((root, inherited))
     information = security.DACL_SECURITY_INFORMATION
-    descriptor = security.GetNamedSecurityInfo(str(inherited), security.SE_FILE_OBJECT, security.OWNER_SECURITY_INFORMATION)
+    descriptor = security.GetNamedSecurityInfo(str(path), security.SE_FILE_OBJECT, security.OWNER_SECURITY_INFORMATION)
     dacl = security.ACL()
     dacl.AddAccessAllowedAce(security.ACL_REVISION, ntsecuritycon.FILE_ALL_ACCESS, descriptor.GetSecurityDescriptorOwner())
     everyone = security.ConvertStringSidToSid("S-1-1-0")
     dacl.AddAccessAllowedAce(security.ACL_REVISION, ntsecuritycon.FILE_GENERIC_READ, everyone)
-    security.SetNamedSecurityInfo(str(inherited), security.SE_FILE_OBJECT,
+    security.SetNamedSecurityInfo(str(path), security.SE_FILE_OBJECT,
                                   information | security.PROTECTED_DACL_SECURITY_INFORMATION, None, None, dacl, None)
+
+
+def verify_windows_acl(root: Path) -> bool:
+    if os.name != "nt":
+        return False
+    inherited = root / "inherited résumé.txt"
+    inherited.write_text("Synthetic ACL fixture", encoding="utf-8")
+    check_windows_pilot_acl((root, inherited))
+    share_windows_fixture(inherited)
     try:
         check_windows_pilot_acl((inherited,))
     except RuntimeOwnershipError:
@@ -333,6 +336,18 @@ def probe(wheel: Path) -> dict[str, object]:
             for entry in entrypoints:
                 body = request(web["port"], entry.decode())
                 assert body and b"<html" not in body[:128]
+            browser = json.loads(request(web["port"], "/webui/bootstrap", web["tokenIssueSecret"]))
+            assert json.loads(request(web["port"], "/api/remote-instances", browser["api_token"]))["profiles"] == []
+            if windows_acl_verified:
+                shared = pilot / "local-client" / "public résumé.txt"
+                shared.write_text("Synthetic ACL fixture", encoding="utf-8")
+                share_windows_fixture(shared)
+                try:
+                    denied = request(web["port"], "/api/remote-instances", browser["api_token"], status=403)
+                    assert b"local_resource_scope_changed" in denied
+                finally:
+                    shared.unlink()
+                assert json.loads(request(web["port"], "/api/remote-instances", browser["api_token"]))["profiles"] == []
             database = next((pilot / "state").glob("*/sessions.sqlite3"))
             previous = next(p.receipt for p in inspect_profiles(sys.prefix) if p.state == "running")
             log_path = Path(previous.log_path)
@@ -404,6 +419,7 @@ def probe(wheel: Path) -> dict[str, object]:
                 "served_module_entrypoints": len(entrypoints), "parked_http_admission_refused": True,
                 "supervisor_exit_recovery": True,
                 "windows_acl_verified": windows_acl_verified,
+                "private_local_resource_verified": True,
             }
         except (AssertionError, OSError, ValueError, subprocess.SubprocessError):
             runtime_log = pilot / "logs/gateway.log"

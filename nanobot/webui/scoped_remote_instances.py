@@ -11,6 +11,8 @@ import stat
 from pathlib import Path
 from typing import Any
 
+from nanobot.cli.typescript_windows_profile import check_windows_pilot_acl
+from nanobot.config.runtime_owner import RuntimeOwnershipError
 from nanobot.webui.remote_instances import RemoteInstances
 from nanobot.webui.remote_ssh import RemoteError
 
@@ -45,21 +47,34 @@ class ScopedRemoteInstances:
 
     def _audit(self) -> None:
         info = self.root.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077 or (info.st_dev, info.st_ino) != self._identity:
+        windows = os.name == "nt"
+        if not stat.S_ISDIR(info.st_mode) or not windows and info.st_mode & 0o077 or (info.st_dev, info.st_ino) != self._identity:
             raise ResourceScopeError("local_resource_scope_changed")
+        self._private_windows_acl((self.root,))
+        entries: list[Path] = []
         count = 0
         for path in self.root.rglob("*"):
             count += 1
             if count > 10000:
                 raise ResourceScopeError("local_resource_scope_capacity")
             info = path.lstat()
-            private_socket = (stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid()
+            private_socket = (not windows and stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid()
                               and path.parent.parent == self.root / ".tmp"
                               and path.parent.name.startswith("nb-ssh-") and path.name == "s")
             if path.resolve() != path or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) or private_socket):
                 raise ResourceScopeError("local_resource_alias_denied")
             if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
                 raise ResourceScopeError("local_resource_alias_denied")
+            if windows:
+                entries.append(path)
+        self._private_windows_acl(entries)
+
+    @staticmethod
+    def _private_windows_acl(paths: list[Path] | tuple[Path, ...]) -> None:
+        try:
+            check_windows_pilot_acl(paths)
+        except RuntimeOwnershipError as error:
+            raise ResourceScopeError("local_resource_scope_changed") from error
 
     def _file(self, raw: str) -> Path:
         path = Path(raw)
@@ -71,6 +86,7 @@ class ScopedRemoteInstances:
             return path
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ResourceScopeError("local_resource_alias_denied")
+        self._private_windows_acl((path,))
         return path
 
     def _ssh_config(self, raw: str, visited: set[Path] | None = None) -> None:

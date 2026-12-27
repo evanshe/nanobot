@@ -118,7 +118,7 @@ def accepted_artifact(directory: Path, *, version: str, target: str, candidate_c
             or system == "windows" and lifecycle.get("windows_acl_verified") is not True
             or not all(lifecycle.get(key) is True for key in (
                 "cooperative_stop", "protected_restart", "copied_legacy_wal_attachment", "supervisor_exit_recovery",
-                "parked_http_admission_refused", "busy_update_refused",
+                "parked_http_admission_refused", "busy_update_refused", "private_local_resource_verified",
             )) or type(lifecycle.get("served_module_entrypoints")) is not int or lifecycle["served_module_entrypoints"] < 1):
         raise ValueError(f"Packaged TypeScript lifecycle did not pass on the exact {target} wheel")
     scenarios = update.get("scenarios")

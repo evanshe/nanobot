@@ -214,7 +214,7 @@ def test_typescript_handoff_requires_exact_native_wheel_and_recovery_evidence(tm
         "windows_acl_verified": system == "Windows",
         "served_module_entrypoints": 1, **dict.fromkeys(
             ("cooperative_stop", "protected_restart", "copied_legacy_wal_attachment", "supervisor_exit_recovery",
-             "parked_http_admission_refused", "busy_update_refused"), True),
+             "parked_http_admission_refused", "busy_update_refused", "private_local_resource_verified"), True),
     }
     journey = {"target_sha256": digest, "target_unmodified": True, "phase": "succeeded",
                "authenticated_history_preserved": True, "sqlite_records_preserved": True,

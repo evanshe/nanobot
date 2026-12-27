@@ -266,7 +266,7 @@ The read-only **Packaged TypeScript acceptance** workflow builds and runs the pr
 
 ### Deferred packaging and portability findings
 
-- Windows local-resource and provider OAuth paths still contain POSIX permission checks that can reject a directory protected by Windows ACLs. Keep those capabilities disabled for Windows profiles until their native permission checks are verified.
+- Windows provider OAuth paths still contain POSIX permission checks that can reject a directory protected by Windows ACLs. Keep provider OAuth disabled for Windows profiles until its native permission checks are verified. The local resource worker uses Windows ACLs for its private root and every stored entry. The installed probe checks its authenticated resource endpoint and requires it to refuse a public file.
 - The injected TypeScript startup failure occurs before opening SQLite. A failure later in protected startup, such as a WebUI port conflict after writing configuration or setting the usage ledger's schema version, can change stored bytes and prevent automatic restoration. Preserve the update job and its recovery evidence if a late failure occurs.
 - The macOS authorization path folds case and Unicode conservatively for name checks. On a case-sensitive volume, separately named files may be treated as the same authorized path. Keep copied macOS profiles off case-sensitive volumes pending a filesystem-aware check.
 - Native build checkouts can rewrite text line endings when Windows Git uses `core.autocrlf`. This can make accepted wheel sources differ from the retained candidate's reviewed source bytes. Assemble only after the byte comparison passes, and preserve the original candidate's line endings in native build checkouts.

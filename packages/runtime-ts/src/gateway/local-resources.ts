@@ -55,7 +55,9 @@ export class GatewayLocalResources {
     for (const path of [options.directory, options.pythonExecutable, options.script]) if (!isAbsolute(path) || path.includes('\0')) throw new TypeError('explicit local resource paths required');
     if (await canonicalStoragePath(options.directory) !== options.directory) throw new GatewayReadError(403, 'local_resource_alias_denied');
     await mkdir(options.directory, { recursive: true, mode: 0o700 });
-    const info = await lstat(options.directory); if (!info.isDirectory() || info.mode & 0o077) throw new GatewayReadError(403, 'local_resource_scope_invalid');
+    const info = await lstat(options.directory);
+    // The resource owner checks its real Windows ACL before announcing readiness.
+    if (!info.isDirectory() || process.platform !== 'win32' && info.mode & 0o077) throw new GatewayReadError(403, 'local_resource_scope_invalid');
     const owner = new GatewayLocalResources(options);
     try {
       await new Promise<void>((resolve, reject) => {
