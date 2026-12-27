@@ -173,9 +173,11 @@ The external Cron tool lists and changes jobs only in its current session genera
 
 ### Direct MCP connections
 
-The pilot service manifest accepts an explicit `mcp` map from server name to a Streamable HTTP endpoint. A synthetic profile uses explicit loopback HTTP ports. Other profiles can use HTTPS endpoints. Copied profiles still exclude existing MCP credentials, processes and connection state.
+The pilot service manifest accepts an explicit `mcp` map from server name to a Streamable HTTP or legacy SSE endpoint. A synthetic profile uses explicit loopback HTTP ports. Other profiles can use HTTPS endpoints. Copied profiles still exclude existing MCP credentials, processes and connection state.
 
-The TypeScript gateway connects to configurations matching these grants, discovers tools, filters the tools exposed to the model and closes owned sessions on removal or shutdown. The authenticated settings surface can inspect, test and reconnect these servers. Tools and connection state update live. WebUI and TUI chat messages can select a connected MCP server by name, and the persistent chat records that selection. These direct connections use the gateway’s pinned HTTP transport and refuse endpoint replacement and request redirects.
+The TypeScript gateway connects to configurations matching these grants, discovers tools, filters the tools exposed to the model and closes owned sessions on removal or shutdown. The authenticated settings surface can inspect, test and reconnect these servers. Tools and connection state update live. WebUI and TUI chat messages can select a connected MCP server by name, and the persistent chat records that selection. Direct connections use the gateway’s pinned HTTP transport and refuse endpoint replacement and request redirects. Legacy SSE uses an owned GET stream and accepts its advertised POST endpoint only within the granted origin. Closing an owned connection releases its stream and pending RPCs.
+
+An explicit `mcpProxy` authorizes an HTTP or SOCKS proxy for remote MCP configurations that enable the proxy toggle. This grant applies to MCP alone. Synthetic proxies must use loopback. The installed test exercises the legacy handshake, settings test and reconnect, chat tool execution and private restart through a loopback HTTP proxy.
 
 ### Sandboxed stdio and workspace Agent Plugins
 

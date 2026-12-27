@@ -1,18 +1,19 @@
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import type { IncomingMessage } from 'node:http';
+import type { Agent, IncomingMessage } from 'node:http';
 import { isIP } from 'node:net';
 import { OutboundNetworkPolicy } from '../security/network.ts';
 
 export class RedirectLimitError extends Error {}
-export interface HttpRequestOptions { signal?: AbortSignal; maxBytes?: number; timeoutMs?: number; allowLoopback?: boolean; followRedirects?: boolean; skipBodyForStatus?: readonly number[]; rejectOversizedContentLength?: boolean; method?: 'GET' | 'POST' | 'DELETE'; headers?: Readonly<Record<string, string>>; body?: string; stopWhen?: (chunk: Buffer) => boolean }
+export interface HttpRequestOptions { signal?: AbortSignal; maxBytes?: number; timeoutMs?: number; allowLoopback?: boolean; followRedirects?: boolean; skipBodyForStatus?: readonly number[]; rejectOversizedContentLength?: boolean; method?: 'GET' | 'POST' | 'DELETE'; headers?: Readonly<Record<string, string>>; body?: string; stopWhen?: (chunk: Buffer) => boolean; retainBody?: boolean; requireStatus?: number }
 export interface HttpGetResult { status: number; headers: IncomingMessage['headers']; body: Buffer; chain: readonly string[] }
 /** Direct requests pin the validated DNS answer. Environment proxies are deliberately not inherited. */
 export class ScopedHttpClient {
   readonly #policy: OutboundNetworkPolicy;
+  readonly #agent?: (url: URL) => Agent;
   readonly #active = new Set<AbortController>();
   #closed = false;
-  constructor(policy = new OutboundNetworkPolicy()) { this.#policy = policy; }
+  constructor(policy = new OutboundNetworkPolicy(), agent?: (url: URL) => Agent) { this.#policy = policy; this.#agent = agent; }
   get(input: string, options: HttpRequestOptions = {}): Promise<HttpGetResult> { return this.request(input, { ...options, method: 'GET', body: undefined }); }
   async request(input: string, options: HttpRequestOptions = {}): Promise<HttpGetResult> {
     if (this.#closed) throw new Error('HTTP client is closed');
@@ -30,7 +31,7 @@ export class ScopedHttpClient {
         signal.throwIfAborted();
         const response = await new Promise<IncomingMessage>((resolve, reject) => {
           const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
-            agent: false, signal, method: options.method ?? 'GET', headers,
+            agent: this.#agent?.(url) ?? false, signal, method: options.method ?? 'GET', headers,
             lookup: (_hostname, settings, callback) => {
               const selected = addresses.filter(address => !settings.family || isIP(address) === settings.family);
               if (!selected.length) { callback(new Error('No validated address for requested family'), '', 0); return; }
@@ -49,6 +50,7 @@ export class ScopedHttpClient {
             chain.push(next.href);
             continue;
           }
+          if (options.requireStatus !== undefined && response.statusCode !== options.requireStatus) throw new Error('Unexpected HTTP response status');
           if (options.skipBodyForStatus?.includes(response.statusCode ?? 0)) return { status: response.statusCode ?? 0, headers: response.headers, body: Buffer.alloc(0), chain };
           const declared = response.headers['content-length'];
           if (options.rejectOversizedContentLength && typeof declared === 'string' && /^\d+$/.test(declared) && BigInt(declared) > BigInt(maxBytes)) throw new RangeError('HTTP response exceeds byte budget');
@@ -59,7 +61,7 @@ export class ScopedHttpClient {
             const bytes = Buffer.from(chunk);
             size += bytes.length;
             if (size > maxBytes) throw new RangeError('HTTP response exceeds byte budget');
-            chunks.push(bytes);
+            if (options.retainBody !== false) chunks.push(bytes);
             if (options.stopWhen?.(bytes)) break;
           }
           signal.throwIfAborted();

@@ -119,7 +119,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   const mcpAccess = options.pilot?.services.mcp, cliGrants = options.pilot?.services.cliApps;
   const pluginGrants = options.pilot?.services.agentPlugins ?? [];
   const extensionSandbox = new GatewayExtensionSandbox(roots, paths);
-  const mcpRuntime = pluginGrants.length || mcpAccess && Object.keys(mcpAccess).length ? new GatewayMcpRuntime(mcpAccess ?? {}, extensionSandbox) : undefined;
+  const mcpRuntime = pluginGrants.length || mcpAccess && Object.keys(mcpAccess).length ? new GatewayMcpRuntime(mcpAccess ?? {}, extensionSandbox, options.pilot?.services.mcpProxy) : undefined;
   const agentPlugins = pluginGrants.length ? new GatewayAgentPlugins(pluginGrants, { read: authorizeRead, storage: path => paths.storage(path) }, mcpRuntime!) : undefined;
   const channelAccess = options.pilot?.services.channels ?? channelGrants(options.channelFixture?.grants, true, options.channelFixture?.adapterBoundary === true);
   const channelConnect = options.pilot?.services.channelConnect ?? [];

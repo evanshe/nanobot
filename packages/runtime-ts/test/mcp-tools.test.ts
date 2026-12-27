@@ -142,3 +142,41 @@ for (const failure of ['before headers', 'during body']) test(`non-idempotent MC
     await new Promise(resolve => setTimeout(resolve, 20)); assert.equal(calls, 1);
   } finally { await registry?.close(); await transport.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
+
+test('legacy SSE refuses alternate origins and redirect bodies before forwarding credentials', { timeout: 4000 }, async () => {
+  const { McpLegacySseTransport } = await import('../src/tools/mcp-legacy-sse.ts');
+  let unexpected = 0;
+  const destination = createServer((_request, response) => { unexpected++; response.end(); });
+  destination.listen(0, '127.0.0.1');
+  await once(destination, 'listening');
+  const address = destination.address();
+  assert.ok(address && typeof address !== 'string');
+  const target = 'http://127.0.0.1:' + address.port + '/post';
+  const source = createServer((request, response) => {
+    if (request.method !== 'GET') { unexpected++; response.end(); return; }
+    response.writeHead(request.url === '/redirect' ? 307 : 200, {
+      'content-type': 'text/event-stream', location: target,
+    });
+    response.end(`event: endpoint\ndata: ${request.url === '/redirect' ? '/messages' : target}\n\n`);
+  });
+  source.listen(0, '127.0.0.1');
+  await once(source, 'listening');
+  const sourceAddress = source.address();
+  assert.ok(sourceAddress && typeof sourceAddress !== 'string');
+  const origin = 'http://127.0.0.1:' + sourceAddress.port;
+  try {
+    for (const path of ['/redirect', '/sse']) {
+      const transport = new McpLegacySseTransport(origin + path, {
+        policy: new OutboundNetworkPolicy({ allowedOrigins: [origin] }), allowLoopback: true,
+        headers: { Authorization: 'Bearer synthetic-legacy' }, timeoutMs: 500,
+      });
+      try { await assert.rejects(transport.request('initialize', {})); }
+      finally { await transport.close(); }
+    }
+    assert.equal(unexpected, 0);
+  } finally {
+    source.closeAllConnections();
+    destination.closeAllConnections();
+    await Promise.all([new Promise<void>(resolve => source.close(() => resolve())), new Promise<void>(resolve => destination.close(() => resolve()))]);
+  }
+});

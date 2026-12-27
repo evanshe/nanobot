@@ -5,7 +5,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createServer } from 'node:http';
+import { createServer, request as requestHttp } from 'node:http';
 import { createHash } from 'node:crypto';
 import { cp, mkdtemp, mkdir, readFile, readlink, readdir, rm, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -775,14 +775,27 @@ test('installed external channel runs OneBot through the selected TypeScript gat
   t.diagnostic('Actual installed CLI and same-version settings mutations, loopback OneBot delivery and staged policy, guarded endpoints, owned synthetic Weixin QR sign-in persisted across restart, bound Cron delivery, and production Chrome controls');
 });
 
-test('installed MCP runtime uses a granted HTTP connection in real WebUI turns and settings', { timeout: 180000 }, async t => {
+for (const legacy of [false, true]) test(`installed MCP runtime uses a granted ${legacy ? 'proxied SSE' : 'HTTP'} connection in real WebUI turns and settings`, { timeout: 180000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-installed-mcp-'));
   const installation = join(directory, 'installation');
   const source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
   for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } } }));
+  const mcpPath = legacy ? '/sse' : '/mcp';
+  const streams = new Map<string, import('node:http').ServerResponse>();
+  let streamSequence = 0, messageRequests = 0, proxyRequests = 0;
   let initializations = 0, deletions = 0, invocations = 0, deniedRequests = 0, modelCalls = 0;
   const server = createServer(async (request, response) => {
+    const requestUrl = new URL(request.url!, 'http://localhost');
+    if (legacy && requestUrl.pathname === '/sse') {
+      assert.equal(request.method, 'GET');
+      const id = String(++streamSequence);
+      streams.set(id, response);
+      response.once('close', () => { streams.delete(id); deletions++; });
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write('event: endpoint\r\ndata: /messages?session_id=' + id + '\r\n\r\n');
+      return;
+    }
     if (request.url === '/denied') { deniedRequests++; response.writeHead(500).end(); return; }
     if (request.url === '/mcp' && request.method === 'DELETE') {
       assert.match(String(request.headers['mcp-session-id']), /^fixture-/);
@@ -791,14 +804,17 @@ test('installed MCP runtime uses a granted HTTP connection in real WebUI turns a
     let raw = '';
     for await (const chunk of request) raw += chunk;
     const input = JSON.parse(raw);
-    if (request.url === '/mcp') {
+    if (request.url === '/mcp' || requestUrl.pathname === '/messages') {
+      const stream = legacy ? streams.get(requestUrl.searchParams.get('session_id') ?? '') : undefined;
+      if (legacy) { assert.ok(stream); messageRequests++; }
       response.setHeader('Content-Type', 'application/json');
       let result;
       if (input.method === 'initialize') {
-        response.setHeader('Mcp-Session-Id', 'fixture-' + ++initializations);
+        initializations++;
+        if (!legacy) response.setHeader('Mcp-Session-Id', 'fixture-' + initializations);
         result = { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } };
       } else {
-        assert.match(String(request.headers['mcp-session-id']), /^fixture-/);
+        if (!legacy) assert.match(String(request.headers['mcp-session-id']), /^fixture-/);
         if (input.method === 'notifications/initialized') { response.writeHead(202).end(); return; }
         const echoSchema = { type: 'object', required: ['key'], properties: { key: { type: 'string' } }, additionalProperties: false };
         if (input.method === 'tools/list') result = { tools: [{ name: 'echo', inputSchema: echoSchema }, { name: 'excluded', inputSchema: echoSchema }] };
@@ -809,7 +825,11 @@ test('installed MCP runtime uses a granted HTTP connection in real WebUI turns a
           result = { content: [{ type: 'text', text: 'Local tool receipt ' + input.params.arguments.key }] };
         }
       }
-      response.end(JSON.stringify({ jsonrpc: '2.0', id: input.id, result }));
+      const reply = JSON.stringify({ jsonrpc: '2.0', id: input.id, result });
+      if (stream) {
+        response.writeHead(202).end();
+        stream.write('event: message\ndata: ' + reply + '\n\n');
+      } else response.end(reply);
       return;
     }
     assert.equal(request.url, '/v1/chat/completions');
@@ -836,7 +856,24 @@ test('installed MCP runtime uses a granted HTTP connection in real WebUI turns a
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const origin = 'http://127.0.0.1:' + address.port, services = join(directory, 'services.json');
-  await writeFile(services, JSON.stringify({ providers: [{ providerBase: origin + '/v1', apiKey: 'SYNTHETIC_MCP_PROVIDER' }], httpOrigins: [], mcp: { fixture: origin + '/mcp' } }), { mode: 0o600 });
+  const proxy = createServer((request, response) => {
+    const target = new URL(request.url!);
+    assert.equal(target.origin, origin);
+    assert.ok(['/sse', '/messages'].includes(target.pathname));
+    proxyRequests++;
+    const upstream = requestHttp(target, { method: request.method, headers: request.headers }, incoming => {
+      response.writeHead(incoming.statusCode!, incoming.headers);
+      incoming.pipe(response);
+    });
+    upstream.on('error', () => response.destroy());
+    response.on('close', () => upstream.destroy());
+    request.pipe(upstream);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  const proxyAddress = proxy.address();
+  assert.ok(proxyAddress && typeof proxyAddress === 'object');
+  await writeFile(services, JSON.stringify({ providers: [{ providerBase: origin + '/v1', apiKey: 'SYNTHETIC_MCP_PROVIDER' }], httpOrigins: [], mcp: { fixture: origin + mcpPath }, ...(legacy ? { mcpProxy: 'http://127.0.0.1:' + proxyAddress.port } : {}) }), { mode: 0o600 });
   let gateway: ReturnType<typeof launch> | undefined;
   let peer: WebSocket | undefined;
   try {
@@ -874,7 +911,7 @@ test('installed MCP runtime uses a granted HTTP connection in real WebUI turns a
       const payload = await (await fetch(gatewayClient.url + '/api/settings/mcp-presets', { headers: gatewayClient.headers })).json();
       return payload.presets.find((value: ConfigObject) => value.name === name);
     };
-    const save = { name: 'fixture', transport: 'streamableHttp', url: origin + '/mcp', enabled_tools: ['echo'] };
+    const save = { name: 'fixture', transport: legacy ? 'sse' : 'streamableHttp', url: origin + mcpPath, enabled_tools: ['echo'], use_proxy: legacy };
     assert.equal((await mutate('custom', { ...save, url: origin + '/denied' })).ok, false);
     assert.equal((await mutate('custom', save)).ok, true);
     await until(async () => (await row('fixture'))?.runtime_status === 'connected' ? true : undefined);
@@ -904,15 +941,21 @@ test('installed MCP runtime uses a granted HTTP connection in real WebUI turns a
     assert.equal((await mutate('remove', { name: 'fixture' })).ok, true);
     assert.equal(await row('fixture'), undefined);
     assert.equal(deniedRequests, 0);
-    assert.ok(deletions >= 4);
+    await until(() => deletions >= 4 ? true : undefined);
+    if (legacy) {
+      assert.ok(messageRequests >= 14);
+      assert.equal(proxyRequests, streamSequence + messageRequests);
+    }
   } finally {
     peer?.close();
     if (gateway) await stop(gateway.child);
+    proxy.closeAllConnections();
+    await new Promise<void>(resolve => proxy.close(() => resolve()));
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
-  t.diagnostic('Selected CLI, authorized real Streamable HTTP discovery and invocation, persisted tool scope and mention, restart, endpoint refusal, live test and reconnect, remote session cleanup');
+  t.diagnostic('Selected CLI, authorized real MCP discovery and invocation, persisted tool scope and mention, restart, endpoint refusal, live test and reconnect, remote session cleanup');
 });
 
 test('installed stdio MCP and Agent Plugins execute inside the selected workspace sandbox', { timeout: 180000 }, async t => {

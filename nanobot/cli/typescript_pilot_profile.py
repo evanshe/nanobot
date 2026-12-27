@@ -48,6 +48,7 @@ class PilotServices(TypedDict):
     channelConnect: NotRequired[list[str]]
     channelDelivery: NotRequired[bool]
     mcp: NotRequired[dict[str, str | dict[str, Any]]]
+    mcpProxy: NotRequired[str]
     agentPlugins: NotRequired[list[str]]
     cliApps: NotRequired[dict[str, dict[str, Any]]]
 
@@ -58,7 +59,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect", "channelDelivery", "mcp", "agentPlugins", "cliApps"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect", "channelDelivery", "mcp", "mcpProxy", "agentPlugins", "cliApps"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -262,6 +263,15 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
                 raise ValueError("MCP requires an explicit loopback HTTP endpoint")
             mcp[name] = endpoint
         result["mcp"] = mcp
+    if "mcpProxy" in data:
+        value = data["mcpProxy"]
+        if not isinstance(value, str) or "${" in value or not (proxy := NetworkConfig.normalize_proxy(value)):
+            raise ValueError("An explicit MCP proxy URL is required")
+        if synthetic and urlsplit(proxy).hostname not in {"127.0.0.1", "::1"}:
+            raise ValueError("Synthetic MCP proxies must use loopback")
+        if not any(isinstance(grant, str) for grant in result.get("mcp", {}).values()):
+            raise ValueError("An MCP proxy requires a remote MCP grant")
+        result["mcpProxy"] = proxy
     if "channelDelivery" in data:
         delivery = data["channelDelivery"]
         if not isinstance(delivery, bool) or delivery and (not result.get("cron") or not result.get("channels")):

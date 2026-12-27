@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { Agent } from 'node:http';
 import type { Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import type { ConfigObject, Json } from '../config/decoder.ts';
@@ -12,7 +13,7 @@ function wrappedToolName(server: string, tool: string): string {
   const name = `mcp_${server}_${tool}`.replace(/[^A-Za-z0-9_-]/g, '_').replace(/_+/g, '_');
   return name.length <= 64 ? name : `${name.slice(0, 55)}_${createHash('sha1').update(name).digest('hex').slice(0, 8)}`;
 }
-class McpResponseLostError extends Error {
+export class McpResponseLostError extends Error {
   constructor(cause: unknown) { super(`MCP response lost (${cause instanceof Error ? cause.name : 'transport failure'})`, { cause }); }
 }
 const record = (value: unknown): value is ConfigObject => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -90,13 +91,14 @@ export class McpHttpTransport implements McpTransport {
   readonly #headers: Readonly<Record<string, string>>;
   readonly #timeoutMs?: number;
   readonly #allowLoopback: boolean;
+  readonly #agent?: (url: URL) => Agent;
   readonly #policy: OutboundNetworkPolicy;
   #closed = false;
   #closing: Promise<void> | undefined;
   #session: string | undefined;
   #protocol: string | undefined;
-  constructor(url: string, options: { policy?: OutboundNetworkPolicy; headers?: Readonly<Record<string, string>>; timeoutMs?: number; allowLoopback?: boolean } = {}) {
-    this.#url = url; this.#policy = options.policy ?? new OutboundNetworkPolicy(); this.#client = new ScopedHttpClient(this.#policy); this.#headers = { ...options.headers }; this.#timeoutMs = options.timeoutMs; this.#allowLoopback = options.allowLoopback === true;
+  constructor(url: string, options: { policy?: OutboundNetworkPolicy; headers?: Readonly<Record<string, string>>; timeoutMs?: number; allowLoopback?: boolean; agent?: (url: URL) => Agent } = {}) {
+    this.#url = url; this.#policy = options.policy ?? new OutboundNetworkPolicy(); this.#agent = options.agent; this.#client = new ScopedHttpClient(this.#policy, this.#agent); this.#headers = { ...options.headers }; this.#timeoutMs = options.timeoutMs; this.#allowLoopback = options.allowLoopback === true;
   }
   async #send(method: string, params: ConfigObject, id?: string, signal?: AbortSignal): Promise<ConfigObject> {
     if (this.#closed) throw new Error('MCP transport is closed');
@@ -146,7 +148,7 @@ export class McpHttpTransport implements McpTransport {
     this.#closed = true; this.#client.close();
     this.#closing = (async () => {
       if (!this.#session) return;
-      const cleanup = new ScopedHttpClient(this.#policy);
+      const cleanup = new ScopedHttpClient(this.#policy, this.#agent);
       try { await cleanup.request(this.#url, { method: 'DELETE', allowLoopback: this.#allowLoopback, headers: { ...this.#headers, 'mcp-session-id': this.#session, ...(this.#protocol ? { 'mcp-protocol-version': this.#protocol } : {}) }, maxBytes: 4096, timeoutMs: 2000 }); }
       catch { /* Remote session deletion is best effort after local ownership settles. */ }
       finally { cleanup.close(); }

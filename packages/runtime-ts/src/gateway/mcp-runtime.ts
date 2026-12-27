@@ -6,6 +6,8 @@ import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import { OutboundNetworkPolicy } from '../security/network.ts';
 import { connectMcpTools, McpHttpTransport, McpStdioTransport } from '../tools/mcp.ts';
+import { McpLegacySseTransport } from '../tools/mcp-legacy-sse.ts';
+import { ProviderProxy } from '../provider/proxy.ts';
 import type { McpListedTool, McpTransport } from '../tools/mcp.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import type { McpGrants } from './mcp-access.ts';
@@ -28,21 +30,26 @@ export class GatewayMcpRuntime {
   readonly #sandbox: GatewayExtensionSandbox;
   #plugins: Record<string, PluginMcpEndpoint> = {};
   readonly #entries = new Map<string, OwnedServer>();
+  readonly #proxy?: ProviderProxy;
   #closed = false;
-  constructor(grants: McpGrants, sandbox: GatewayExtensionSandbox) { this.#grants = grants; this.#sandbox = sandbox; }
+  constructor(grants: McpGrants, sandbox: GatewayExtensionSandbox, proxy?: string) {
+    this.#grants = grants; this.#sandbox = sandbox;
+    this.#proxy = proxy ? new ProviderProxy(proxy) : undefined;
+  }
+  get proxyAvailable(): boolean { return Boolean(this.#proxy); }
   hasGrant(name: string): boolean { return Object.hasOwn(this.#grants, name); }
 
   get connecting(): boolean { return [...this.#entries.values()].some(entry => entry.state === 'connecting'); }
 
   #authorized(name: string, config: MCPServerConfig): boolean {
-    if (!this.hasGrant(name) || config.auth || config.useProxy) return false;
+    if (!this.hasGrant(name) || config.auth) return false;
     const grant = this.#grants[name];
     if (typeof grant !== 'string') {
-      return (!config.type || config.type === 'stdio') && !config.url && config.command === grant.command &&
+      return !config.useProxy && (!config.type || config.type === 'stdio') && !config.url && config.command === grant.command &&
         config.cwd === grant.cwd && isDeepStrictEqual(config.args, grant.args) &&
         Object.entries(config.env).every(([key, value]) => grant.envKeys.includes(key) && !value.includes('${'));
     }
-    if (config.command || config.type && config.type !== 'streamableHttp' || Object.entries(config.headers).some(([key, value]) =>
+    if (config.command || config.useProxy && !this.#proxy || config.type && !['sse', 'streamableHttp'].includes(config.type) || Object.entries(config.headers).some(([key, value]) =>
         /^(host|connection|transfer-encoding|content-length|proxy-authorization|mcp-session-id|mcp-protocol-version)$/iu.test(key) || value.includes('${'))) return false;
     try { return new URL(config.url).href === grant; } catch { return false; }
   }
@@ -62,7 +69,11 @@ export class GatewayMcpRuntime {
     const url = this.#grants[name] as string, endpoint = new URL(url);
     const allowLoopback = endpoint.protocol === 'http:';
     const policy = new OutboundNetworkPolicy(allowLoopback ? { allowedOrigins: [endpoint.origin] } : {});
-    return new McpHttpTransport(url, { headers: config.headers, policy, allowLoopback, timeoutMs });
+    const proxy = config.useProxy ? this.#proxy : undefined;
+    const options = { headers: config.headers, policy, allowLoopback, timeoutMs,
+      ...(proxy ? { agent: (target: URL) => proxy.agent(target.protocol) } : {}) };
+    return config.type === 'sse' || !config.type && endpoint.pathname.replace(/\/+$/u, '').endsWith('/sse')
+      ? new McpLegacySseTransport(url, options) : new McpHttpTransport(url, options);
   }
 
   #connect(name: string, config: MCPServerConfig, plugin?: PluginMcpEndpoint): OwnedServer {
@@ -121,6 +132,7 @@ export class GatewayMcpRuntime {
   }
 
   project(payload: ConfigObject): ConfigObject {
+    if (this.proxyAvailable) payload = { ...payload, proxy_configured: true };
     if (!Array.isArray(payload.presets)) return payload;
     return { ...payload, presets: payload.presets.map(row => {
       if (!object(row) || typeof row.name !== 'string') return row;
@@ -185,6 +197,6 @@ export class GatewayMcpRuntime {
     this.#closed = true;
     const entries = [...this.#entries.values()];
     this.#entries.clear();
-    await Promise.all(entries.map(entry => this.#dispose(entry)));
+    try { await Promise.all(entries.map(entry => this.#dispose(entry))); } finally { this.#proxy?.close(); }
   }
 }
