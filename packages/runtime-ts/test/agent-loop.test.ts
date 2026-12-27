@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { AgentLoop, ContextBuilder, MessageBus, RuntimeBusyError, SqliteDriver, openSessionStore, InboundMessage } from '@nanobot/runtime';
+import { WorkspaceScope, withWorkspaceScope } from '../src/security/workspace.ts';
 import type { AgentLoopOptions, AgentRuntime, AgentModel, AgentTools, ChatRequest, ChatResponse, ChatToolCall, ConfigObject } from '@nanobot/runtime';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const definition: ConfigObject = { type: 'function', function: { name: 'echo', description: 'Synthetic output.', parameters: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] } } };
@@ -378,4 +379,33 @@ test('same-tick close waits for claimed input error cleanup and releases admissi
     const saved = await runtime.store.state.get('websocket:handoff-error'); assert.equal(saved.messages[0].content, 'accepted input'); assert.equal(saved.metadata.pending_user_turn, true);
     const resume = runtime.bus.admission.pauseIfIdle(() => false); resume();
   } finally { release(); await runtime.loop.close(); await runtime.store.close(); }
+}));
+
+test('a subagent result summarizes once using the stored parent workspace and keeps the report out of later prompts', async () => isolated(async (directory, agent, builtin) => {
+  const unrelated = join(directory, 'unrelated'), requests: ChatRequest[] = [];
+  await mkdir(unrelated);
+  await writeFile(join(unrelated, 'AGENTS.md'), 'Unrelated private project instructions');
+  const scope = await WorkspaceScope.create(unrelated, 'full');
+  const runtime = await create(directory, agent, builtin, { chatStream: async request => {
+    requests.push(request);
+    return frame(requests.length === 1 ? 'Parent summary' : 'New reply');
+  } });
+  try {
+    const key = 'websocket:scope-test';
+    const parent = await runtime.store.state.get(key);
+    const report = new InboundMessage({ channel: 'websocket', chatId: 'scope-test', senderId: 'subagent', inputRole: 'system',
+      sessionGeneration: parent.generation, requireExistingSession: true, content: 'Synthetic private report' });
+    const deliver = () => withWorkspaceScope(scope, () => runtime.loop.processMessage(report, { subagentResultId: 'fixture-result' }));
+    assert.equal((await deliver())?.content, 'Parent summary');
+    assert.equal(await deliver(), null);
+    assert.deepEqual(requests[0].messages.at(-1)?.content, 'Synthetic private report');
+    assert.match(String(requests[0].messages[0].content), /synthetic project rules/);
+    assert.doesNotMatch(String(requests[0].messages[0].content), /Unrelated private project instructions/);
+    assert.equal(requests[0].tools, undefined);
+    assert.equal((await runtime.store.state.read(key))?.messages.filter(row => row.injected_event === 'subagent_result').length, 1);
+    await runtime.loop.processDirect('New user question', { sessionKey: key });
+    assert.equal(requests.length, 2);
+    assert.ok(requests[1].messages.some(row => row.content === 'Parent summary'));
+    assert.ok(!requests[1].messages.some(row => row.content === 'Synthetic private report'));
+  } finally { await runtime.loop.close(); await runtime.store.close(); }
 }));

@@ -204,7 +204,8 @@ export class AgentLoop {
     return this.processMessage(new InboundMessage({ channel: options.channel ?? 'cli', chatId: options.chatId ?? 'direct', senderId: options.senderId ?? 'user', content, media: options.media, metadata: options.metadata, sessionKeyOverride: options.sessionKey ?? 'cli:direct' }), { ...options, publishCompletion: options.publishCompletion ?? false, publishAcceptance: options.publishAcceptance ?? false });
   }
   processMessage(input: InboundMessage, options: DirectTurnOptions = {}): Promise<OutboundMessage<AgentRuntime> | null> {
-    const message = cloneRecoveryInbound(input), captured = { ...options, workspaceScope: currentWorkspaceScope() }, key = message.sessionKey;
+    const message = cloneRecoveryInbound(input), key = message.sessionKey;
+    const captured: TurnOptions = { ...options, workspaceScope: options.subagentResultId ? null : currentWorkspaceScope() };
     if (options.automationHistory === undefined && message.isUserInput && message.content.trim() === '/stop') return this.stopSession(key, { expectedGeneration: message.sessionGeneration ?? undefined }).then(() => ({ channel: message.channel, chatId: message.chatId, content: '', metadata: { ...message.metadata }, event: { kind: 'command_result' as const, command: '/stop', parts: [{ key: 'stop.done', values: {} }], outcome: 'stopped' as const } }));
     const entry: InboxEntry = { options: captured, message, ready: Promise.resolve(), started: false, injected: false, durable: false, rejectedScope: false, injectable: options.allowInjection === true && !options.ephemeral && message.isUserInput && !message.content.trimStart().startsWith('/') };
     const task = this.#serial(key, controller => { entry.started = true; return entry.rejectedScope || entry.injected && entry.durable ? Promise.resolve(null) : this.#turn(message, { ...captured, signal: controller.signal }); }, options.signal, async controller => {
