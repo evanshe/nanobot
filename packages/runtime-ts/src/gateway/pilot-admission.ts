@@ -1,0 +1,62 @@
+import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
+import { lstat, open, readdir } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { object } from '../config/decoder.ts';
+import type { ConfigObject } from '../config/decoder.ts';
+import { canonicalStoragePath } from '../session/location.ts';
+import { validateGatewayIsolation, GatewayIsolationError } from './isolation.ts';
+import type { GatewayRoots } from './isolation.ts';
+import { GatewayLocalClientAssets } from './local-client-assets.ts';
+import { gatewayInstallation } from './installation.ts';
+import type { GatewayInstallation } from './installation.ts';
+export type PilotServices = Readonly<{ providers: readonly { providerBase: string; apiKey: string }[]; httpOrigins: readonly string[] }>;
+async function privateJson(path: string, maximumBytes = 2 * 1024 * 1024): Promise<ConfigObject> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try { const info = await file.stat(); if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || info.mode & 0o077 || info.size > maximumBytes) throw new GatewayIsolationError('private pilot metadata has unsupported identity'); const raw: unknown = JSON.parse(await file.readFile('utf8')); if (!object(raw)) throw new GatewayIsolationError('invalid private pilot metadata'); return raw; } finally { await file.close(); }
+}
+function roots(raw: unknown): GatewayRoots {
+  if (!object(raw) || Object.keys(raw).length !== 3 || !['configRoot', 'stateRoot', 'workspaceRoot'].every(name => typeof raw[name] === 'string' && isAbsolute(raw[name] as string))) throw new GatewayIsolationError('explicit pilot roots required');
+  return { configRoot: raw.configRoot as string, stateRoot: raw.stateRoot as string, workspaceRoot: raw.workspaceRoot as string };
+}
+function endpoint(raw: unknown, originOnly = false): string {
+  if (typeof raw !== 'string') throw new GatewayIsolationError('explicit pilot service URL required'); let url: URL; try { url = new URL(raw); } catch { throw new GatewayIsolationError('invalid pilot service URL'); }
+  if (url.username || url.password || url.search || url.hash || !['http:', 'https:'].includes(url.protocol) || url.protocol === 'http:' && !['127.0.0.1', '[::1]'].includes(url.hostname) || originOnly && url.pathname !== '/') throw new GatewayIsolationError('pilot services require HTTPS or explicit loopback HTTP, without credentials or query');
+  return originOnly ? url.origin : url.href.replace(/\/$/u, '');
+}
+/** Admission exists only for an explicitly selected copied profile and verified installed payload. */
+export class GatewayPilotAdmission {
+  readonly profile: string; readonly installationRoot: string; readonly source: GatewayRoots; readonly target: GatewayRoots; readonly services: PilotServices; readonly model: string; readonly version: string; readonly installation: GatewayInstallation; readonly assets: GatewayLocalClientAssets; readonly pythonExecutable: string;
+  private constructor(value: { profile: string; installationRoot: string; source: GatewayRoots; target: GatewayRoots; services: PilotServices; model: string; version: string; installation: GatewayInstallation; assets: GatewayLocalClientAssets; pythonExecutable: string }) { this.profile = value.profile; this.installationRoot = value.installationRoot; this.source = value.source; this.target = value.target; this.services = value.services; this.model = value.model; this.version = value.version; this.installation = value.installation; this.assets = value.assets; this.pythonExecutable = value.pythonExecutable; }
+  static async open(profile: string, observer: unknown): Promise<GatewayPilotAdmission> {
+    if (process.platform !== 'linux' || process.version !== 'v24.22.3' || !isAbsolute(profile) || await canonicalStoragePath(profile) !== profile) throw new GatewayIsolationError('explicit Linux Node 24.22.3 private pilot selection required');
+    const installationRoot = fileURLToPath(new URL('../../../../', import.meta.url)), manifest = await privateJson(join(installationRoot, 'installation.json'), 16 * 1024 * 1024);
+    if (manifest.schema_version !== 1 || manifest.kind !== 'nanobot-private-typescript-pilot' || typeof manifest.version !== 'string' || manifest.node_version !== process.version || typeof manifest.python_executable !== 'string' || !object(manifest.files) || !object(manifest.assets)) throw new GatewayIsolationError('actual installed pilot payload is required');
+    const base = await canonicalStoragePath(installationRoot); if (base !== installationRoot.replace(/\/$/u, '')) throw new GatewayIsolationError('installed pilot root has an alias');
+    const files = manifest.files;
+    let count = 0; const inventory = new Set<string>();
+    async function verify(directory: string, prefix = ''): Promise<void> {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        const relative = prefix + entry.name, path = join(directory, entry.name); if (relative === 'installation.json') continue;
+        if (++count > 100000) throw new GatewayIsolationError('installed pilot payload capacity exceeded');
+        if (entry.isDirectory()) await verify(path, relative + '/');
+        else if (entry.isFile()) { const expected = files[relative]; if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/u.test(expected)) throw new GatewayIsolationError('installed pilot payload inventory changed'); const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); try { const info = await file.stat(); if (!info.isFile() || info.nlink !== 1) throw new GatewayIsolationError('installed pilot payload has an alias'); const hash = createHash('sha256'); for await (const bytes of file.createReadStream({ autoClose: false })) hash.update(bytes); if (hash.digest('hex') !== expected) throw new GatewayIsolationError('installed pilot payload bytes changed'); } finally { await file.close(); } inventory.add(relative); }
+        else throw new GatewayIsolationError('installed pilot payload has an alias');
+      }
+    }
+    await verify(installationRoot); if (Object.keys(files).length !== inventory.size) throw new GatewayIsolationError('installed pilot payload is incomplete');
+    const raw = await privateJson(profile), profileRoot = dirname(profile), source = roots(raw.source), target = roots(raw.target);
+    if (raw.schema_version !== 1 || raw.runtime !== 'typescript' || raw.version !== manifest.version || !['synthetic-fixture', 'explicit-source'].includes(String(raw.provenance)) || !object(raw.source_snapshot) || !Object.keys(raw.source_snapshot).length || !Array.isArray(raw.external_owners_disabled) || !['cron', 'triggers', 'delivery', 'channels', 'write_recovery'].every(name => (raw.external_owners_disabled as unknown[]).includes(name))) throw new GatewayIsolationError('complete explicit copied pilot profile required');
+    for (const [name, leaf] of [['configRoot', 'config'], ['stateRoot', 'state'], ['workspaceRoot', 'workspace']] as const) if (target[name] !== join(profileRoot, leaf)) throw new GatewayIsolationError('private pilot roots do not match the selected profile');
+    const marker = await privateJson(join(target.configRoot, '.typescript-pilot.json')); if (marker.manifest !== profile || marker.runtime !== 'typescript') throw new GatewayIsolationError('private pilot profile owner mismatch');
+    for (const path of [installationRoot, profileRoot, ...Object.values(target)]) { const info = await lstat(path); if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & 0o077) throw new GatewayIsolationError('pilot roots must be private owned directories'); }
+    const isolation = await validateGatewayIsolation(source, target); if (Object.values(target).some(path => path !== Object.values(isolation.target).find(value => value === path))) throw new GatewayIsolationError('private pilot root alias');
+    if (!object(raw.services) || !Array.isArray(raw.services.providers) || !raw.services.providers.length || raw.services.providers.length > 32 || !Array.isArray(raw.services.httpOrigins)) throw new GatewayIsolationError('explicit bounded pilot services required');
+    const providers = raw.services.providers.map(value => { if (!object(value) || typeof value.apiKey !== 'string') throw new GatewayIsolationError('invalid explicit pilot provider'); return Object.freeze({ providerBase: endpoint(value.providerBase), apiKey: value.apiKey }); }), httpOrigins = raw.services.httpOrigins.map(value => endpoint(value, true));
+    if (httpOrigins.length > 64 || new Set(httpOrigins).size !== httpOrigins.length || typeof raw.model !== 'string' || !raw.model.trim()) throw new GatewayIsolationError('invalid pilot model or service scope');
+    if (!isAbsolute(manifest.python_executable)) throw new GatewayIsolationError('installed Python interpreter required'); const python = await open(manifest.python_executable, 'r'); try { const hash = createHash('sha256'); for await (const bytes of python.createReadStream({ autoClose: false })) hash.update(bytes); if (hash.digest('hex') !== manifest.python_sha256) throw new GatewayIsolationError('owning Python interpreter changed'); } finally { await python.close(); }
+    const assets = await GatewayLocalClientAssets.open(join(installationRoot, 'python/nanobot/web/dist'), manifest.assets as Record<string, string>), installation = gatewayInstallation(observer, manifest.version);
+    return new GatewayPilotAdmission({ profile, installationRoot, source: isolation.source, target: isolation.target, services: Object.freeze({ providers: Object.freeze(providers), httpOrigins: Object.freeze(httpOrigins) }), model: raw.model, version: manifest.version, installation, assets, pythonExecutable: manifest.python_executable });
+  }
+}

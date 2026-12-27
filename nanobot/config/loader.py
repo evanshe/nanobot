@@ -140,6 +140,8 @@ def save_config(config: Config, config_path: Path | None = None) -> None:
         config_path: Optional path to save to. Uses default if not provided.
     """
     path = config_path or get_config_path()
+    if (path.parent / ".typescript-pilot.json").exists():
+        raise ValueError("This copied profile is owned by the explicit TypeScript pilot; Python config writes are disabled")
     path.parent.mkdir(parents=True, exist_ok=True)
 
     data = config.model_dump(mode="json", by_alias=True)

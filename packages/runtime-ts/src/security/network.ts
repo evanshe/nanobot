@@ -35,7 +35,9 @@ function contains(list: AddressRanges, address: string): boolean {
 export class OutboundNetworkPolicy {
   readonly #allowed: AddressRanges;
   readonly #resolve: NetworkResolver;
-  constructor(options: { allowedCidrs?: readonly string[]; resolver?: NetworkResolver } = {}) {
+  readonly #origins?: ReadonlySet<string>;
+  constructor(options: { allowedCidrs?: readonly string[]; resolver?: NetworkResolver; allowedOrigins?: readonly string[] } = {}) {
+    this.#origins = options.allowedOrigins === undefined ? undefined : new Set(options.allowedOrigins.map(value => new URL(value).origin));
     this.#allowed = ranges(options.allowedCidrs ?? []);
     this.#resolve = options.resolver ?? (async hostname => (await lookup(hostname, { all: true })).map(item => item.address));
   }
@@ -45,6 +47,7 @@ export class OutboundNetworkPolicy {
     let url: URL;
     try { url = new URL(input); } catch { throw new UnsafeUrlError('Invalid URL'); }
     if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) throw new UnsafeUrlError('Only http/https targets are allowed');
+    if (this.#origins && !this.#origins.has(url.origin)) throw new UnsafeUrlError('URL origin is outside the explicit pilot service scope');
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
     let addresses: readonly string[];
     try { addresses = isIP(hostname) ? [hostname] : await abortableResolution(this.#resolve(hostname), options.signal); }

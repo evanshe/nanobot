@@ -145,8 +145,21 @@ def create_gateway_app(
         config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
         foreground: bool = typer.Option(False, "--foreground", help="Run in the foreground"),
         background: bool = typer.Option(False, "--background", help="Start as a background process"),
+        runtime_choice: str = typer.Option("python", "--runtime", help="Gateway runtime: python or explicit private typescript pilot"),
+        pilot_profile: Path | None = typer.Option(None, "--pilot-profile", help="Canonical private pilot.json for TypeScript"),
     ) -> None:
         """Start the nanobot gateway."""
+        if runtime_choice not in {"python", "typescript"}:
+            ctx.fail("--runtime must be python or typescript")
+        if runtime_choice == "typescript":
+            if ctx.invoked_subcommand or pilot_profile is None or config is not None or workspace is not None or background:
+                ctx.fail("TypeScript requires --pilot-profile and foreground operation without Python config/workspace selectors")
+            from nanobot.cli.typescript_pilot import run_private_pilot
+
+            run_private_pilot(pilot_profile, port=port)
+            return
+        if pilot_profile is not None:
+            ctx.fail("--pilot-profile requires --runtime typescript")
         if ctx.invoked_subcommand is not None:
             if config is not None or workspace is not None:
                 ctx.fail(

@@ -1,0 +1,88 @@
+"""Real copied-profile isolation and WAL admission, using synthetic private stores."""
+import hashlib
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from nanobot.cli.typescript_pilot_profile import create_private_pilot
+
+
+def fixture(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    roots = {name: str(tmp_path / leaf) for name, leaf in zip(("configRoot", "stateRoot", "workspaceRoot"), ("source-config", "source-state", "source-workspace"))}
+    for root in roots.values():
+        Path(root).mkdir(mode=0o700)
+    config = Path(roots["configRoot"])
+    (config / "config.json").write_text(json.dumps({"agents": {"defaults": {"workspace": roots["workspaceRoot"]}}, "providers": {"openai": {"apiKey": "SOURCE_PRIVATE_KEY", "apiBase": "https://source.invalid/v1"}}}))
+    (config / "auth").mkdir()
+    (config / "auth/token.json").write_text('{"token":"SOURCE_AUTH_TOKEN"}')
+    services = tmp_path / "services.json"
+    services.write_text(json.dumps({"providers": [{"providerBase": "http://127.0.0.1:12345/v1", "apiKey": "EXPLICIT_FIXTURE_KEY"}], "httpOrigins": []}))
+    services.chmod(0o600)
+    return roots, services
+
+
+def create(tmp_path: Path, source: dict[str, str], services: Path) -> Path:
+    return create_private_pilot(source=source, destination=tmp_path / "pilot", services_path=services, model="synthetic-model", provenance="synthetic-fixture", source_stopped=True)
+
+
+def test_private_copy_uses_wal_and_remaps_without_source_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source, services = fixture(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NANOBOT_AGENTS__DEFAULTS__MODEL", "ENVIRONMENT_MUST_NOT_WIN")
+    state = Path(source["stateRoot"])
+    workspace = Path(source["workspaceRoot"])
+    (workspace / "note.txt").write_text("synthetic note")
+    database = sqlite3.connect(state / "fixture.sqlite3")
+    try:
+        database.execute("PRAGMA journal_mode=WAL")
+        database.execute("PRAGMA wal_autocheckpoint=0")
+        database.execute("CREATE TABLE facts(path TEXT, record TEXT, literal TEXT)")
+        database.execute("INSERT INTO facts VALUES(?,?,?)", (str(workspace / "note.txt"), json.dumps({"path": str(workspace)}), "123"))
+        database.commit()
+        before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for root in source.values() for path in Path(root).rglob("*") if path.is_file()}
+        profile = create(tmp_path, source, services)
+        raw = json.loads(profile.read_text())
+        config = json.loads((profile.parent / "config/config.json").read_text())
+        assert config["agents"]["defaults"]["model"] == "synthetic-model"
+        assert config["providers"]["openai"]["apiKey"] == "EXPLICIT_FIXTURE_KEY"
+        assert not (profile.parent / "config/auth").exists()
+        assert "SOURCE_PRIVATE_KEY" not in json.dumps(config)
+        assert config["tools"]["exec"]["sandbox"] == "bwrap"
+        with sqlite3.connect(profile.parent / "state/fixture.sqlite3") as copied:
+            path, record, literal = copied.execute("SELECT * FROM facts").fetchone()
+        assert path == str(profile.parent / "workspace/note.txt")
+        assert json.loads(record) == {"path": str(profile.parent / "workspace")}
+        assert literal == "123"
+        assert raw["external_owners_disabled"]
+        assert {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for root in source.values() for path in Path(root).rglob("*") if path.is_file()} == before
+        assert profile.stat().st_mode & 0o777 == 0o600
+        assert profile.parent.stat().st_mode & 0o777 == 0o700
+    finally:
+        database.close()
+
+
+@pytest.mark.parametrize("borrowed", ["stateRoot", "workspaceRoot"])
+def test_source_ancestor_cannot_copy_config_and_auth(tmp_path: Path, borrowed: str) -> None:
+    source, services = fixture(tmp_path)
+    source[borrowed] = str(tmp_path)
+    with pytest.raises(ValueError, match="must not contain config"):
+        create(tmp_path, source, services)
+    assert not (tmp_path / "pilot").exists()
+
+
+def test_python_config_save_and_runtime_refuse_pilot_owner(tmp_path: Path) -> None:
+    from nanobot.cli.runtime_config import _load_runtime_config
+    from nanobot.config.loader import load_config, save_config
+
+    source, services = fixture(tmp_path)
+    profile = create(tmp_path, source, services)
+    config_path = profile.parent / "config/config.json"
+    before = config_path.read_bytes()
+    config = load_config(config_path)
+    with pytest.raises(ValueError, match="Python config writes are disabled"):
+        save_config(config, config_path)
+    with pytest.raises(ValueError, match="Python runtime access is disabled"):
+        _load_runtime_config(str(config_path))
+    assert config_path.read_bytes() == before

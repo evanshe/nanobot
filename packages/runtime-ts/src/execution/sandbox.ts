@@ -33,6 +33,7 @@ export async function resolveSandboxLauncher(backend: SandboxBackend, customPath
 }
 export interface SandboxOptions {
   backend: SandboxBackend;
+  isolateNetwork?: boolean;
   workspace: string;
   cwd: string;
   mediaDirectory: string;
@@ -80,7 +81,7 @@ export async function buildSandboxArgv(command: string, options: SandboxOptions)
     for (const path of excludedReads) { if (!await included(path, visibleRoots)) continue; const info = await inspect(path); if (!info) { await protectMissing(path); continue; } masks.push(...(info.isDirectory() ? ['--tmpfs', path, '--remount-ro', path] : ['--ro-bind', '/dev/null', path])); }
     for (const path of readOnlyFiles) { const info = await inspect(path); if (!info) { await protectMissing(path); continue; } masks.push('--ro-bind', path, path); }
     const parentMasks = [...parents].flatMap(path => ['--ro-bind', path, path]);
-    return [executable, '--unshare-pid', '--new-session', '--die-with-parent', '--setenv', 'HOME', ws, '--ro-bind', '/usr', '/usr',
+    return [executable, ...(options.isolateNetwork ? ['--unshare-net'] : []), '--unshare-pid', '--new-session', '--die-with-parent', '--setenv', 'HOME', ws, '--ro-bind', '/usr', '/usr',
       ...optional.flatMap(path => ['--ro-bind-try', path, path]), '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', dirname(ws), '--dir', ws, '--bind', ws, ws, '--ro-bind-try', media, media,
       ...ro.flatMap(path => ['--ro-bind-try', path, path]), ...rw.flatMap(path => ['--bind-try', path, path]), ...parentMasks, ...masks, '--chdir', cwd, '--', 'sh', '-c', command];
   }

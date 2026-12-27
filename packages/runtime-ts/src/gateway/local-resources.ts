@@ -26,7 +26,7 @@ export class GatewayLocalResources {
 
   private constructor(options: GatewayLocalResourcesOptions) {
     this.directory = options.directory;
-    this.#process = spawn(options.pythonExecutable, ['-I', options.script, options.directory, options.gatewayId], { cwd: options.directory, env: { PATH: '/usr/bin:/bin', HOME: options.directory, LANG: 'C.UTF-8' }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.#process = spawn(options.pythonExecutable, ['-I', '-B', options.script, options.directory, options.gatewayId], { cwd: options.directory, env: { PATH: '/usr/bin:/bin', HOME: options.directory, LANG: 'C.UTF-8' }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.#exited = new Promise(resolve => this.#process.once('close', () => { this.#stop(); resolve(); }));
     this.#process.on('error', () => this.#stop());
     this.#process.stdin.on('error', () => this.#stop());

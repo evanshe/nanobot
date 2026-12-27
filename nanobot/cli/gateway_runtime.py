@@ -398,6 +398,8 @@ def _run_gateway(
     from nanobot.config.loader import get_config_path
     from nanobot.update_profiles import record_gateway_profile
 
+    if (get_config_path().parent / ".typescript-pilot.json").exists():
+        raise ValueError("This copied profile is owned by the TypeScript pilot; select --runtime typescript --pilot-profile")
     port = port if port is not None else config.gateway.port
     instance = gateway_instance or GatewayInstance.resolve(config_path=get_config_path())
     gateway_runtime = GatewayRuntime(paths=instance.paths)

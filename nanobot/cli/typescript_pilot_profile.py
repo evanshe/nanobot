@@ -1,0 +1,285 @@
+"""Explicit private pilot projection; source credentials and runnable owners are excluded."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import sqlite3
+import stat
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, TypedDict, cast
+from urllib.parse import urlsplit
+
+from nanobot import __version__
+
+
+class ProviderBinding(TypedDict):
+    providerBase: str
+    apiKey: str
+
+
+class PilotServices(TypedDict):
+    providers: list[ProviderBinding]
+    httpOrigins: list[str]
+
+
+def read_services(path: Path) -> PilotServices:
+    raw: object = json.loads(path.read_text())
+    if not isinstance(raw, dict):
+        raise ValueError("Explicit provider and HTTP-origin registry required")
+    data = cast(dict[str, object], raw)
+    providers, origins = data.get("providers"), data.get("httpOrigins")
+    if set(data) != {"providers", "httpOrigins"} or not isinstance(providers, list) or not isinstance(origins, list):
+        raise ValueError("Invalid explicit service registry")
+    bindings: list[ProviderBinding] = []
+    for item in cast(list[object], providers):
+        if not isinstance(item, dict):
+            raise ValueError("Invalid explicit provider binding")
+        row = cast(dict[str, object], item)
+        base, key = row.get("providerBase"), row.get("apiKey")
+        if set(row) != {"providerBase", "apiKey"} or not isinstance(base, str) or not isinstance(key, str):
+            raise ValueError("Invalid explicit provider binding")
+        _service_url(base)
+        bindings.append({"providerBase": base.rstrip("/"), "apiKey": key})
+    allowed: list[str] = []
+    for origin in cast(list[object], origins):
+        if not isinstance(origin, str):
+            raise ValueError("Invalid HTTP service origin")
+        _service_url(origin, origin_only=True)
+        allowed.append(origin.rstrip("/"))
+    if not 1 <= len(bindings) <= 32 or len(allowed) > 64 or len(set(allowed)) != len(allowed):
+        raise ValueError("Invalid bounded service registry")
+    if len({(row["providerBase"], row["apiKey"]) for row in bindings}) != len(bindings):
+        raise ValueError("Duplicate explicit provider binding")
+    return {"providers": bindings, "httpOrigins": allowed}
+
+
+def _service_url(value: str, *, origin_only: bool = False) -> None:
+    url = urlsplit(value)
+    if not url.hostname or url.username or url.password or url.query or url.fragment or url.scheme not in {"https", "http"} or url.scheme == "http" and url.hostname not in {"127.0.0.1", "::1"} or origin_only and url.path not in {"", "/"}:
+        raise ValueError("Services require HTTPS or explicit loopback HTTP without credentials or query")
+    _ = url.port
+
+
+_ROOT_NAMES = ("configRoot", "stateRoot", "workspaceRoot")
+_EXCLUDED_CONFIG = {"auth", "pairing.json", "whatsapp-auth", "weixin", "matrix-store", "linear", "mochat", "cli-apps", "mcp", "runtime-data", "updates", "gateway"}
+_CONFIG_STORES = {"sessions", "media", "cron", "delivery", "llm_usage.sqlite3", "llm_usage.sqlite3-wal", "llm_usage.sqlite3-shm"}
+_WEBUI_STORES = {"sidebar-state.json", "workspace-state.json", "star-prompt.json", "background.json", "background"}
+
+
+def _absolute(raw: str | Path) -> Path:
+    path = Path(raw)
+    if not path.is_absolute() or path.resolve() != path or any(char in str(path) for char in "\0\r\n"):
+        raise ValueError("Pilot roots must be explicit canonical absolute paths")
+    return path
+
+
+def _within(root: Path, path: Path) -> bool:
+    return path == root or path.is_relative_to(root)
+
+
+def _remap(value: Any, mapping: list[tuple[Path, Path]]) -> Any:
+    if isinstance(value, str):
+        for old, new in mapping:
+            if value == str(old) or value.startswith(str(old) + "/"):
+                return str(new) + value[len(str(old)):]
+    if isinstance(value, list):
+        return [_remap(item, mapping) for item in cast(list[Any], value)]
+    if isinstance(value, dict):
+        return {key: _remap(item, mapping) for key, item in cast(dict[str, Any], value).items()}
+    return value
+
+
+def _private_json(path: Path, value: object) -> None:
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    path.chmod(0o600)
+
+
+def _snapshot(source: Path, target: Path, records: dict[str, tuple[int, int, int, int, str]], budget: list[int]) -> None:
+    info = source.lstat()
+    if source.resolve() != source or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) or stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+        raise ValueError("Source snapshot contains an alias or unsupported file")
+    if len(records) >= 100000:
+        raise ValueError("Pilot copy exceeds the supported file inventory")
+    if stat.S_ISDIR(info.st_mode):
+        target.mkdir(mode=0o700, parents=True, exist_ok=True)
+        records[str(source)] = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, "directory")
+        for child in sorted(source.iterdir()):
+            _snapshot(child, target / child.name, records, budget)
+    else:
+        budget[0] += info.st_size
+        if budget[0] > 2 * 1024**3:
+            raise ValueError("Pilot copy exceeds the supported two-GiB snapshot")
+        digest = hashlib.sha256()
+        with source.open("rb") as original, target.open("xb") as copied:
+            while chunk := original.read(1024 * 1024):
+                digest.update(chunk)
+                copied.write(chunk)
+        target.chmod(0o600)
+        records[str(source)] = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, digest.hexdigest())
+
+
+def _verify_snapshot(records: dict[str, tuple[int, int, int, int, str]]) -> None:
+    for name, original in records.items():
+        info = Path(name).lstat()
+        if (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns) != original[:4]:
+            raise ValueError("Source changed during the explicit quiescent snapshot")
+
+
+def _rewrite_copied_data(root: Path, mapping: list[tuple[Path, Path]]) -> None:
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.name.endswith(("-wal", "-shm")):
+            continue
+        if path.suffix in {".sqlite", ".sqlite3", ".db"}:
+            # All files including WAL were copied under the source's exclusive
+            # store lease. SQLite touches only this private copy, never the source.
+            temporary = path.with_name(path.name + ".private-backup")
+            with sqlite3.connect(path) as copied, sqlite3.connect(temporary) as backup:
+                copied.backup(backup)
+            path.unlink()
+            temporary.replace(path)
+            for suffix in ("-wal", "-shm"):
+                path.with_name(path.name + suffix).unlink(missing_ok=True)
+            with sqlite3.connect(path) as database:
+                def quote(name: str) -> str:
+                    return '"' + name.replace('"', '""') + '"'
+
+                tables = database.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
+                for (table,) in tables:
+                    columns = [row[1] for row in database.execute(f"PRAGMA table_info({quote(table)})")]
+                    for row in database.execute(f"SELECT rowid, * FROM {quote(table)}").fetchall():
+                        for column, value in zip(columns, row[1:]):
+                            if not isinstance(value, str):
+                                continue
+                            try:
+                                decoded = json.loads(value)
+                                remapped = _remap(decoded, mapping)
+                                rewritten = json.dumps(remapped, ensure_ascii=False, separators=(",", ":")) if decoded != remapped else value
+                            except (ValueError, TypeError):
+                                rewritten = _remap(value, mapping)
+                            if rewritten != value:
+                                database.execute(f"UPDATE {quote(table)} SET {quote(column)}=? WHERE rowid=?", (rewritten, row[0]))
+            path.chmod(0o600)
+        elif path.suffix in {".json", ".jsonl"}:
+            try:
+                rows = path.read_text().splitlines() if path.suffix == ".jsonl" else [path.read_text()]
+                rewritten = [json.dumps(_remap(json.loads(row), mapping), ensure_ascii=False) for row in rows]
+                path.write_text("\n".join(rewritten) + "\n")
+            except (ValueError, UnicodeError):
+                raise ValueError("Structured copied data is invalid") from None
+        elif path.name == ".workspace":
+            path.write_text(_remap(path.read_text().strip(), mapping) + "\n")
+
+
+def create_private_pilot(*, source: dict[str, str], destination: Path, services_path: Path, model: str, provenance: str, source_stopped: bool) -> Path:
+    if sys.platform != "linux" or not source_stopped or provenance not in {"synthetic-fixture", "explicit-source"}:
+        raise ValueError("Linux pilot creation requires explicit provenance and a stopped source")
+    original = {name: _absolute(source[name]) for name in _ROOT_NAMES}
+    # A state/workspace ancestor of config could copy authentication domains
+    # wholesale. A workspace nested under config is safe only when state is disjoint.
+    config_root, state_root, workspace_root = (original[name] for name in _ROOT_NAMES)
+    if _within(state_root, config_root) or _within(workspace_root, config_root) or _within(state_root, workspace_root) or _within(workspace_root, state_root):
+        raise ValueError("Source state/workspace roots must not contain config or overlap each other")
+    destination = _absolute(destination)
+    if destination.exists() or any(_within(path, destination) or _within(destination, path) for path in original.values()):
+        raise ValueError("Pilot destination must be new and disjoint from every source root")
+    services_path = _absolute(services_path)
+    if not stat.S_ISREG(services_path.lstat().st_mode) or services_path.stat().st_size > 1024 * 1024 or services_path.stat().st_nlink != 1 or services_path.stat().st_mode & 0o077:
+        raise ValueError("Explicit service registry must be a private regular file")
+    services = read_services(services_path)
+    if not model.strip() or any(char in model for char in "\r\n\0"):
+        raise ValueError("An explicit active Chat Completions model is required")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".typescript-pilot-", dir=destination.parent))
+    target = {name: destination / leaf for name, leaf in zip(_ROOT_NAMES, ("config", "state", "workspace"))}
+    temporary = {name: staging / leaf for name, leaf in zip(_ROOT_NAMES, ("config", "state", "workspace"))}
+    records: dict[str, tuple[int, int, int, int, str]] = {}
+    try:
+        for path in temporary.values():
+            path.mkdir(mode=0o700)
+        from nanobot.data_access import data_access, profile_data_paths
+
+        stores = profile_data_paths(home=original["configRoot"], data_dir=original["configRoot"], config=original["configRoot"] / "config.json", workspace=original["workspaceRoot"])
+        with data_access((*stores, original["stateRoot"]), updating=True):
+            config_path = original["configRoot"] / "config.json"
+            _snapshot(config_path, staging / "source-config.json", records, [0])
+            raw = json.loads((staging / "source-config.json").read_text())
+            environment = dict(os.environ)
+            try:
+                os.environ.clear()
+                os.environ["HOME"] = str(staging)
+                from nanobot.config.schema import Config
+
+                raw = Config.model_validate(raw).model_dump(mode="json", by_alias=True)
+            finally:
+                os.environ.clear()
+                os.environ.update(environment)
+            budget = [0]
+            for name in _CONFIG_STORES:
+                path = original["configRoot"] / name
+                if path.exists() and not _within(original["stateRoot"], path):
+                    _snapshot(path, temporary["configRoot"] / name, records, budget)
+            webui = original["configRoot"] / "webui"
+            (temporary["configRoot"] / "webui").mkdir(mode=0o700)
+            for name in _WEBUI_STORES:
+                if (webui / name).exists():
+                    _snapshot(webui / name, temporary["configRoot"] / "webui" / name, records, budget)
+            for name in ("stateRoot", "workspaceRoot"):
+                _snapshot(original[name], temporary[name], records, budget)
+            _verify_snapshot(records)
+        (staging / "source-config.json").unlink()
+        mapping = sorted([(original[name], target[name]) for name in _ROOT_NAMES], key=lambda pair: -len(str(pair[0])))
+        _rewrite_copied_data(staging, mapping)
+        # Preserve user policy and ordinary preferences; executable integrations
+        # and source connection credentials are projected out explicitly.
+        defaults = _remap(raw.get("agents", {}).get("defaults", {}), mapping)
+        defaults.update({"workspace": str(target["workspaceRoot"]), "provider": "openai", "model": model, "modelPreset": None, "fallbackModels": [], "dream": {"enabled": False}, "langfuseEnabled": False, "api": {"supportedApis": ["chat_completions"], "preferredApi": "chat_completions"}})
+        for name in ("model_preset", "fallback_models", "langfuse_enabled"):
+            defaults.pop(name, None)
+        tools = _remap(raw.get("tools", {}), mapping)
+        for name in ("mcpServers", "mcp_servers", "imageGeneration", "image_generation", "cliApps", "cli_apps", "my"):
+            tools.pop(name, None)
+        shell = tools.setdefault("exec", {})
+        if shell.get("sandbox", "") not in {"", "bwrap"}:
+            raise ValueError("The private Linux pilot cannot substitute another configured sandbox")
+        shell["sandbox"] = "bwrap"
+        web = tools.setdefault("web", {})
+        web.update({"useProxy": False, "fetch": {"useJinaReader": False}, "search": {"apiKey": "", "baseUrl": ""}})
+        web.pop("use_proxy", None)
+        tools.update({"webuiAllowRemotePackageInstall": False, "mcpServers": {}, "imageGeneration": {"enabled": False}, "cliApps": {"enable": False}, "my": {"enable": False}})
+        tools.pop("webui_allow_remote_package_install", None)
+        presets = _remap(raw.get("modelPresets", raw.get("model_presets", {})), mapping)
+        for preset in presets.values():
+            for name in ("extraHeaders", "extra_headers", "extraBody", "extra_body", "extraQuery", "extra_query"):
+                preset.pop(name, None)
+        first = services["providers"][0]
+        projected = {"agents": {"defaults": defaults}, "providers": {"openai": {"apiBase": first["providerBase"], "apiKey": first["apiKey"], "api": {"supportedApis": ["chat_completions"], "preferredApi": "chat_completions"}}}, "modelPresets": presets, "tools": tools, "channels": {"websocket": {"enabled": True, "host": "127.0.0.1", "port": 0, "tokenIssueSecret": secrets.token_urlsafe(32)}}, "gateway": {"host": "127.0.0.1", "port": 0, "heartbeat": {"enabled": False}}}
+        _private_json(temporary["configRoot"] / "config.json", projected)
+        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["cron", "triggers", "delivery", "channels", "dream", "tracing", "plugins", "mcp", "cli", "write_recovery"]}
+        _private_json(staging / "pilot.json", manifest)
+        _private_json(temporary["configRoot"] / ".typescript-pilot.json", {"schema_version": 1, "manifest": str(destination / "pilot.json"), "runtime": "typescript"})
+        staging.rename(destination)
+        return destination / "pilot.json"
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("config", "state", "workspace"):
+        parser.add_argument("--source-" + name, type=Path, required=True)
+    parser.add_argument("--destination", type=Path, required=True)
+    parser.add_argument("--services", type=Path, required=True)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--provenance", choices=("synthetic-fixture", "explicit-source"), required=True)
+    parser.add_argument("--source-stopped", action="store_true", required=True)
+    args = parser.parse_args()
+    print(create_private_pilot(source={"configRoot": str(args.source_config), "stateRoot": str(args.source_state), "workspaceRoot": str(args.source_workspace)}, destination=args.destination, services_path=args.services, model=args.model, provenance=args.provenance, source_stopped=args.source_stopped))

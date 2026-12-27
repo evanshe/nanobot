@@ -109,7 +109,7 @@ def _load_config_for_cli(
 
 
 def _load_runtime_config(config: str | None = None, workspace: str | None = None) -> Config:
-    from nanobot.config.loader import set_config_path
+    from nanobot.config.loader import get_config_path, set_config_path
     from nanobot.providers import langfuse
 
     config_path = None
@@ -121,6 +121,9 @@ def _load_runtime_config(config: str | None = None, workspace: str | None = None
         set_config_path(config_path)
         console.print(f"[dim]Using config: {config_path}[/dim]")
 
+    selected = config_path or get_config_path()
+    if (selected.parent / ".typescript-pilot.json").exists():
+        raise ValueError("This copied profile is owned by the explicit TypeScript pilot; Python runtime access is disabled")
     loaded = _load_config_for_cli(config_path, resolve_env=True)
     if workspace:
         loaded.agents.defaults.workspace = workspace
