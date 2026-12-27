@@ -82,7 +82,7 @@ export function ChannelSetupPanel({
   const tx = (key: string, fallback: string) => t(key, { defaultValue: fallback });
   const displayName = localizedChannelDisplayName(feature, t);
   const uiContribution = channelUiContribution(feature.name, feature.webui);
-  const PluginPanel = uiContribution?.Panel;
+  const PluginPanel = feature.runtime_connect === false ? undefined : uiContribution?.Panel;
   const setup = channelSetup(feature, i18n.resolvedLanguage ?? i18n.language);
   const missingSupport = !feature.installed;
   if (PluginPanel && !missingSupport) {
@@ -151,7 +151,7 @@ export function ChannelSetupPanel({
         feature={feature}
         setup={setup}
         connectRequestId={connectRequestId}
-        ConnectFlow={uiContribution?.ConnectFlow}
+        ConnectFlow={feature.runtime_connect === false ? undefined : uiContribution?.ConnectFlow}
         onFeaturesUpdate={onFeaturesUpdate}
         onBeforeCloseChange={onBeforeCloseChange}
       />}
@@ -444,7 +444,7 @@ function ChannelSetupSurface({
     setSaving(true);
     setNotice(null);
     try {
-      onFeaturesUpdate(await disableNanobotFeature(client, feature.name));
+      onFeaturesUpdate(await disableNanobotFeature(client, feature.name, feature.runtime_managed ? { managedChannel: true } : undefined));
     } catch (err) {
       setNotice((err as Error).message);
     } finally {

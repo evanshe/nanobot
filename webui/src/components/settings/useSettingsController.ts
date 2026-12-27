@@ -388,6 +388,7 @@ export function useSettingsController({
   const systemActions = createSystemSettingsActions({
     canUseMcpExecution: () => webuiCapabilitiesRef.current.includes("webui.mcp.execution.v1"),
     canUseFeatures: () => webuiCapabilitiesRef.current.includes("webui.features.execution.v1"),
+    canManageChannels: () => webuiCapabilitiesRef.current.includes("webui.channels.execution.v1"),
     state: systemState,
     featureCatalog,
     client,

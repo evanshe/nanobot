@@ -49,7 +49,17 @@ export function channelGrants(value: unknown, synthetic: boolean, adapterFixture
   for (const [name, config] of Object.entries(value)) {
     if (!supportedChannels.has(name) || !object(config) || typeof config.enabled !== 'boolean' || JSON.stringify(config).includes('${') || Object.keys(config).some(key => privatePath.has(key))) throw new GatewayIsolationError('Invalid explicit channel grant');
     if (!localListener(name, config) || name === 'msteams' && (config.validateInboundAuth === false || config.validate_inbound_auth === false)) throw new GatewayIsolationError('Channel listeners require local scope and authenticated ingress');
-    if (synthetic && !adapterFixture && config.enabled && !syntheticChannel(name, config)) throw new GatewayIsolationError('Synthetic channels require explicit local fixtures');
+    if (synthetic && !adapterFixture && !syntheticChannel(name, config)) throw new GatewayIsolationError('Synthetic channels require explicit local fixtures');
   }
   return Object.freeze(structuredClone(value) as Record<string, ConfigObject>);
+}
+
+export function channelConnectGrants(value: unknown, channels: ChannelGrants, synthetic: boolean): readonly string[] {
+  if (value === undefined) return Object.freeze([]);
+  const supported = new Set(['feishu', 'linear', 'qq', 'weixin', 'whatsapp']);
+  if (!Array.isArray(value) || value.length > supported.size || new Set(value).size !== value.length ||
+      value.some(name => typeof name !== 'string' || !supported.has(name) || !Object.hasOwn(channels, name) || synthetic && name !== 'weixin')) {
+    throw new GatewayIsolationError('Channel sign-in requires an explicit platform grant');
+  }
+  return Object.freeze([...value] as string[]);
 }

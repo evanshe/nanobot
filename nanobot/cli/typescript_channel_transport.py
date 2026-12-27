@@ -27,11 +27,13 @@ from nanobot.bus.outbound_events import (
 )
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.base import BaseChannel
+from nanobot.channels.connect import ChannelConnectError, ChannelConnector, ManagedChannelConnector
 from nanobot.channels.contracts import channel_instance_specs, channel_runtime_name
 from nanobot.channels.manager import ChannelManager
 from nanobot.channels.registry import load_channel_plugin
+from nanobot.channels.validation import validate_channel_config
 from nanobot.config.home import set_home_path
-from nanobot.config.loader import set_config_path
+from nanobot.config.loader import load_config, set_config_path
 from nanobot.config.network import NetworkConfig
 from nanobot.events import AgentEvent, ContextCompactionEvent
 from nanobot.pairing.events import PairingChanged
@@ -107,18 +109,23 @@ async def run(output: TextIO, name: str, root: Path) -> None:
         section.pop("attachments_dir", None)
         section["attachmentsDir"] = str(root / "signal-attachments")
     plugin = load_channel_plugin(name)
-    cls = plugin.load_channel_class()
     instances = channel_instance_specs(plugin, section, enabled_only=True)
+    cls = plugin.load_channel_class() if instances else None
     network = NetworkConfig(proxy=first["proxy"])
     workspace = Path(first["workspace"])
     _write_text_atomic(
         adapter_config,
-        json.dumps({"channels": {name: section}, "agents": {"defaults": {"workspace": str(workspace)}}}),
+        json.dumps({
+            "channels": {name: section}, "agents": {"defaults": {"workspace": str(workspace)}},
+            "network": network.model_dump(mode="json", by_alias=True),
+            "tools": {"webuiAllowLocalServiceAccess": True},
+        }),
     )
     bus = ChannelPipe(output)
     channels: dict[str, BaseChannel] = {}
     failed: dict[str, str] = {}
     for instance in instances:
+        assert cls is not None
         runtime_name = channel_runtime_name(plugin, instance.instance_id)
         values = instance.config
         options: dict[str, Any] = {}
@@ -152,6 +159,12 @@ async def run(output: TextIO, name: str, root: Path) -> None:
     starts = {name: asyncio.create_task(channel.start()) for name, channel in channels.items()}
     sends: set[asyncio.Task[None]] = set()
 
+    connectors: dict[str, ChannelConnector] = {}
+
+    def connect_pending() -> bool:
+        connector = connectors.get(name)
+        return isinstance(connector, ManagedChannelConnector) and connector.has_pending_work
+
     async def report_status() -> None:
         previous = None
         while True:
@@ -160,9 +173,10 @@ async def run(output: TextIO, name: str, root: Path) -> None:
                 **{key: ("failed" if starts[key].done() and (starts[key].cancelled() or starts[key].exception() is not None or not channel.is_running) else "running" if channel.is_running else "starting")
                 for key, channel in channels.items()},
             }
-            if status != previous:
-                bus.write("status", states=status)
-                previous = status
+            projection = (status, connect_pending())
+            if projection != previous:
+                bus.write("status", states=status, connecting=projection[1])
+                previous = projection
             await asyncio.sleep(0.1)
 
     async def deliver(frame: dict[str, Any]) -> None:
@@ -217,6 +231,38 @@ async def run(output: TextIO, name: str, root: Path) -> None:
         finally:
             bus.write("delivered", id=frame["id"], outcome=outcome)
 
+    control_lock = asyncio.Lock()
+    controls: set[asyncio.Task[None]] = set()
+
+    async def control(frame: dict[str, Any]) -> None:
+        identifier = frame["id"]
+        try:
+            async with control_lock:
+                args = frame["payload"]
+                if frame["kind"] == "validate":
+                    result = await asyncio.to_thread(
+                        validate_channel_config, name, args.get("values"), instance_id=args["instance_id"],
+                    )
+                elif not first.get("connect"):
+                    raise ChannelConnectError("Channel sign-in requires an explicit grant", status=403)
+                else:
+                    connector = connectors.get(name)
+                    if connector is None:
+                        connector = connectors[name] = plugin.load_connector()
+                    params = {
+                        key: [str(value).lower() if isinstance(value, bool) else value]
+                        for key, value in args.items()
+                        if key not in {"channel", "action"} and isinstance(value, (str, bool))
+                    }
+                    result = await connector.handle(args["action"], params)
+                    if result.get("status") == "succeeded":
+                        result["private_config"] = getattr(load_config().channels, name, None)
+                bus.write("control_result", id=identifier, result=result, connecting=connect_pending())
+        except ChannelConnectError as error:
+            bus.write("control_result", id=identifier, status=error.status, error="Channel sign-in could not complete")
+        except Exception:
+            bus.write("control_result", id=identifier, status=503, error="Channel management is unavailable")
+
     status_task = asyncio.create_task(report_status())
     try:
         while line := await reader.readline():
@@ -236,6 +282,13 @@ async def run(output: TextIO, name: str, root: Path) -> None:
                 if transcript is not None and not transcript.done():
                     value = frame.get("text")
                     transcript.set_result(value if isinstance(value, str) else "")
+            elif kind in {"validate", "connect"}:
+                if len(controls) >= 4:
+                    bus.write("control_result", id=frame["id"], status=429, error="Channel management is busy")
+                    continue
+                task = asyncio.create_task(control(frame))
+                controls.add(task)
+                task.add_done_callback(controls.discard)
             elif kind == "send":
                 if len(sends) >= 32:
                     bus.write("delivered", id=frame["id"], outcome="unavailable")
@@ -245,10 +298,13 @@ async def run(output: TextIO, name: str, root: Path) -> None:
                 task.add_done_callback(sends.discard)
     finally:
         status_task.cancel()
-        for pending in [*starts.values(), *sends]:
+        for pending in [*starts.values(), *sends, *controls]:
             pending.cancel()
         await asyncio.gather(*(channel.stop() for channel in channels.values()), return_exceptions=True)
-        await asyncio.gather(status_task, *starts.values(), *sends, return_exceptions=True)
+        await asyncio.gather(status_task, *starts.values(), *sends, *controls, return_exceptions=True)
+        connector = connectors.get(name)
+        if isinstance(connector, ManagedChannelConnector):
+            await connector.close()
 
 
 def main() -> None:

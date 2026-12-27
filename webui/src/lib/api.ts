@@ -1090,11 +1090,11 @@ export async function fetchNanobotFeatures(
 export async function enableNanobotFeature(
   transport: WebUIMutationTransport,
   name: string,
-  options: { instanceId?: string; installOnly?: boolean } = {},
+  options: { instanceId?: string; installOnly?: boolean; managedChannel?: boolean } = {},
 ): Promise<NanobotFeaturesPayload> {
   return mutation<NanobotFeaturesPayload>(
     transport,
-    "settings.feature.enable",
+    options.managedChannel ? "settings.channel.enable" : "settings.feature.enable",
     {
       name,
       ...(options.instanceId ? { instance_id: options.instanceId } : {}),
@@ -1107,11 +1107,11 @@ export async function enableNanobotFeature(
 export async function disableNanobotFeature(
   transport: WebUIMutationTransport,
   name: string,
-  options: { instanceId?: string } = {},
+  options: { instanceId?: string; managedChannel?: boolean } = {},
 ): Promise<NanobotFeaturesPayload> {
   return mutation<NanobotFeaturesPayload>(
     transport,
-    "settings.feature.disable",
+    options.managedChannel ? "settings.channel.disable" : "settings.feature.disable",
     { name, ...(options.instanceId ? { instance_id: options.instanceId } : {}) },
   );
 }

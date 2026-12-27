@@ -1181,6 +1181,8 @@ export interface NanobotFeatureInfo {
   type: "channel" | "feature" | string;
   enabled: boolean;
   running?: boolean;
+  runtime_managed?: boolean;
+  runtime_connect?: boolean;
   runtime_status?: ChannelRuntimeStatus;
   runtime_error?: string;
   configured?: boolean;

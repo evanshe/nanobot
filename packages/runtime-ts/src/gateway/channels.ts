@@ -9,15 +9,17 @@ import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import type { GatewayChannelCommands } from './channel-commands.ts';
 import type { ChannelGrants } from './channel-access.ts';
+import { GatewayReadError } from './reads.ts';
 
 const frameLimit = 8 * 1024 * 1024;
 export type ChannelState = 'starting' | 'running' | 'failed' | 'stopped';
 type WorkerOptions = {
-  python: string; directory: string; policy: ConfigObject; toolHintMaxLength: number; sendMaxRetries: number; pairingChanged?: () => void; channelProxy?: string; workspace: string;
+  python: string; directory: string; policy: ConfigObject; toolHintMaxLength: number; sendMaxRetries: number; pairingChanged?: () => void; channelProxy?: string; workspace: string; connects: readonly string[];
   bus: MessageBus<AgentRuntime>; loop: AgentLoop; commands: GatewayChannelCommands; authorizeMedia: (path: string) => Promise<void>; transcribe: (path: string, signal: AbortSignal) => Promise<string>;
 };
 type DeliveryOutcome = 'sent' | 'unavailable' | 'rejected' | 'unknown';
 type Delivery = { finish: (outcome: DeliveryOutcome) => void; timer: ReturnType<typeof setTimeout> };
+type Control = { resolve: (result: ConfigObject) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
 
 class ChannelWorker {
   readonly states = new Map<string, ChannelState>();
@@ -25,11 +27,13 @@ class ChannelWorker {
   readonly #exit: Promise<void>;
   readonly #controller = new AbortController();
   readonly #deliveries = new Map<number, Delivery>();
+  readonly #controls = new Map<number, Control>();
   readonly #routes = new Map<string, Promise<void>>();
   readonly #replyFingerprints = new Map<string, string>();
   readonly #options: WorkerOptions;
   readonly #name: string;
   #closed = false;
+  #connecting = false;
   #queued = 0;
   #activeIngress = 0;
   readonly #seen = new Set<string>();
@@ -68,13 +72,14 @@ class ChannelWorker {
       }
       if (Buffer.byteLength(buffer) > frameLimit) { this.#disconnect(); this.#terminate(); }
     });
-    this.#write({ kind: 'start', config, policy: options.policy, toolHintMaxLength: options.toolHintMaxLength, proxy: options.channelProxy ?? '', workspace: options.workspace });
+    this.#write({ kind: 'start', config, policy: options.policy, toolHintMaxLength: options.toolHintMaxLength, proxy: options.channelProxy ?? '', workspace: options.workspace, connect: options.connects.includes(name) });
   }
 
   #owns(name: string): boolean { return name === this.#name || name.startsWith(this.#name + '.'); }
 
   #frame(frame: ConfigObject): void {
     if (frame.kind === 'status' && object(frame.states)) {
+      this.#connecting = frame.connecting === true;
       this.states.clear();
       for (const [name, state] of Object.entries(frame.states)) {
         if (!this.#owns(name) || state !== 'starting' && state !== 'running' && state !== 'failed') throw new Error('invalid channel state');
@@ -83,6 +88,13 @@ class ChannelWorker {
     } else if (frame.kind === 'receive' && typeof frame.id === 'number' && object(frame.message)) {
       const id = frame.id;
       void this.#receive(frame.message, id).catch(() => this.#write({ kind: 'ack', id, ok: false }));
+    } else if (frame.kind === 'control_result' && typeof frame.id === 'number') {
+      const pending = this.#controls.get(frame.id);
+      if (!pending) return;
+      this.#controls.delete(frame.id);
+      clearTimeout(pending.timer);
+      if (object(frame.result)) { this.#connecting = frame.connecting === true; pending.resolve(frame.result); }
+      else pending.reject(new GatewayReadError(typeof frame.status === 'number' && frame.status >= 400 && frame.status <= 599 ? frame.status : 503, typeof frame.error === 'string' ? frame.error : 'Channel management is unavailable'));
     } else if (frame.kind === 'transcribe' && typeof frame.id === 'number' && typeof frame.path === 'string') {
       const { id, path } = frame;
       void this.#transcribe(path).then(text => this.#write({ kind: 'transcribed', id, text }));
@@ -194,6 +206,26 @@ class ChannelWorker {
     this.#routes.set(key, task);
   }
 
+  get hasPendingSetup(): boolean { return !this.#closed && (this.#connecting || this.#controls.size > 0); }
+
+  control(kind: 'validate' | 'connect', payload: ConfigObject): Promise<ConfigObject> {
+    if (this.#closed) return Promise.reject(new GatewayReadError(503, 'Channel management is unavailable'));
+    if (this.#controls.size >= 4) return Promise.reject(new GatewayReadError(429, 'Channel management is busy'));
+    const id = ++this.#sequence;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#controls.delete(id);
+        reject(new GatewayReadError(504, 'Channel management timed out'));
+      }, 60000);
+      this.#controls.set(id, { resolve, reject, timer });
+      if (!this.#write({ kind, id, payload })) {
+        this.#controls.delete(id);
+        clearTimeout(timer);
+        reject(new GatewayReadError(503, 'Channel management is unavailable'));
+      }
+    });
+  }
+
   #send(message: object): Promise<DeliveryOutcome> {
     const id = ++this.#sequence;
     return new Promise<DeliveryOutcome>(finish => {
@@ -221,6 +253,11 @@ class ChannelWorker {
     for (const name of this.states.keys()) this.states.set(name, 'failed');
     for (const delivery of this.#deliveries.values()) { clearTimeout(delivery.timer); delivery.finish('unknown'); }
     this.#deliveries.clear();
+    for (const request of this.#controls.values()) {
+      clearTimeout(request.timer);
+      request.reject(new GatewayReadError(503, 'Channel management is unavailable'));
+    }
+    this.#controls.clear();
   }
 
   #terminate(): void {
@@ -242,14 +279,43 @@ class ChannelWorker {
 export class GatewayChannels {
   readonly #workers = new Map<string, ChannelWorker>();
   readonly #detach: () => void;
+  readonly #detachPending: () => void;
+  readonly #options: WorkerOptions;
+  #closed = false;
   constructor(grants: ChannelGrants, options: WorkerOptions) {
     if (!isAbsolute(options.python)) throw new TypeError('Channel transports require an explicit Python interpreter');
-    for (const [name, config] of Object.entries(grants)) if (config.enabled === true) this.#workers.set(name, new ChannelWorker(name, config, options));
+    this.#options = options;
+    for (const [name, config] of Object.entries(grants)) if (this.#enabled(name, config)) this.#workers.set(name, new ChannelWorker(name, config, options));
     this.#detach = options.bus.subscribeOutbound(message => this.#workers.get(message.channel.split('.', 1)[0])?.route(message));
+    this.#detachPending = options.bus.admission.registerPendingWork(() => [...this.#workers.values()].some(worker => worker.hasPendingSetup));
+  }
+  #enabled(name: string, config: ConfigObject): boolean {
+    return name === 'feishu' && Array.isArray(config.instances)
+      ? config.instances.some(item => object(item) && (item.enabled ?? config.enabled) === true)
+      : config.enabled === true;
+  }
+  async replace(name: string, config: ConfigObject): Promise<void> {
+    const previous = this.#workers.get(name);
+    if (previous) {
+      this.#workers.delete(name);
+      await previous.close();
+    }
+    if (!this.#closed && this.#enabled(name, config)) this.#workers.set(name, new ChannelWorker(name, config, this.#options));
+  }
+  control(name: string, config: ConfigObject, operation: 'validate' | 'connect', payload: ConfigObject): Promise<ConfigObject> {
+    if (this.#closed) return Promise.reject(new GatewayReadError(503, 'Channel management is unavailable'));
+    let worker = this.#workers.get(name);
+    if (!worker) {
+      worker = new ChannelWorker(name, config, this.#options);
+      this.#workers.set(name, worker);
+    }
+    return worker.control(operation, payload);
   }
   state(name: string): ChannelState | undefined { return this.#workers.get(name.split('.', 1)[0])?.states.get(name); }
   async close(): Promise<void> {
+    this.#closed = true;
     this.#detach();
+    this.#detachPending();
     await Promise.all(Array.from(this.#workers.values(), worker => worker.close()));
   }
 }

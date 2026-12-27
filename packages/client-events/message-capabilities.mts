@@ -44,7 +44,7 @@ export function mutationExecutionCapability(action: string, payload: Record<stri
   if (/^settings\.mcp\.(enable|disable)$/.test(action) && typeof payload.name === "string" && /^(plugin-|cli-app-)/i.test(payload.name.replace(/^[\s\x1c-\x1f\u0085]+|[\s\x1c-\x1f\u0085]+$/g, ""))) return PLUGIN_EXECUTION_CAPABILITY;
   if (/^settings\.provider\.oauth_(login|complete|logout)$/.test(action)) return PROVIDER_OAUTH_CAPABILITY;
   if (/^settings\.feature\.(enable|disable)$/.test(action)) return FEATURE_EXECUTION_CAPABILITY;
-  if (/^settings\.channel\.(connect\.(start|poll|cancel)|configure|validate)$/.test(action)) return CHANNEL_EXECUTION_CAPABILITY;
+  if (/^settings\.channel\.(connect\.(start|poll|cancel)|configure|validate|enable|disable)$/.test(action)) return CHANNEL_EXECUTION_CAPABILITY;
   if (action === "automation.run") return AUTOMATION_EXECUTION_CAPABILITY;
   if (action === "skill.install" && (payload.provider == null || payload.provider === "skills_sh")) return SKILL_PACKAGE_CAPABILITY;
   return null;

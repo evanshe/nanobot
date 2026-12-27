@@ -45,6 +45,7 @@ class PilotServices(TypedDict):
     subagents: NotRequired[bool]
     channels: NotRequired[dict[str, dict[str, Any]]]
     channelProxy: NotRequired[str]
+    channelConnect: NotRequired[list[str]]
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
@@ -53,7 +54,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -154,10 +155,21 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
                 raise ValueError("Channel listeners require explicit loopback scope")
             if name == "msteams" and (values.get("validateInboundAuth") is False or values.get("validate_inbound_auth") is False):
                 raise ValueError("Teams requires authenticated ingress")
-            if synthetic and values["enabled"] and not _synthetic_channel(name, values):
+            if synthetic and not _synthetic_channel(name, values):
                 raise ValueError("Synthetic channels require explicit local fixtures")
             channel_configs[name] = values
         result["channels"] = channel_configs
+    if "channelConnect" in data:
+        value = data["channelConnect"]
+        if not isinstance(value, list):
+            raise ValueError("Channel sign-in requires an explicit platform grant")
+        supported = {"weixin"} if synthetic else {"feishu", "linear", "qq", "weixin", "whatsapp"}
+        selected: list[str] = []
+        for name in cast(list[object], value):
+            if not isinstance(name, str) or name not in supported or name not in result.get("channels", {}) or name in selected:
+                raise ValueError("Channel sign-in requires an explicit platform grant")
+            selected.append(name)
+        result["channelConnect"] = selected
     return result
 
 

@@ -64,6 +64,7 @@ function isExpectedMcpOAuthPendingReloadFailure(
 interface SystemSettingsActionsOptions {
   canUseMcpExecution?: () => boolean;
   canUseFeatures?: () => boolean;
+  canManageChannels?: () => boolean;
   state: SystemSettingsState;
   featureCatalog: NanobotFeatureInfo[];
   client: NanobotClient;
@@ -77,6 +78,7 @@ interface SystemSettingsActionsOptions {
 export function createSystemSettingsActions({
   canUseMcpExecution = () => true,
   canUseFeatures = () => true,
+  canManageChannels = () => true,
   state,
   featureCatalog,
   client,
@@ -193,8 +195,9 @@ export function createSystemSettingsActions({
     name: string,
     options: { confirmed?: boolean; installOnly?: boolean } = {},
   ) => {
-    if (!canUseFeatures()) return;
     const feature = featureCatalog.find((item) => item.name === name);
+    const managedChannel = feature?.runtime_managed === true && canManageChannels() && !options.installOnly;
+    if (!canUseFeatures() && !managedChannel) return;
     if (
       action === "enable"
       && !options.confirmed
@@ -212,8 +215,8 @@ export function createSystemSettingsActions({
     setNanobotFeaturesError(null);
     try {
       const payload = action === "enable"
-        ? await enableNanobotFeature(client, name, { installOnly: options.installOnly })
-        : await disableNanobotFeature(client, name);
+        ? await enableNanobotFeature(client, name, { installOnly: options.installOnly, ...managedChannel ? { managedChannel: true } : {} })
+        : await disableNanobotFeature(client, name, managedChannel ? { managedChannel: true } : undefined);
       setNanobotFeatures(payload);
       if (payload.requires_restart) {
         setPendingRestartSections((prev) => ({ ...prev, runtime: true }));

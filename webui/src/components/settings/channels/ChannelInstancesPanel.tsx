@@ -38,8 +38,8 @@ export function ChannelInstancesPanel({
     customization,
     onToggleInstance: async (instance, checked) => {
       const payload = checked
-        ? await enableNanobotFeature(client, feature.name, { instanceId: instance.id })
-        : await disableNanobotFeature(client, feature.name, { instanceId: instance.id });
+        ? await enableNanobotFeature(client, feature.name, { instanceId: instance.id, ...feature.runtime_managed ? { managedChannel: true } : {} })
+        : await disableNanobotFeature(client, feature.name, { instanceId: instance.id, ...feature.runtime_managed ? { managedChannel: true } : {} });
       onFeaturesUpdate(payload);
     },
     onSaveInstance: async (instance, values) => {

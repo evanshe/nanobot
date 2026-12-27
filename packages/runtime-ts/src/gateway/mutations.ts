@@ -1,6 +1,6 @@
 import type { GatewaySubagentReads } from './subagent-reads.ts';
 import type { GatewayLocalResources } from './local-resources.ts';
-import { AUTOMATION_EXECUTION_CAPABILITY, mutationExecutionCapability } from '../../../client-events/message-capabilities.mts';
+import { AUTOMATION_EXECUTION_CAPABILITY, CHANNEL_EXECUTION_CAPABILITY, mutationExecutionCapability } from '../../../client-events/message-capabilities.mts';
 import type { GatewaySkillInstall } from './skill-install.ts';
 import type { GatewayAutomations } from './automations.ts';
 import { createHash } from 'node:crypto';
@@ -57,6 +57,13 @@ export class GatewayMutations {
           if (required === 'webui.provider-oauth.v1' && this.#settings?.oauthSupported) {
             const operation = action.slice('settings.provider.oauth_'.length) as 'login' | 'complete' | 'logout';
             const result = await this.#admission.withActivity(() => this.#settings!.providerOAuth(operation, payload, authority.localBrowser === true));
+            return { event: 'webui_response', request_id: request, ok: true, result };
+          }
+          if (required === CHANNEL_EXECUTION_CAPABILITY && this.#settings?.channelsSupported ||
+              (action === 'settings.feature.enable' || action === 'settings.feature.disable') && this.#settings?.supportsChannel(payload.name)) {
+            const result = await this.#admission.withActivity(() => action.startsWith('settings.channel.connect.')
+              ? this.#settings!.channelConnect(action.slice('settings.channel.connect.'.length), payload)
+              : this.#settings!.channelAction(action.slice(action.lastIndexOf('.') + 1) as 'enable' | 'disable' | 'configure' | 'validate', payload));
             return { event: 'webui_response', request_id: request, ok: true, result };
           }
           if (required && !(required === 'webui.dream.v1' && this.#settings?.dreamSupported || required === AUTOMATION_EXECUTION_CAPABILITY && this.#automations?.cronSupported)) throw new GatewayReadError(501, `unsupported capability: ${required}`);

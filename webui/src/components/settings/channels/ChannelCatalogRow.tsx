@@ -154,7 +154,7 @@ export function ChannelCatalogRow({
         {!feature.restart_pending && (feature.installed || feature.enabled) ? (
           <ToggleButton ref={toggleRef} checked={checked}
             label={checked ? tx("settings.values.on", "On") : tx("settings.values.off", "Off")}
-            disabled={!featureExecutionSupported || alwaysEnabled || actionsDisabled || anyActionBusy}
+            disabled={!(featureExecutionSupported || channelExecutionSupported && feature.runtime_managed) || alwaysEnabled || actionsDisabled || anyActionBusy}
             ariaLabel={t("settings.channels.toggleChannel", { name: displayName, defaultValue: "{{name}} channel" })}
             onChange={(enabled) => {
               if (enabled && feature.configured === false) onSelect(toggleRef.current, true);

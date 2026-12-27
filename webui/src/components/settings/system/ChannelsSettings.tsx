@@ -138,7 +138,7 @@ export function ChannelsSettings({
           <SettingsGroup>
           <div className="grid grid-cols-1 gap-x-4 gap-y-1 min-[640px]:grid-cols-2">
           {group.channels.map((feature) => (
-            <ChannelCatalogRow featureExecutionSupported={featureExecutionSupported} channelExecutionSupported={channelExecutionSupported} key={feature.name} feature={feature} showBrandLogos={showBrandLogos}
+            <ChannelCatalogRow featureExecutionSupported={featureExecutionSupported} channelExecutionSupported={channelExecutionSupported && feature.runtime_managed !== false} key={feature.name} feature={feature} showBrandLogos={showBrandLogos}
               actionKey={actionKey} restartRequired={restartRequired} onAction={onAction}
               onRestart={onRestart} isRestarting={isRestarting}
               onSelect={(trigger, connect = false) => {

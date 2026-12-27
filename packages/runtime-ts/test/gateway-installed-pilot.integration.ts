@@ -529,7 +529,20 @@ test('installed external channel runs OneBot through the selected TypeScript gat
   for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, channels: { napcat: { enabled: true, wsUrl: 'ws://wrong.synthetic.invalid', accessToken: 'EXCLUDED_SOURCE_KEY' } } }));
   const calls: ConfigObject[][] = [], deliveries: ConfigObject[] = [];
+  let weixinPolls = 0;
   const server = createServer(async (request, response) => {
+    if (request.url?.startsWith('/ilink/bot/')) {
+      response.setHeader('Content-Type', 'application/json');
+      if (request.url.startsWith('/ilink/bot/get_bot_qrcode')) return response.end(JSON.stringify({ qrcode: 'synthetic-qr-id', qrcode_img_content: `http://${request.headers.host}/synthetic-qr` }));
+      if (request.url.startsWith('/ilink/bot/get_qrcode_status')) return response.end(JSON.stringify({ status: 'confirmed', bot_token: 'SYNTHETIC_LINKED_TOKEN', ilink_user_id: 'synthetic-linked-user' }));
+      if (request.url === '/ilink/bot/getupdates') {
+        if (request.headers.authorization === 'Bearer SYNTHETIC_LINKED_TOKEN') weixinPolls++;
+        await new Promise(resolve => setTimeout(resolve, 100));
+        return response.end(JSON.stringify({ ret: 0, get_updates_buf: 'synthetic-cursor', msgs: [] }));
+      }
+      return response.end('{"ret":0}');
+    }
+    assert.equal(request.url, '/v1/chat/completions');
     let text = '';
     for await (const data of request) text += data;
     const wire = JSON.parse(text);
@@ -563,7 +576,10 @@ test('installed external channel runs OneBot through the selected TypeScript gat
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const services = join(directory, 'services.json');
-  await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${address.port}/v1`, apiKey: 'SYNTHETIC_PROVIDER_KEY' }], httpOrigins: [], channels: { napcat: { enabled: true, wsUrl: `ws://127.0.0.1:${address.port}/onebot`, accessToken: 'SYNTHETIC_ONEBOT_TOKEN', allowFrom: ['42'] } } }), { mode: 0o600 });
+  await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${address.port}/v1`, apiKey: 'SYNTHETIC_PROVIDER_KEY' }], httpOrigins: [], channelConnect: ['weixin'], channels: {
+    napcat: { enabled: true, wsUrl: `ws://127.0.0.1:${address.port}/onebot`, accessToken: 'SYNTHETIC_ONEBOT_TOKEN', allowFrom: ['42'] },
+    weixin: { enabled: false, baseUrl: `http://127.0.0.1:${address.port}`, cdnBaseUrl: `http://127.0.0.1:${address.port}/cdn`, token: 'SYNTHETIC_INITIAL_TOKEN', allowFrom: ['synthetic-linked-user'] },
+  } }), { mode: 0o600 });
   let gateway: ReturnType<typeof launch> | undefined;
   const waitFor = async <T>(read: () => T | undefined): Promise<T> => {
     for (let attempt = 0; attempt < 160; attempt++) {
@@ -597,15 +613,73 @@ test('installed external channel runs OneBot through the selected TypeScript gat
     const features = await (await fetch(String(ready.url) + '/api/settings/nanobot-features', { headers: { Authorization: 'Bearer ' + auth.api_token } })).json();
     assert.equal(features.features.find((item: ConfigObject) => item.name === 'napcat')?.running, true);
     assert.doesNotMatch(JSON.stringify(features), /SYNTHETIC_ONEBOT_TOKEN|EXCLUDED_SOURCE_KEY/);
+    assert.ok(auth.terminal.webui.capabilities.includes('webui.channels.execution.v1'));
+    const peer = new WebSocket(String(ready.url).replace('http:', 'ws:') + '/ws?token=' + auth.token);
+    await once(peer, 'open');
+    async function mutate(action: string, payload: ConfigObject): Promise<ConfigObject> {
+      return new Promise((resolve, reject) => {
+        const id = 'fixture:' + action + ':' + JSON.stringify(payload).length;
+        const timer = setTimeout(() => { peer.off('message', receive); reject(new Error(action + ' timed out')); }, 12000);
+        function receive(bytes: { toString(): string }) {
+          const frame = JSON.parse(bytes.toString());
+          if (frame.request_id !== id) return;
+          clearTimeout(timer);
+          peer.off('message', receive);
+          resolve(frame);
+        }
+        peer.on('message', receive);
+        peer.send(JSON.stringify({ type: 'webui_request', request_id: id, action, payload }));
+      });
+    }
+    const validated = await mutate('settings.channel.validate', { name: 'napcat', values: {} });
+    assert.equal(validated.ok, true, JSON.stringify(validated.error));
+    assert.equal((validated.result as ConfigObject).can_enable, true);
+    const endpointChange = await mutate('settings.channel.configure', { name: 'napcat', values: { 'channels.napcat.wsUrl': 'ws://127.0.0.1:1' } });
+    assert.equal(endpointChange.ok, false);
+    assert.equal((endpointChange.error as ConfigObject).status, 403);
+    const ungranted = await mutate('settings.channel.enable', { name: 'telegram' });
+    assert.equal(ungranted.ok, false);
+    assert.equal((ungranted.error as ConfigObject).status, 403);
+    const saved = await mutate('settings.channel.configure', { name: 'napcat', values: { 'channels.napcat.allowFrom': '42, 44' } });
+    assert.equal(saved.ok, true, JSON.stringify(saved.error));
+    const managed = await waitFor(() => connections[1]);
+    const disabled = await mutate('settings.channel.disable', { name: 'napcat' });
+    assert.equal(disabled.ok, true, JSON.stringify(disabled.error));
+    await waitFor(() => managed.readyState === WebSocket.CLOSED ? true : undefined);
+    const connect = await mutate('settings.channel.connect.start', { channel: 'weixin', force: true });
+    assert.equal(connect.ok, true, JSON.stringify(connect.error));
+    assert.equal((connect.result as ConfigObject).status, 'pending');
+    const linked = await mutate('settings.channel.connect.poll', { channel: 'weixin', session_id: (connect.result as ConfigObject).session_id });
+    assert.equal(linked.ok, true, JSON.stringify(linked.error));
+    assert.equal((linked.result as ConfigObject).status, 'succeeded');
+    assert.doesNotMatch(JSON.stringify(linked), /SYNTHETIC_LINKED_TOKEN|private_config/);
+    await waitFor(() => weixinPolls || undefined);
+    peer.close();
     await stop(gateway.child);
+
     gateway = launch(entry, profile, directory);
-    await gateway.ready;
-    const two = await waitFor(() => connections[1]);
+    const priorWeixinPolls = weixinPolls;
+    const restarted = await gateway.ready;
+    await waitFor(() => weixinPolls > priorWeixinPolls ? true : undefined);
+    const restartedAuth = await (await fetch(String(restarted.url) + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + config.channels.websocket.tokenIssueSecret } })).json();
+    const restartedPeer = new WebSocket(String(restarted.url).replace('http:', 'ws:') + '/ws?token=' + restartedAuth.token);
+    await once(restartedPeer, 'open');
+    const enabled = new Promise<ConfigObject>(resolve => restartedPeer.on('message', bytes => {
+      const frame = JSON.parse(bytes.toString());
+      if (frame.request_id === 'fixture:enable-restarted') resolve(frame);
+    }));
+    restartedPeer.send(JSON.stringify({ type: 'webui_request', request_id: 'fixture:enable-restarted', action: 'settings.channel.enable', payload: { name: 'napcat' } }));
+    assert.equal((await enabled).ok, true);
+    restartedPeer.close();
+    const two = await waitFor(() => connections[2]);
     input(two, 42, 104, 'Second installed input');
     await waitFor(() => deliveries[2]);
     assert.equal(calls.length, 2);
     assert.ok(calls[1].some(item => item.role === 'user' && String(item.content).includes('First installed input')));
     assert.ok(calls[1].some(item => item.role === 'assistant' && item.content === 'Installed external reply 1'));
+    input(two, 44, 105, 'Newly allowed installed input');
+    assert.equal((await waitFor(() => deliveries[3])).user_id, 44);
+    assert.equal(calls.length, 3);
   } finally {
     if (gateway) await stop(gateway.child);
     for (const socket of broker.clients) socket.terminate();
@@ -614,5 +688,5 @@ test('installed external channel runs OneBot through the selected TypeScript gat
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
-  t.diagnostic('Actual same-version installed wheel and public CLI, loopback OneBot handshake and delivery, model receipt, feature state, denied ingress, replay deduplication, persisted history');
+  t.diagnostic('Actual installed CLI and same-version settings mutations, loopback OneBot delivery and staged policy, guarded endpoints, and owned synthetic Weixin QR sign-in persisted across restart');
 });
