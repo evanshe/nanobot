@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { isHostedSearch } from '../provider/responses.ts';
+import type { ChatProviderOptions } from '../provider/chat.ts';
 import { ConfigLoadError, resolveConfigEnvVars, Configuration } from '../config/index.ts';
 import type { ModelPresetConfig, ProviderConfig } from '../config/index.ts';
 import { readSessionModelSelection, SessionModelSelectionError } from '../session/model-selection.ts';
@@ -6,25 +9,50 @@ import folding from './casefold.json' with { type: 'json' };
 import { stripPythonWhitespace } from '../agent/skills.ts';
 import { automaticResponsesApi } from './settings-model-api.ts';
 import { resolveSettingsModelRoute, settingsConnectionSpec, settingsDynamicSpec } from './settings-models.ts';
-import { settingsProviderConnection, settingsProviderSpec } from './settings-provider-metadata.ts';
+import { settingsCatalog, settingsProviderConnection, settingsProviderSpec } from './settings-provider-metadata.ts';
 import { GatewayReadError } from './reads.ts';
 export type DevelopmentTransportBinding = Readonly<{ providerBase: string; apiKey: string }>;
-export type DevelopmentModelBinding = DevelopmentTransportBinding & Readonly<{ additionalBindings?: readonly DevelopmentTransportBinding[]; responses?: boolean }>;
+export type DevelopmentModelBinding = DevelopmentTransportBinding & Readonly<{ additionalBindings?: readonly DevelopmentTransportBinding[]; responses?: boolean; registered?: boolean }>;
 export const developmentTransportBindings = (binding: DevelopmentModelBinding): readonly DevelopmentTransportBinding[] => [binding, ...binding.additionalBindings ?? []];
 type ModelOptions = { metadata?: ConfigObject; hasMedia?: boolean; environment?: Readonly<Record<string, string | undefined>> };
 export type DevelopmentModelSnapshot = Readonly<{ modelName: string; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset: string | null; runtimeId: string; requestApi?: 'responses' | 'chat_completions'; responsesFallback?: boolean; responsesReplay?: 'plaintext' | 'encrypted' }>;
 function resolvedEnvironment(input: Configuration, options: ModelOptions): Configuration {
   try { return resolveConfigEnvVars(input, { ...options.environment }); } catch (error) { if (error instanceof ConfigLoadError) throw new GatewayReadError(400, 'configuration environment reference is not set'); throw error; }
 }
-function boundConnection(name: string | undefined, connection: ProviderConfig | null | undefined, binding: DevelopmentModelBinding): ProviderConfig {
-  if (name && name !== 'openai' && name !== 'custom' && settingsProviderSpec(name)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
-  if (!name || !connection || !developmentTransportBindings(binding).some(transport => connection.apiBase?.replace(/\/+$/, '') === transport.providerBase.replace(/\/+$/, '') && connection.apiKey === transport.apiKey)) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
-  const api = connection.api; if (!binding.responses && api && (!api.supportedApis.includes('chat_completions') || api.preferredApi !== null && api.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
-  if (connection.useProxy || connection.thinkingStyle || [connection.extraHeaders, connection.extraBody, connection.extraQuery].some(value => value && Object.keys(value).length)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1'); return connection;
+type ResolvedRoute = NonNullable<ReturnType<typeof resolveSettingsModelRoute>>;
+type WirePlan = { transport: number; options?: ChatProviderOptions; key?: string };
+type RouteBinding = { index: number; spec: ReturnType<typeof settingsConnectionSpec>; base: string };
+
+function boundConnection(route: ResolvedRoute | null, binding: DevelopmentModelBinding): RouteBinding {
+  if (!route) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
+  const { name, connection } = route, canonical = settingsProviderSpec(name);
+  if (canonical && !binding.registered && !['openai', 'custom'].includes(name)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  const spec = canonical ? settingsConnectionSpec(canonical, connection) : settingsDynamicSpec(name, connection);
+  if (!['openai_compat', 'azure_openai'].includes(spec.backend) || spec.is_oauth || spec.is_transcription_only) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  const base = (connection.apiBase || (binding.registered ? spec.default_api_base : '') || '').replace(/\/+$/u, '');
+  const key = binding.registered ? connection.apiKey || '' : connection.apiKey;
+  const index = developmentTransportBindings(binding).findIndex(transport => base === transport.providerBase.replace(/\/+$/u, '') && key === transport.apiKey);
+  if (index < 0) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
+  const api = connection.api;
+  if (!binding.responses && !binding.registered && api && (!api.supportedApis.includes('chat_completions') || api.preferredApi !== null && api.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  if (connection.useProxy || !binding.registered && (connection.thinkingStyle || hasOverrides(connection))) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  if (binding.registered && !connection.apiKey && (spec.backend === 'azure_openai' || !(name === 'openai' || spec.is_direct || spec.is_local))) throw new GatewayReadError(400, `No API key configured for provider '${name}'.`);
+  return { index, spec, base };
 }
-/** Only logical names may vary; these connections share the operator's exact bound transport. */
+
+function hasOverrides(overrides: Pick<ProviderConfig, 'extraHeaders' | 'extraBody' | 'extraQuery'>): boolean {
+  return [overrides.extraHeaders, overrides.extraBody, overrides.extraQuery].some(value => value && Object.keys(value).length);
+}
+
 export function developmentBoundProviderKeys(input: Configuration, binding: DevelopmentModelBinding, options: ModelOptions = {}): readonly string[] {
-  const config = resolvedEnvironment(input, options), result: string[] = []; for (const name of Object.keys(config.data.providers)) { try { boundConnection(name, settingsProviderConnection(config, name), binding); result.push(name); } catch (error) { if (!(error instanceof GatewayReadError)) throw error; } } return result;
+  const config = resolvedEnvironment(input, options), result: string[] = [];
+  for (const name of Object.keys(config.data.providers)) {
+    const canonical = settingsCatalog.providers.find(spec => spec.config_key === name);
+    const connection = settingsProviderConnection(config, canonical?.name ?? name);
+    try { boundConnection(connection ? { name: canonical?.name ?? name, connection } : null, binding); result.push(name); }
+    catch (error) { if (!(error instanceof GatewayReadError)) throw error; }
+  }
+  return result;
 }
 function legacyPreset(config: Configuration): ModelPresetConfig { const defaults = config.data.agents.defaults; return { model: defaults.model, provider: defaults.provider, maxTokens: defaults.maxTokens, temperature: defaults.temperature, contextWindowTokens: defaults.contextWindowTokens, supportsImages: defaults.supportsImages, reasoningEffort: defaults.reasoningEffort, api: defaults.api, codexFastMode: null, extraHeaders: null, extraBody: null, extraQuery: null }; }
 export function resolveSessionPresetName(config: Configuration, name: string): string {
@@ -36,29 +64,53 @@ export function resolveSessionPresetName(config: Configuration, name: string): s
 function selectedPreset(config: Configuration, name: string): ModelPresetConfig { if (name === 'default') return legacyPreset(config); if (Object.hasOwn(config.data.modelPresets, name)) return config.data.modelPresets[name]; throw new GatewayReadError(400, 'unknown model preset'); }
 /** Resolve only generation choices; this value cannot grant provider/network/tool authority. */
 export function developmentModelSnapshot(input: Configuration, binding: DevelopmentModelBinding, options: ModelOptions = {}): DevelopmentModelSnapshot {
-  const config = resolvedEnvironment(input, options); if (config.data.agents.defaults.fallbackModels.length) throw new GatewayReadError(501, 'development model fallback chains are not implemented'); return snapshotResolved(config, binding, options);
+  const config = resolvedEnvironment(input, options); if (config.data.agents.defaults.fallbackModels.length) throw new GatewayReadError(501, 'development model fallback chains are not implemented'); return snapshotResolved(config, binding, options).snapshot;
 }
-function snapshotResolved(config: Configuration, binding: DevelopmentModelBinding, options: ModelOptions, selected?: { name: string; preset: ModelPresetConfig }): DevelopmentModelSnapshot {
+function snapshotResolved(config: Configuration, binding: DevelopmentModelBinding, options: ModelOptions, selected?: { name: string; preset: ModelPresetConfig }): { snapshot: DevelopmentModelSnapshot; wire: WirePlan } {
   let local; try { local = readSessionModelSelection(options.metadata ?? {}); } catch (error) { if (error instanceof SessionModelSelectionError) throw new GatewayReadError(400, error.message); throw error; }
   if (local.codexFastMode !== null) throw new GatewayReadError(501, 'Codex session options are not implemented by the bound chat fixture');
   const defaults = config.data.agents.defaults, name = selected?.name ?? (local.basePreset === null ? defaults.modelPreset ?? 'default' : resolveSessionPresetName(config, local.basePreset));
   const preset = selected?.preset ?? selectedPreset(config, name);
-  const route = resolveSettingsModelRoute(config, preset); boundConnection(route?.name, route?.connection, binding);
-  if (route!.name !== 'openai' && preset.model.includes('/') && preset.model.split('/')[0].replaceAll('-', '_').toLowerCase() === route!.name.replaceAll('-', '_').toLowerCase()) throw new GatewayReadError(501, 'custom provider model prefixes are not implemented');
-  for (const value of [preset.api]) if (!binding.responses && value && (!value.supportedApis.includes('chat_completions') || value.preferredApi !== null && value.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
-  if (preset.codexFastMode !== null || [preset.extraHeaders, preset.extraBody, preset.extraQuery].some(value => value && Object.keys(value).length)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  const route = resolveSettingsModelRoute(config, preset), approved = boundConnection(route, binding);
+  if (!binding.registered && route!.name !== 'openai' && preset.model.includes('/') && preset.model.split('/')[0].replaceAll('-', '_').toLowerCase() === route!.name.replaceAll('-', '_').toLowerCase()) throw new GatewayReadError(501, 'custom provider model prefixes are not implemented');
+  for (const value of [preset.api]) if (!binding.responses && !binding.registered && value && (!value.supportedApis.includes('chat_completions') || value.preferredApi !== null && value.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  if (preset.codexFastMode !== null || (!binding.registered || approved.spec.backend === 'azure_openai') && hasOverrides(preset)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
   if (!preset.model || stripPythonWhitespace(preset.model) !== preset.model || [...preset.model].length > 256 || /[\x00-\x1f\x7f]/.test(preset.model)) throw new GatewayReadError(400, 'invalid development model name');
   if (options.hasMedia && !preset.supportsImages) throw new GatewayReadError(501, 'selected development model does not support images and image fallback is not implemented');
   const effort = local.reasoningEffort ?? preset.reasoningEffort;
   if (effort !== null && (!effort || [...effort].length > 256 || stripPythonWhitespace(effort) !== effort || /[\x00-\x1f\x7f]/.test(effort))) throw new GatewayReadError(400, 'invalid development reasoning effort');
-  const protocol = binding.responses ? requestProtocol(route!, preset, effort) : {};
+  const effective = requestOverrides(route!, approved, preset);
+  const protocol = binding.responses || binding.registered ? requestProtocol(route!, approved.spec, effective, preset, effort) : {};
   const result = { ...protocol, modelName: preset.model, maxTokens: preset.maxTokens, temperature: preset.temperature, contextWindowTokens: preset.contextWindowTokens, ...(effort === null ? {} : { reasoningEffort: effort }), modelPreset: selected ? selected.name || null : local.basePreset === null ? defaults.modelPreset : name };
-  return Object.freeze({ ...result, runtimeId: 'typescript-development:' + JSON.stringify({ ...result, provider: route!.name, transport: developmentTransportBindings(binding).findIndex(transport => route!.connection.apiBase?.replace(/\/+$/, '') === transport.providerBase.replace(/\/+$/, '') && route!.connection.apiKey === transport.apiKey) }) });
+  const wire = wirePlan(route!, approved, effective, protocol, binding);
+  const runtimeId = 'typescript-development:' + JSON.stringify({ ...result, provider: route!.name, transport: approved.index, ...(wire.key ? { adapter: wire.key } : {}) });
+  return { snapshot: Object.freeze({ ...result, runtimeId }), wire };
 }
 
-function requestProtocol(route: NonNullable<ReturnType<typeof resolveSettingsModelRoute>>, preset: ModelPresetConfig, effort: string | null): Pick<DevelopmentModelSnapshot, 'requestApi' | 'responsesFallback' | 'responsesReplay'> {
-  const { name, connection } = route, canonical = settingsProviderSpec(name);
-  const spec = canonical ? settingsConnectionSpec(canonical, connection) : settingsDynamicSpec(name, connection);
+function requestOverrides(route: ResolvedRoute, approved: RouteBinding, preset: ModelPresetConfig): ProviderConfig {
+  const { connection } = route, { spec } = approved;
+  const headers = new Headers();
+  if (spec.name === 'openrouter' || approved.base.toLowerCase().includes('openrouter')) {
+    headers.set('http-referer', 'https://github.com/HKUDS/nanobot');
+    headers.set('x-openrouter-title', 'nanobot');
+    headers.set('x-openrouter-categories', 'cli-agent,personal-agent');
+  }
+  try {
+    for (const source of [Object.fromEntries(spec.default_extra_headers), connection.extraHeaders, preset.extraHeaders]) {
+      for (const [key, value] of Object.entries(source ?? {})) {
+        const name = key.toLowerCase();
+        if (['host', 'content-length', 'connection', 'transfer-encoding', 'upgrade', 'proxy-authorization'].includes(name)) throw new Error('invalid transport header');
+        if (name === 'authorization' && value !== `Bearer ${connection.apiKey || 'no-key'}`) throw new Error('invalid transport authorization');
+        headers.set(name, value);
+      }
+    }
+  } catch { throw new GatewayReadError(400, 'provider request header conflicts with the bound transport'); }
+  const body = { ...connection.extraBody, ...preset.extraBody };
+  if (spec.responses?.supports_hosted_web_search === false && Array.isArray(body.tools)) body.tools = body.tools.filter(item => !isHostedSearch(item));
+  return { ...connection, apiBase: approved.base, extraHeaders: Object.fromEntries(headers), extraBody: body, extraQuery: { ...connection.extraQuery, ...preset.extraQuery } };
+}
+
+function requestProtocol(route: ResolvedRoute, spec: RouteBinding['spec'], connection: ProviderConfig, preset: ModelPresetConfig, effort: string | null): Pick<DevelopmentModelSnapshot, 'requestApi' | 'responsesFallback' | 'responsesReplay'> {
   for (const api of [connection.api, preset.api]) {
     if (api?.supportedApis.some(value => !spec.request_apis.includes(value))) throw new GatewayReadError(400, 'unsupported model API for the bound provider');
   }
@@ -67,27 +119,76 @@ function requestProtocol(route: NonNullable<ReturnType<typeof resolveSettingsMod
   const declared = preset.api ?? connection.api;
   const supported = declared?.supportedApis ?? spec.request_apis;
   const automatic = automaticResponsesApi(spec, connection, preset.model, effort);
-  const api = declared?.preferredApi ?? (supported.includes(automatic) ? automatic : supported[0]);
+  const hosted = Array.isArray(connection.extraBody?.tools) && connection.extraBody.tools.some(isHostedSearch) &&
+    supported.includes('responses') && (automatic === 'responses' || Boolean(declared));
+  const api = hosted ? 'responses' : declared?.preferredApi ?? (supported.includes(automatic) ? automatic : supported[0]);
   if (api !== 'responses' && api !== 'chat_completions') throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
-  return { requestApi: api, ...(api === 'responses' ? { responsesFallback: supported.includes('chat_completions'), responsesReplay: spec.responses?.reasoning_replay === 'none' ? undefined : spec.responses?.reasoning_replay } : {}) };
+  const replay = spec.backend === 'azure_openai' ? 'encrypted' : spec.responses?.reasoning_replay;
+  return { requestApi: api, ...(api === 'responses' ? { responsesFallback: !hosted && supported.includes('chat_completions') && (Boolean(declared) || spec.responses?.allows_chat_fallback !== false), responsesReplay: replay === 'none' ? undefined : replay } : {}) };
+}
+
+function wirePlan(route: ResolvedRoute, approved: RouteBinding, connection: ProviderConfig, protocol: Pick<DevelopmentModelSnapshot, 'requestApi' | 'responsesFallback' | 'responsesReplay'>, binding: DevelopmentModelBinding): WirePlan {
+  if (!binding.registered && protocol.requestApi !== 'responses') return { transport: approved.index };
+  const spec = approved.spec, azure = spec.backend === 'azure_openai';
+  const options: ChatProviderOptions = {
+    apiBase: approved.base,
+    apiKey: route.connection.apiKey ?? '',
+    idleTimeoutMs: 120_000,
+    requestTimeoutMs: 120_000,
+    disableRedirects: true,
+    ...(protocol.requestApi === 'responses' ? { responses: {
+      fallbackToChat: protocol.responsesFallback === true,
+      reasoningReplay: protocol.responsesReplay,
+      reasoningNone: ['deepseek', 'xiaomi_mimo'].includes(spec.name),
+    } } : {}),
+    ...(binding.registered && !azure ? {
+      modelPrefix: spec.strip_model_prefix || spec.strip_model_prefixes,
+      compatibility: {
+        name: spec.name,
+        thinkingStyle: route.connection.thinkingStyle || spec.thinking_style,
+        gatewayReasoningStyle: spec.gateway_reasoning_style,
+        reasoningRemap: spec.reasoning_effort_remap,
+        implicitReasoningModels: spec.implicit_reasoning_models,
+        modelOverrides: spec.model_overrides,
+        maxCompletionTokens: spec.supports_max_completion_tokens,
+        stripHistoryReasoning: spec.strip_history_reasoning_content,
+        reasoningAsContent: spec.reasoning_as_content,
+        supportsPromptCaching: spec.supports_prompt_caching,
+        builtinModels: spec.builtin_models,
+        kimi3Models: settingsCatalog.kimi_k3_models,
+      },
+      openCodeAffinity: /^opencode(?:_|$)/u.test(spec.name) || /(?:^|\.)opencode\.ai$/u.test(new URL(approved.base).hostname),
+      extraHeaders: connection.extraHeaders ?? undefined,
+      extraBody: connection.extraBody ? structuredClone(connection.extraBody) : undefined,
+      extraQuery: connection.extraQuery ?? undefined,
+    } : {}),
+    ...(azure ? { azure: true } : {}),
+  };
+  const key = createHash('sha256').update(JSON.stringify([route.name, approved.index, options])).digest('hex');
+  return { transport: approved.index, key, options };
 }
 
 export type DevelopmentChainCandidate = DevelopmentModelSnapshot & Readonly<{ provider: string; preset: string; supportsImages: boolean }>;
 export type DevelopmentModelChainSnapshot = DevelopmentModelSnapshot & Readonly<{ candidates: readonly DevelopmentChainCandidate[] }>;
 /** Validate every named/inline candidate against the same already bound provider before persistence or execution. */
 export function developmentModelChainSnapshot(input: Configuration, binding: DevelopmentModelBinding, options: ModelOptions = {}): DevelopmentModelChainSnapshot {
+  return developmentModelPlan(input, binding, options).snapshot;
+}
+
+export function developmentModelPlan(input: Configuration, binding: DevelopmentModelBinding, options: ModelOptions = {}): { snapshot: DevelopmentModelChainSnapshot; wire: readonly WirePlan[] } {
   const config = resolvedEnvironment(input, options), defaults = config.data.agents.defaults;
   if (defaults.fallbackModels.length > 31) throw new GatewayReadError(413, 'development fallback chain exceeds thirty-two models');
-  const primary = snapshotResolved(config, binding, { ...options, hasMedia: defaults.fallbackModels.length ? false : options.hasMedia }), primaryPreset = selectedPreset(config, primary.modelPreset ?? 'default');
+  const { snapshot: primary, wire: primaryWire } = snapshotResolved(config, binding, { ...options, hasMedia: defaults.fallbackModels.length ? false : options.hasMedia }), primaryPreset = selectedPreset(config, primary.modelPreset ?? 'default');
+  const wire = [primaryWire];
   const candidates: DevelopmentChainCandidate[] = [{ ...primary, provider: resolveSettingsModelRoute(config, primaryPreset)!.name, preset: primary.modelPreset ?? '', supportsImages: primaryPreset.supportsImages }];
   for (const fallback of defaults.fallbackModels) {
     let name: string, preset: ModelPresetConfig;
     if (typeof fallback === 'string') { if (!Object.hasOwn(config.data.modelPresets, fallback)) throw new GatewayReadError(400, 'unknown model preset'); name = fallback; preset = config.data.modelPresets[fallback]; }
     else { name = ''; preset = { model: fallback.model, provider: fallback.provider, supportsImages: fallback.supportsImages, maxTokens: fallback.maxTokens ?? primaryPreset.maxTokens, contextWindowTokens: fallback.contextWindowTokens ?? primaryPreset.contextWindowTokens, temperature: fallback.temperature ?? primaryPreset.temperature, reasoningEffort: fallback.reasoningEffort, api: fallback.api, extraHeaders: fallback.extraHeaders, extraBody: fallback.extraBody, extraQuery: fallback.extraQuery, codexFastMode: null }; }
-    const snapshot = snapshotResolved(config, binding, {}, { name, preset }); candidates.push({ ...snapshot, provider: resolveSettingsModelRoute(config, preset)!.name, preset: name, supportsImages: preset.supportsImages });
+    const next = snapshotResolved(config, binding, {}, { name, preset }); wire.push(next.wire); candidates.push({ ...next.snapshot, provider: resolveSettingsModelRoute(config, preset)!.name, preset: name, supportsImages: preset.supportsImages });
   }
   if (candidates.some(candidate => !Number.isSafeInteger(candidate.maxTokens) || candidate.maxTokens <= 0 || !Number.isSafeInteger(candidate.contextWindowTokens) || candidate.contextWindowTokens <= 0)) throw new GatewayReadError(400, 'invalid development generation budget');
   if (options.hasMedia && !candidates.some(candidate => candidate.supportsImages)) throw new GatewayReadError(501, 'selected development models do not support images');
   const frozen = Object.freeze(candidates.map(candidate => Object.freeze(candidate))), contextWindowTokens = Math.min(...candidates.map(candidate => candidate.contextWindowTokens));
-  return Object.freeze({ ...primary, contextWindowTokens, runtimeId: candidates.length === 1 ? primary.runtimeId : 'typescript-development-chain:' + JSON.stringify(frozen), candidates: frozen });
+  return { snapshot: Object.freeze({ ...primary, contextWindowTokens, runtimeId: candidates.length === 1 ? primary.runtimeId : 'typescript-development-chain:' + JSON.stringify(frozen), candidates: frozen }), wire };
 }

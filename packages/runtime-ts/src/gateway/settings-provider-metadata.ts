@@ -2,13 +2,23 @@ import type { Configuration, ProviderConfig } from '../config/index.ts';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import rawCatalog from './settings-catalog.json' with { type: 'json' };
+import { providerModelKey } from '../provider/chat-compatibility.ts';
 import { GatewayReadError } from './reads.ts';
-export type SettingsResponses = { models: string[]; model_prefixes: string[]; route_reasoning: boolean; requires_direct_openai_base: boolean; supports_hosted_web_search: boolean; reasoning_replay: 'plaintext' | 'encrypted' | 'none'; endpoint_models: [string, string[]][] };
-export type SettingsProviderSpec = { name: string; config_key: string; label: string; backend: string; model_catalog: string; responses: SettingsResponses | null; strip_model_prefix: boolean; strip_model_prefixes: string[]; default_api_base: string; env_key: string; is_oauth: boolean; is_local: boolean; is_direct: boolean; is_gateway: boolean; is_transcription_only: boolean; accepts_legacy_custom_config: boolean; is_named_custom: boolean; settings_alias_for: string; keywords: string[]; detect_by_base_keyword: string; request_apis: string[]; row_template: ConfigObject; builtin_models: ConfigObject[]; implicit_reasoning_models: string[]; reasoning_effort_remap: string[][] };
+export type SettingsResponses = { models: string[]; model_prefixes: string[]; route_reasoning: boolean; requires_direct_openai_base: boolean; supports_hosted_web_search: boolean; allows_chat_fallback: boolean; reasoning_replay: 'plaintext' | 'encrypted' | 'none'; endpoint_models: [string, string[]][] };
+export type SettingsProviderSpec = {
+  default_extra_headers: [string, string][];
+  model_overrides: [string, ConfigObject][];
+  thinking_style: string;
+  gateway_reasoning_style: string;
+  supports_max_completion_tokens: boolean;
+  supports_prompt_caching: boolean;
+  strip_history_reasoning_content: boolean;
+  reasoning_as_content: boolean;
+ name: string; config_key: string; label: string; backend: string; model_catalog: string; responses: SettingsResponses | null; strip_model_prefix: boolean; strip_model_prefixes: string[]; default_api_base: string; env_key: string; is_oauth: boolean; is_local: boolean; is_direct: boolean; is_gateway: boolean; is_transcription_only: boolean; accepts_legacy_custom_config: boolean; is_named_custom: boolean; settings_alias_for: string; keywords: string[]; detect_by_base_keyword: string; request_apis: string[]; row_template: ConfigObject; builtin_models: ConfigObject[]; implicit_reasoning_models: string[]; reasoning_effort_remap: [string, string][] };
 type SettingsCatalog = { providers: SettingsProviderSpec[]; dynamic: SettingsProviderSpec; search_providers: ConfigObject[]; image_providers: { name: string; models: string[] }[]; transcription_providers: { name: string; default_model: string; aliases: string[] }[]; kimi_k3_models: string[]; codex_ultrafast_models: string[]; secret_keys: string[]; secret_suffixes: string[]; redacted_secret: string; decimal_zeroes: number[]; model_name_nonprintable: string; titlecase_overrides: Record<string, string> };
 // Immutable build-time metadata is generated/checked against Python, never a user file.
 export const settingsCatalog = rawCatalog as unknown as SettingsCatalog;
-export const settingsProviderName = (name: string): string => name.replaceAll('-', '_').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z])([A-Z])/g, '$1_$2').replace(/([0-9])([A-Z])/g, '$1_$2').replace(/([a-z])([0-9])/g, '$1_$2').toLowerCase();
+export const settingsProviderName = providerModelKey;
 export const settingsProviderSpec = (name: string): SettingsProviderSpec | null => settingsCatalog.providers.find(spec => spec.name === settingsProviderName(name)) ?? null;
 export function settingsProviderConnection(config: Configuration, name: string): ProviderConfig | null {
   const spec = settingsProviderSpec(name), candidate = config.data.providers[spec?.config_key ?? name]; return object(candidate) ? candidate as ProviderConfig : null;

@@ -76,6 +76,7 @@ export class FallbackAgentModel implements AgentModel {
         signal.throwIfAborted(); const source = candidate.preset ? { provider: candidate.provider, model: candidate.modelName, preset: candidate.preset, fallback: index > 0 } : null; let attributed = false;
         if (this.#attributeSources) await events.emit({ kind: 'response_source', source: null }, signal);
         signal.throwIfAborted(); attempts++; const response = await candidate.model.chatStream(wire, { ...deltas, ...(this.#attributeSources && deltas?.onContentDelta ? { onContentDelta: async (content: string, active: AbortSignal) => { if (content && !attributed) { await events.emit({ kind: 'response_source', source }, active); attributed = true; } await deltas.onContentDelta!(content, active); } } : {}) }, abort);
+        attempts += Math.max(0, (response.request_count ?? 1) - 1);
         if (response.usage) usage = mergeUsage(usage, response.usage);
         if (this.#attributeSources) await events.emit({ kind: 'response_source', source: response.finish_reason !== 'error' && response.content ? source : null, content: response.finish_reason !== 'error' ? response.content : null }, signal);
         return response;

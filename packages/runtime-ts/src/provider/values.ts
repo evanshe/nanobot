@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 export type ChatToolCall = { id: string; name: string; arguments: Json; extra_content: ConfigObject | null; provider_specific_fields: ConfigObject | null; function_provider_specific_fields: ConfigObject | null };
-export type ChatToolDelta = { index: number; call_id: string; name: string; arguments_delta: string };
+export type ChatToolDelta = { index: number; call_id: string; name: string; arguments_delta: string; kind?: 'hosted_tool'; phase?: 'start' | 'end'; arguments?: ConfigObject; result?: ConfigObject | null };
 export type ChatUsage = {
   input_tokens: number; output_tokens: number; total_tokens: number; cache_read_tokens: number | null; cache_write_tokens: number | null;
   reported_tokens: number; estimated_tokens: number; source: 'reported'; generation_ms: number; measured_output_tokens: number;

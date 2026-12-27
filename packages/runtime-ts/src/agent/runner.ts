@@ -111,7 +111,7 @@ export class AgentRunner {
       const emit = async (phase: 'started' | 'completed' | 'failed' | 'cancelled', requestUsage: LLMUsage | null = null) => events.emit({ kind: 'model_request', requestId, runId, sequence: ++sequence, phase, requestUsage, usage: result.usage, roundUsages: result.round_usages, contextWindowTokens: spec.contextWindowTokens, responseInputIds: phase === 'started' ? ids : [] });
       await events.emit({ kind: 'response_inputs', inputIds: ids }, signal); await emit('started');
       try {
-        const request: ChatRequest = { messages: prepared, model: spec.modelName, max_tokens: spec.maxTokens ?? 4096, temperature: spec.temperature ?? 0.7, ...(spec.reasoningEffort === undefined ? {} : { reasoning_effort: spec.reasoningEffort }), ...(tools.length ? { tools } : {}) };
+        const request: ChatRequest = { messages: prepared, model: spec.modelName, max_tokens: spec.maxTokens ?? 4096, temperature: spec.temperature ?? 0.7, ...(spec.sessionKey ? { sessionKey: spec.sessionKey } : {}), ...(spec.reasoningEffort === undefined ? {} : { reasoning_effort: spec.reasoningEffort }), ...(tools.length ? { tools } : {}) };
         const response = await spec.model.chatStream(request, streaming ? {
           onStreamRecover: async () => { await events.emit({ kind: 'stream_end', content: lastStreamedContent, resuming: true, mergeNext: true }, signal); lastStreamedContent = ''; },
           onContentDelta: async content => { lastStreamedContent += content; await events.emit({ kind: 'stream_delta', content }, signal); },

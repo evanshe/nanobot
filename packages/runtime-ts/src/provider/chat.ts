@@ -3,14 +3,17 @@ import { ChatTransportError, chatFailure, resolveChatIdleTimeoutMs } from './err
 import type { ChatErrorMetadata } from './errors.ts';
 import { ChatToolAccumulator, chatUsage, parseChatToolCalls, replayChatArguments } from './values.ts';
 import type { ChatToolCall, ChatToolDelta, ChatUsage } from './values.ts';
-import { consumeResponses, parseResponses, responsesBody, unsupportedResponses } from './responses.ts';
-import { randomUUID } from 'node:crypto';
+import { consumeResponses, managedHostedSearch, parseResponses, responsesBody, unsupportedResponses } from './responses.ts';
+import { compatibleToolId, configureChatBody, prepareCompatibleMessage, providerModelKey } from './chat-compatibility.ts';
+import type { ChatCompatibility } from './chat-compatibility.ts';
+import { isDeepStrictEqual } from 'node:util';
+import { createHash, randomUUID } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 
 export type ChatRequest = {
   messages: readonly ConfigObject[]; model?: string; max_tokens?: number; temperature?: number;
-  reasoning_effort?: string; tools?: readonly ConfigObject[]; tool_choice?: string | ConfigObject;
+  reasoning_effort?: string; sessionKey?: string; tools?: readonly ConfigObject[]; tool_choice?: string | ConfigObject;
 };
 export type ChatResponse = Partial<ChatErrorMetadata> & { request_count?: number; is_fallback?: boolean; primary_error_kind?: string; content: string | null; reasoning_content: string | null; finish_reason: string; tool_calls: ChatToolCall[]; usage: ChatUsage | null };
 export type ChatCallbacks = { onStreamRecover?: () => void | Promise<void>; onContentDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onThinkingDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onToolCallDelta?: (delta: ChatToolDelta, signal: AbortSignal) => void | Promise<void> };
@@ -18,7 +21,9 @@ export type ChatProviderOptions = {
   apiBase: string; apiKey?: string; defaultModel?: string; extraHeaders?: Record<string, string>;
   extraBody?: ConfigObject; extraQuery?: Record<string, string>; idleTimeoutMs?: number; requestTimeoutMs?: number;
   disableRedirects?: boolean; responses?: { fallbackToChat: boolean; reasoningReplay?: 'plaintext' | 'encrypted'; reasoningNone?: boolean };
-  modelPrefix?: boolean | string[]; maxCompletionTokens?: boolean;
+  modelPrefix?: boolean | string[]; compatibility?: ChatCompatibility; azure?: boolean;
+  openCodeAffinity?: boolean;
+
 
 };
 function scrub(value: Json): Json {
@@ -28,7 +33,7 @@ function scrub(value: Json): Json {
   return value;
 }
 const allowed = new Set(['role', 'content', 'tool_calls', 'tool_call_id', 'name', 'reasoning_content', 'extra_content']);
-function messagesForWire(messages: readonly ConfigObject[]): ConfigObject[] {
+function messagesForWire(messages: readonly ConfigObject[], model = '', compatibility?: ChatCompatibility, enforceAlternation = true): ConfigObject[] {
   const cleaned = messages.map(raw => {
     const msg: ConfigObject = Object.fromEntries(Object.entries(raw).filter(([key]) => allowed.has(key)));
     let content = msg.content;
@@ -39,8 +44,11 @@ function messagesForWire(messages: readonly ConfigObject[]): ConfigObject[] {
     } else if (object(content)) content = [content];
     if (content !== undefined) msg.content = content;
     if (msg.role === 'assistant' && !('content' in msg)) msg.content = null;
-    return scrub(msg) as ConfigObject;
+    const result = scrub(msg) as ConfigObject;
+    prepareCompatibleMessage(result, model, compatibility);
+    return result;
   });
+  if (!enforceAlternation) return cleaned;
   const merged: ConfigObject[] = [];
   const blocks = (content: Json): Json[] => typeof content === 'string' ? content ? [{ type: 'text', text: content }] : [] : Array.isArray(content) ? content : [];
   for (const msg of cleaned) {
@@ -62,10 +70,16 @@ function messagesForWire(messages: readonly ConfigObject[]): ConfigObject[] {
   for (const message of merged) {
     if (Array.isArray(message.tool_calls)) {
       const used = new Set<string>();
-      message.tool_calls = message.tool_calls.map(raw => {
+      message.tool_calls = message.tool_calls.map((raw, index) => {
         if (!object(raw)) return raw;
         const call = { ...raw }; let identifier = typeof call.id === 'string' ? call.id : '';
-        while (!identifier || used.has(identifier)) identifier = randomUUID().replaceAll('-', '').slice(0, 9);
+        if (identifier && compatibility?.name === 'mistral') {
+          identifier = compatibleToolId(identifier);
+          let salt = 1;
+          while (used.has(identifier)) identifier = compatibleToolId(`${raw.id}:${index}:${salt++}`);
+        } else {
+          while (!identifier || used.has(identifier)) identifier = randomUUID().replaceAll('-', '').slice(0, 9);
+        }
         used.add(identifier); call.id = identifier;
         if (typeof raw.id === 'string' && raw.id) pending.set(raw.id, [...pending.get(raw.id) ?? [], identifier]);
         if (object(call.function)) call.function = { ...call.function, arguments: replayChatArguments(call.function.arguments) };
@@ -74,6 +88,7 @@ function messagesForWire(messages: readonly ConfigObject[]): ConfigObject[] {
     }
     if (typeof message.tool_call_id === 'string') {
       const queue = pending.get(message.tool_call_id); if (queue?.length) message.tool_call_id = queue.shift()!;
+      else if (compatibility?.name === 'mistral') message.tool_call_id = compatibleToolId(message.tool_call_id);
     }
   }
   return merged;
@@ -144,31 +159,37 @@ export class OpenAIChatProvider {
     const model = request.model || this.#options.defaultModel || 'gpt-4o', prefix = this.#options.modelPrefix, slash = model.indexOf('/');
     if (slash < 0) return model;
     if (prefix === true) return model.split('/').at(-1)!;
-    return Array.isArray(prefix) && prefix.some(name => name === model.slice(0, slash).replaceAll('-', '_').toLowerCase()) ? model.slice(slash + 1) : model;
+    return Array.isArray(prefix) && prefix.some(name => providerModelKey(name) === providerModelKey(model.slice(0, slash))) ? model.slice(slash + 1) : model;
   }
   #temperature(model: string, effort: string | undefined): boolean {
     const lower = model.toLowerCase();
-    if (lower.includes('gpt-6')) return effort?.toLowerCase() === 'none';
+    if (this.#options.compatibility?.kimi3Models.includes(lower.split('/').at(-1)!)) return false;
+    if (this.#options.azure && effort && effort.toLowerCase() !== 'none') return false;
+    if (!this.#options.azure && lower.includes('gpt-6')) return effort?.toLowerCase() === 'none';
     return !['gpt-5', 'o1', 'o3', 'o4'].some(token => lower.includes(token));
   }
   #body(request: ChatRequest): ConfigObject {
     const model = this.#model(request), lower = model.toLowerCase(), slug = lower.split('/').at(-1)!;
-    const body: ConfigObject = { model, messages: messagesForWire(request.messages) };
+    const compatibility = this.#options.compatibility;
+    const body: ConfigObject = { model, messages: messagesForWire(request.messages, model, compatibility) };
     if (this.#temperature(model, request.reasoning_effort)) body.temperature = request.temperature ?? 0.7;
-    const completion = this.#options.maxCompletionTokens || slug.includes('gpt-5') || /^(?:o1|o3|o4)(?:$|[-.])/.test(slug);
+    const completion = compatibility?.maxCompletionTokens || compatibility?.kimi3Models.includes(slug) || slug.includes('gpt-5') || /^(?:o1|o3|o4)(?:$|[-.])/.test(slug);
     body[completion ? 'max_completion_tokens' : 'max_tokens'] = Math.max(1, request.max_tokens ?? 4096);
     if (request.reasoning_effort && request.reasoning_effort.toLowerCase() !== 'none') body.reasoning_effort = request.reasoning_effort;
     if (request.tools?.length) { body.tools = structuredClone([...request.tools]); body.tool_choice = request.tool_choice || 'auto'; }
+    if (compatibility) configureChatBody(body, model, request.reasoning_effort, compatibility);
     return mergeBody(body, this.#options.extraBody ?? {});
   }
   #request(request: ChatRequest, stream: boolean, signal: AbortSignal): Promise<Response> {
     const body = this.#body(request); if (stream) { body.stream = true; body.stream_options = { include_usage: true }; }
-    return this.#post('chat/completions', body, signal);
+    if (stream && request.tools?.length && this.#options.compatibility?.name === 'zhipu') body.tool_stream = true;
+    return this.#post('chat/completions', body, signal, request.sessionKey);
   }
-  async #post(path: string, body: ConfigObject, signal: AbortSignal): Promise<Response> {
+  async #post(path: string, body: ConfigObject, signal: AbortSignal, sessionKey?: string): Promise<Response> {
     const url = new URL(`${this.#options.apiBase.replace(/\/+$/, '')}/${path}`);
     for (const [key, value] of Object.entries(this.#options.extraQuery ?? {})) url.searchParams.set(key, value);
     const headers = new Headers({ 'content-type': 'application/json', authorization: `Bearer ${this.#options.apiKey || 'no-key'}`, 'x-session-affinity': this.#affinity });
+    if (this.#options.openCodeAffinity) headers.set('x-opencode-session', sessionKey ? createHash('sha256').update(sessionKey).digest('hex') : this.#affinity);
     for (const [name, value] of Object.entries(this.#options.extraHeaders ?? {})) headers.set(name, value);
     const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal, redirect: this.#options.disableRedirects || isLocalChatEndpoint(this.#options.apiBase) ? 'manual' : 'follow' });
     if (!response.ok) {
@@ -201,6 +222,7 @@ export class OpenAIChatProvider {
       if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) { calls.push(...msg.tool_calls); if (choice.finish_reason === 'tool_calls' || choice.finish_reason === 'stop') finish = choice.finish_reason; }
       content ||= chatText(msg.content); reason ??= chatText(msg.reasoning_content);
     }
+    if (!content && this.#options.compatibility?.reasoningAsContent) { content = reason; reason = null; }
     return { content, reasoning_content: reason, finish_reason: finish, tool_calls: parseChatToolCalls(calls), usage: chatUsage(payload) };
   }
   chatStream(request: ChatRequest, callbacks: ChatCallbacks = {}, signal?: AbortSignal): Promise<ChatResponse> {
@@ -223,17 +245,25 @@ export class OpenAIChatProvider {
       if (this.#responsesFailures.size >= 128 && !this.#responsesFailures.has(key)) this.#responsesFailures.delete(this.#responsesFailures.keys().next().value!);
       this.#responsesFailures.set(key, { count: (this.#responsesFailures.get(key)?.count ?? 0) + 1, at: performance.now(), probing: false });
       const result = await chat();
-      return { ...result, request_count: (result.request_count ?? 1) + 1 };
+      const count = (result.request_count ?? 1) + 1;
+      return { ...result, request_count: count, usage: result.usage ? { ...result.usage, request_count: count } : null };
     } finally {
       if (failure) failure.probing = false;
     }
   }
   async #responses(request: ChatRequest, model: string, options: NonNullable<ChatProviderOptions['responses']>, callbacks: ChatCallbacks | undefined, controller: AbortController): Promise<ChatResponse> {
     const timeout = callbacks ? this.#options.idleTimeoutMs ?? resolveChatIdleTimeoutMs() : this.#requestTimeout();
-    const prepared = responsesBody(request, messagesForWire(request.messages), model, { ...options, temperature: this.#temperature(model, request.reasoning_effort) });
+    const prepared = responsesBody(request, this.#options.azure ? messagesForWire(request.messages, model, undefined, false) : messagesForWire(request.messages, model, this.#options.compatibility), model, { ...options, temperature: this.#temperature(model, request.reasoning_effort) });
     const body = mergeBody(prepared, this.#options.extraBody ?? {});
+    const include = this.#options.extraBody?.include;
+    if (Array.isArray(prepared.include) && Array.isArray(include)) {
+      const values: Json[] = [];
+      for (const value of [...prepared.include, ...include]) if (!values.some(existing => isDeepStrictEqual(existing, value))) values.push(value);
+      body.include = values;
+    }
+    managedHostedSearch(body, this.#options.compatibility?.name === 'openai');
     body.stream = Boolean(callbacks);
-    const response = await this.#step(this.#post('responses', body, controller.signal), controller, timeout);
+    const response = await this.#step(this.#post(this.#options.azure ? 'openai/v1/responses' : 'responses', body, controller.signal, request.sessionKey), controller, timeout);
     if (!callbacks) {
       const payload: unknown = await this.#step(response.json(), controller, timeout);
       if (!object(payload)) throw new TypeError('Responses API response must be an object');
@@ -282,6 +312,7 @@ export class OpenAIChatProvider {
     }
     if (!completed) throw new ChatTransportError('Model stream ended before a finish reason was received', { kind: 'connection' });
     if (parseError) throw parseError;
+    if (!content && reasoning && this.#options.compatibility?.reasoningAsContent) { content = reasoning; reasoning = ''; }
     return { content: content || null, reasoning_content: reasoning || null, finish_reason: finish, tool_calls: tools.finish(), usage };
   }
 }

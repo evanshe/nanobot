@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { OpenAIChatProvider, isTransientChatResponse, resolveChatIdleTimeoutMs, isLocalChatEndpoint } from '@nanobot/runtime';
+import { OpenAIChatProvider, isTransientChatResponse, resolveChatIdleTimeoutMs, isLocalChatEndpoint, loadConfig } from '@nanobot/runtime';
 import type { ChatRequest, ChatResponse } from '@nanobot/runtime';
+import { DevelopmentModelRuntime } from '../src/gateway/development-model-runtime.ts';
+import { settingsProviderConnection } from '../src/gateway/settings-provider-metadata.ts';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 export async function pythonReference(input: object): Promise<{ response: ChatResponse; transient?: boolean; argument_json?: string[]; local_endpoints?: boolean[]; content: string[]; thinking: string[]; tools: object[] }> {
   const home = await mkdtemp(join(tmpdir(), 'nanobot-provider-reference-'));
@@ -385,4 +387,102 @@ test('Responses falls back only on API rejection, opens the endpoint circuit, an
       response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'chat fallback' }, finish_reason: 'stop' }] }));
     }
   });
+});
+
+test('registered gateway transport plans match actual Python adapter wire rules on one approved endpoint', { timeout: 30_000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-registered-provider-'));
+  const key = 'SYNTHETIC_REGISTERED_KEY';
+  const messages: ChatRequest['messages'] = [
+    { role: 'system', content: 'synthetic instructions' },
+    { role: 'user', content: 'look up a local fixture' },
+    { role: 'assistant', reasoning_content: 'private thought', tool_calls: [{ id: 'long:synthetic-tool-id', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'long:synthetic-tool-id', content: 'the value' },
+    { role: 'user', content: 'reply in Chinese' },
+  ];
+  const tools: ChatRequest['tools'] = [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }];
+  const cases = [
+    { provider: 'dashscope', model: 'dashscope/qwen3.5-plus', reasoning: 'minimal' },
+    { provider: 'mistral', model: 'mistral/magistral-medium', reasoning: 'high' },
+    { provider: 'gemini', model: 'gemini/gemini-3-pro-preview', reasoning: null },
+    { provider: 'openrouter', model: 'anthropic/claude-sonnet-4-6', reasoning: null },
+    { provider: 'azure_openai', model: 'synthetic-deployment', reasoning: 'high' },
+    { provider: 'openai', model: 'gpt-5-mini', reasoning: 'high', hosted: true },
+  ];
+  try {
+    await stub(async (base, requests) => {
+      const config = await loadConfig(join(directory, 'config.json'), { home: directory, userHome: directory, env: {}, timezone: 'UTC' });
+      const runtime = new DevelopmentModelRuntime({ providerBase: base, apiKey: key, registered: true }, { async chatStream() { throw new Error('legacy transport was selected for a registered adapter'); } });
+      try {
+        for (const [index, entry] of cases.entries()) {
+          const connection = settingsProviderConnection(config, entry.provider)!;
+          const extraBody = entry.hosted ? { tools: [{ type: 'web_search' }, { type: 'web_search_preview' }] } : undefined;
+          Object.assign(connection, { apiBase: base, apiKey: key, extraBody: extraBody ?? null });
+          const defaults = config.data.agents.defaults;
+          defaults.provider = entry.provider;
+          defaults.model = entry.model;
+          defaults.reasoningEffort = entry.reasoning;
+          defaults.maxTokens = 64;
+          const requestTools = entry.hosted ? [...tools, { type: 'function', function: { name: 'web_search', parameters: { type: 'object' } } }] : tools;
+          const request: ChatRequest = { messages, model: entry.model, tools: requestTools, max_tokens: 64, temperature: defaults.temperature, ...(entry.reasoning ? { reasoning_effort: entry.reasoning } : {}) };
+          const source = await pythonReference({ base, request, provider: entry.provider, api_key: key, stream: true, extra_body: extraBody });
+          const progress: object[] = [];
+          const actual = await runtime.resolve(config).model.chatStream(request, { onToolCallDelta: ({ index: _index, arguments_delta: _delta, ...event }) => { progress.push(event); } });
+          assert.deepEqual(progress, source.tools, entry.provider);
+          const expectedRequest = requests[index * 2], actualRequest = requests[index * 2 + 1];
+          assert.equal(source.response.finish_reason, 'stop', `${entry.provider}: ${source.response.content}`);
+          assert.equal(actual.content, source.response.content, entry.provider);
+          assert.equal(actual.finish_reason, source.response.finish_reason, entry.provider);
+          assert.equal(actualRequest.path, expectedRequest.path, entry.provider);
+          assert.deepEqual(actualRequest.body, expectedRequest.body, entry.provider);
+          assert.equal(actualRequest.headers.authorization, expectedRequest.headers.authorization);
+          if (entry.provider === 'openrouter') for (const header of ['http-referer', 'x-openrouter-title', 'x-openrouter-categories']) {
+            assert.equal(actualRequest.headers[header], expectedRequest.headers[header]);
+          }
+        }
+        const connection = settingsProviderConnection(config, 'openai')!;
+        Object.assign(connection, { apiBase: base, apiKey: key, extraHeaders: { 'X-Fixture': 'connection' }, extraQuery: { session: 'initial' }, extraBody: { metadata: { revision: 'before' }, top_p: 0.4 } });
+        const defaults = config.data.agents.defaults;
+        defaults.provider = 'openai';
+        defaults.model = 'synthetic-overrides';
+        defaults.modelPreset = 'Request settings';
+        config.data.modelPresets[defaults.modelPreset] = {
+          model: defaults.model, provider: 'openai', reasoningEffort: null, maxTokens: 64, contextWindowTokens: 20000,
+          supportsImages: false, temperature: 0.25, api: null, codexFastMode: null,
+          extraHeaders: { 'x-fixture': 'preset' }, extraBody: { top_p: 0.6 }, extraQuery: { preset: 'yes' },
+        };
+        const admitted = runtime.resolve(config);
+        (connection.extraBody!.metadata as { revision: string }).revision = 'after';
+        connection.extraQuery!.session = 'next';
+        const call: ChatRequest = { messages: [{ role: 'user', content: 'synthetic' }], model: defaults.model };
+        await admitted.model.chatStream(call);
+        await runtime.resolve(config).model.chatStream(call);
+        const [before, after] = requests.slice(-2);
+        assert.equal(before.path, '/v1/chat/completions?session=initial&preset=yes');
+        assert.equal(after.path, '/v1/chat/completions?session=next&preset=yes');
+        assert.equal(before.headers['x-fixture'], 'preset');
+        assert.deepEqual((before.body as { metadata: unknown }).metadata, { revision: 'before' });
+        assert.deepEqual((after.body as { metadata: unknown }).metadata, { revision: 'after' });
+        assert.equal((after.body as { top_p: number }).top_p, 0.6);
+        const count = requests.length;
+        connection.extraHeaders!.Host = 'unapproved.invalid';
+        assert.throws(() => runtime.resolve(config), /conflicts with the bound transport/);
+        delete connection.extraHeaders!.Host;
+        connection.apiKey = 'UNAPPROVED_ROTATION';
+        assert.throws(() => runtime.resolve(config), /outside the bound/);
+        assert.equal(requests.length, count);
+      } finally { await runtime.close(); }
+    }, (response, body) => {
+      response.setHeader('content-type', 'text/event-stream');
+      const hosted = body.model === 'gpt-5-mini' ? [
+        { type: 'response.output_item.added', item: { type: 'web_search_call', id: 'search-synthetic' } },
+        { type: 'response.output_item.done', item: { type: 'web_search_call', id: 'search-synthetic', action: { query: 'synthetic query', sources: [{ url: 'https://example.invalid/synthetic', title: 'fixture' }] } } },
+      ] : [];
+      const events = 'input' in body ? [
+        ...hosted,
+        { type: 'response.output_text.delta', delta: '合成回复' },
+        { type: 'response.completed', response: { status: 'completed', output: [], usage: { input_tokens: 4, output_tokens: 5, total_tokens: 9 } } },
+      ] : [chunk({ content: '合成回复' }), chunk({}, 'stop')];
+      response.end(events.map(value => `data: ${JSON.stringify(value)}\n\n`).join(''));
+    });
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

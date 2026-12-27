@@ -132,6 +132,40 @@ export function parseResponses(response: ConfigObject): ChatResponse {
   return { content: content || null, reasoning_content: reasoningText(output) || null, finish_reason: refusal ? 'refusal' : finishReason(response), tool_calls: parseChatToolCalls(output.filter(item => item.type === 'function_call').map(toolRequest)), usage };
 }
 
+export function isHostedSearch(tool: unknown): boolean {
+  return object(tool) && /^web_search(?:_|$)/u.test(string(tool.type));
+}
+
+export function managedHostedSearch(body: ConfigObject, includeSources: boolean): void {
+  if (!Array.isArray(body.tools)) return;
+  const hosted = body.tools.find(isHostedSearch);
+  if (!hosted) return;
+  body.tools = body.tools.filter(tool => {
+    if (isHostedSearch(tool)) return tool === hosted;
+    return !object(tool) || tool.type !== 'function' || (object(tool.function) ? tool.function.name : tool.name) !== 'web_search';
+  });
+  if (includeSources) body.include = [...new Set([...(Array.isArray(body.include) ? body.include : []), 'web_search_call.action.sources'])];
+}
+
+function hostedSearchDelta(item: ConfigObject, event: ConfigObject): ChatToolDelta | undefined {
+  if (item.type !== 'web_search_call' || !['response.output_item.added', 'response.output_item.done'].includes(string(event.type))) return;
+  const id = string(item.id ?? item.call_id ?? event.item_id);
+  if (!id) return;
+  const action = object(item.action) ? item.action : {};
+  const queries = Array.isArray(action.queries) ? action.queries.map(query => string(query).trim()).filter(Boolean).slice(0, 4).join('\n') : '';
+  const query = (queries || ['query', 'pattern', 'url'].map(key => string(action[key]).trim()).find(Boolean) || '').slice(0, 1000);
+  const phase = event.type === 'response.output_item.added' ? 'start' : 'end';
+  const sources = records(action.sources).flatMap(source => {
+    const url = string(source.url).trim().slice(0, 2048), title = string(source.title).trim().slice(0, 300);
+    return /^https?:\/\//iu.test(url) ? [{ url, ...(title ? { title } : {}) }] : [];
+  }).slice(0, 8);
+  return {
+    kind: 'hosted_tool', phase, index: typeof event.output_index === 'number' ? event.output_index : 0,
+    call_id: id, name: 'web_search', arguments_delta: '', arguments: query ? { query } : {},
+    result: phase === 'end' ? { status: string(item.status) || 'completed', ...(sources.length ? { sources } : {}) } : null,
+  };
+}
+
 type StreamCallbacks = { content(text: string): Promise<void>; reasoning(text: string): Promise<void>; tool(delta: ChatToolDelta): Promise<void> };
 
 export async function consumeResponses(events: AsyncIterable<ConfigObject>, callbacks: StreamCallbacks): Promise<ChatResponse> {
@@ -147,6 +181,8 @@ export async function consumeResponses(events: AsyncIterable<ConfigObject>, call
   for await (const event of events) {
     const item = object(event.item) ? event.item : {}, delta = string(event.delta);
     const id = string(event.call_id ?? item.call_id) || ids.get(string(event.item_id)) || '';
+    const hosted = hostedSearchDelta(item, event);
+    if (hosted) await callbacks.tool(hosted);
     switch (event.type) {
       case 'response.output_text.delta':
         await appendText(delta);

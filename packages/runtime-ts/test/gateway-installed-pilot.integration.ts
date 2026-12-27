@@ -79,7 +79,7 @@ test('public installed production Chrome and TUI share one execution, recover di
     void (async () => {
       let body = '';
       for await (const bytes of request) body += bytes;
-      const parsed = JSON.parse(body), responses = request.url === '/v1/responses';
+      const parsed = JSON.parse(body), responses = request.url === '/v1/openai/v1/responses';
       assert.match(JSON.stringify(responses ? parsed.input : parsed.messages), /synthetic public browser input/);
       assert.equal(request.headers.authorization, 'Bearer SYNTHETIC_PUBLIC_KEY');
       providerPaths.push(request.url!); calls++;
@@ -125,15 +125,20 @@ test('public installed production Chrome and TUI share one execution, recover di
   const beforeSettings = await (await fetch(url + '/api/settings', { headers: { Authorization: 'Bearer ' + editAuth.api_token } })).json();
   const edit = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + editAuth.token);
   await once(edit, 'open');
-  const editFrame = new Promise<ConfigObject>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('installed protocol settings timed out')), 5000);
-    edit.on('message', bytes => {
-      const frame = JSON.parse(bytes.toString());
-      if (frame.request_id === 'installed:responses') { clearTimeout(timeout); resolve(frame); }
+  async function settingsEdit(requestId: string, action: string, payload: ConfigObject): Promise<ConfigObject> {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => { edit.off('message', receive); reject(new Error('installed protocol settings timed out')); }, 5000);
+      function receive(bytes: { toString(): string }) {
+        const frame = JSON.parse(bytes.toString());
+        if (frame.request_id === requestId) { clearTimeout(timeout); edit.off('message', receive); resolve(frame); }
+      }
+      edit.on('message', receive);
+      edit.send(JSON.stringify({ type: 'webui_request', request_id: requestId, action, payload }));
     });
-  });
-  edit.send(JSON.stringify({ type: 'webui_request', request_id: 'installed:responses', action: 'settings.agent.update', payload: { api: { supported_apis: ['responses'], preferred_api: 'responses' } } }));
-  const updated = await editFrame;
+  }
+  const connectionUpdate = await settingsEdit('installed:azure-connection', 'settings.provider.update', { provider: 'azure_openai', api_base: `http://127.0.0.1:${address.port}/v1`, api_key: 'SYNTHETIC_PUBLIC_KEY' });
+  assert.equal(connectionUpdate.ok, true, JSON.stringify(connectionUpdate.error));
+  const updated = await settingsEdit('installed:responses', 'settings.agent.update', { provider: 'azure_openai', api: { supported_apis: ['responses'], preferred_api: 'responses' } });
   assert.equal(updated.ok, true, JSON.stringify(updated.error));
   assert.deepEqual((updated.result as ConfigObject).restart_required_sections, beforeSettings.restart_required_sections);
   assert.deepEqual(((updated.result as ConfigObject).agent as ConfigObject).api, { supported_apis: ['responses'], preferred_api: 'responses' });
@@ -152,7 +157,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   assert.equal((await fetch(String(connection.url) + '/api/remote-instances', { headers: { Authorization: 'Bearer ' + remoteBoot.api_token } })).status, 403);
   const remoteBrowser = browserDriver({ url: connection.url, secret: connection.secret, browserRoot: join(directory, 'remote-browser'), remote: true }); t.after(() => remoteBrowser.child.exitCode === null && process.kill(-remoteBrowser.child.pid!, 'SIGTERM')); const remoteResult = await remoteBrowser.next(); assert.equal(remoteResult.productionAssets, true); await remoteBrowser.done(); assert.equal(calls, 2);
   const remoteTui = driver(clientPython, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), { executable: join(clientInstallation, 'nanobot-tui'), root: join(directory, 'remote-tui'), url: connection.url, secret: connection.secret, version, chat: remoteResult.chat, workspace: join(directory, 'pilot/workspace') }); t.after(() => remoteTui.child.kill('SIGTERM')); await remoteTui.next(); assert.equal((await remoteTui.next()).tui, true); await remoteTui.done(); assert.equal(calls, 2);
-  assert.deepEqual(providerPaths, ['/v1/chat/completions', '/v1/responses']);
+  assert.deepEqual(providerPaths, ['/v1/chat/completions', '/v1/openai/v1/responses']);
   remote.child.stdin.end('{}\n'); await remote.done(); await stop(backend.child);
   await rm(directory, { recursive: true, force: true });
   t.diagnostic('Real installed public production Chrome and compiled TUI, two clients/one execution, missed-stream recovery, real Node restart and old credential/identity rejection; real unprivileged synthetic SSH/profile/data proxy with local installed executable assets and both clients, remote credential-manager refusal, no internal WebUI bridge');
