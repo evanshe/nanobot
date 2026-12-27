@@ -1,9 +1,11 @@
+import type { GatewayProviderOAuth } from './provider-oauth.ts';
 import { ScopedHttpClient } from '../execution/http.ts';
 import type { Configuration } from '../config/index.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import { object } from '../config/decoder.ts';
 import { stripPythonWhitespace } from '../agent/skills.ts';
 import { resolveEnvRefs } from '../config/index.ts';
+import { automaticResponsesApi as resolveCatalogProtocol } from './settings-model-api.ts';
 import { resolveSettingsProvider } from './settings-providers.ts';
 import { settingsProviderSpec } from './settings-provider-metadata.ts';
 import type { SettingsProviderSpec, SettingsOAuthStatus } from './settings-provider-metadata.ts';
@@ -57,8 +59,9 @@ async function load(client: ScopedHttpClient, url: URL, headers: Record<string, 
 }
 /** Advisory catalogs; only constructor-issued endpoint authority permits direct discovery requests. */
 export class GatewayProviderModels {
+  readonly #oauth?: GatewayProviderOAuth;
   readonly #client = new ScopedHttpClient(); readonly #bases: ReadonlySet<string>; readonly #environment: Readonly<Record<string, string | undefined>>; readonly #pending = new Map<Promise<ConfigObject>, AbortController>(); #closed = false;
-  constructor(options: { bases?: readonly string[]; environment: Readonly<Record<string, string | undefined>> }) { if ((options.bases?.length ?? 0) > 32) throw new TypeError('at most thirty-two approved model catalog endpoints are allowed'); this.#bases = new Set((options.bases ?? []).map(approvedBase)); this.#environment = Object.freeze({ ...options.environment }); }
+  constructor(options: { oauth?: GatewayProviderOAuth; bases?: readonly string[]; environment: Readonly<Record<string, string | undefined>> }) { if ((options.bases?.length ?? 0) > 32) throw new TypeError('at most thirty-two approved model catalog endpoints are allowed'); this.#bases = new Set((options.bases ?? []).map(approvedBase)); this.#environment = Object.freeze({ ...options.environment }); this.#oauth = options.oauth; }
   read(config: Configuration, query: URLSearchParams, external?: AbortSignal, oauthStatus?: (spec: SettingsProviderSpec) => SettingsOAuthStatus): Promise<ConfigObject> {
     if (this.#closed) return Promise.reject(new GatewayReadError(503, 'model catalog owner is closing')); if (this.#pending.size >= 4) return Promise.reject(new GatewayReadError(503, 'too many model catalog requests'));
     query = new URLSearchParams(query);
@@ -73,8 +76,44 @@ export class GatewayProviderModels {
     if (kind === 'unsupported') return { ...base, status: 'unsupported', message: 'Model list is not available for this provider. Type a model ID manually.' };
     if (kind === 'builtin') { const models = spec.builtin_models.map(model => ({ id: model.id, label: model.label || null, description: model.description || null, owned_by: spec.label, context_window: model.context_window })); return { ...base, status: 'available', models, model_count: models.length }; }
     if (kind === 'hybrid') {
-      // No online OAuth adapter is composed in this process. Its own cache has never been populated;
-      // preserve Source's supported advisory fallback instead of fabricating a remote/cache result.
+      const oauth = this.#oauth;
+      if (oauth?.has(spec.name) && oauthStatus?.(spec).configured) {
+        try {
+          const refresh = ['1', 'true'].includes(query.get('refresh') ?? '');
+          const discovered = await oauth.catalog(spec.name, signal, refresh);
+          const rowsWithMetadata = discovered.value.flatMap(item => {
+            const id = spec.name === 'openai_codex' ? item.slug ?? item.id : item.id ?? item.slug ?? item.name;
+            if (typeof id !== 'string' || !id) return [];
+            if (spec.name === 'github_copilot') {
+              if (item.model_picker_enabled !== true || object(item.policy) && item.policy.state === 'disabled') return [];
+              if (Array.isArray(item.supported_endpoints) && !item.supported_endpoints.some(value => value === '/responses' || value === '/chat/completions')) return [];
+            }
+            if (spec.name === 'openai_codex' && ['hide', 'none'].includes(String(item.visibility))) return [];
+            const capabilities = object(item.capabilities) ? item.capabilities : {};
+            const limits = object(capabilities.limits) ? capabilities.limits : {};
+            const supports = object(capabilities.supports) ? capabilities.supports : {};
+            const prefix = spec.name.replaceAll('_', '-');
+            const key = id.startsWith(prefix + '/') ? id : prefix + '/' + id;
+            return [{
+              ...item, id: key, display_name: item.display_name ?? item.title ?? item.label ?? item.name,
+              context_window: item.context_window ?? limits.max_context_window_tokens ?? null,
+              owned_by: item.owned_by ?? spec.label,
+              effort: item.effort ?? {
+                supported_levels: Array.isArray(item.supported_reasoning_levels)
+                  ? item.supported_reasoning_levels.map(level => object(level) ? level.effort ?? null : level)
+                  : item.reasoning_efforts ?? supports.reasoning_effort ?? null,
+              },
+            }];
+          });
+          const models = rows({ data: rowsWithMetadata }, spec).map(model => {
+            if (spec.name !== 'github_copilot') return model;
+            const automatic = resolveCatalogProtocol(spec, connection, String(model.id), null), declared = oauth.copilotModelApi(String(model.id), automatic);
+            const apis = declared?.api === 'responses' ? ['responses', ...(declared.fallbackToChat ? ['chat_completions'] : [])] : ['chat_completions'];
+            return declared ? { ...model, api: { supported_apis: apis, preferred_api: declared.api } } : model;
+          });
+          if (models.length) return { ...base, status: 'available', source: discovered.source, models, model_count: models.length };
+        } catch (error) { if (signal.aborted) throw error; }
+      }
       const models = spec.builtin_models.map(model => ({ id: model.id, label: model.label || null, description: model.description || null, owned_by: model.owned_by || spec.label, context_window: model.context_window, reasoning_efforts: Array.isArray(model.reasoning_efforts) ? [...model.reasoning_efforts] : [], supports_backend_search: model.supports_backend_search === true, ...(object(model.api) ? { api: { supported_apis: model.api.supported_apis, preferred_api: model.api.preferred_api } } : {}) }));
       return { ...base, status: 'available', source: 'fallback', error_kind: oauthStatus?.(spec).configured ? 'unavailable' : 'auth_required', models, model_count: models.length, message: 'Could not load the online model list; showing built-in fallback models.' };
     }

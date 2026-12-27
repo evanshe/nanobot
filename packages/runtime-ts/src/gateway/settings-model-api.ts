@@ -18,7 +18,7 @@ function matches(responses: SettingsResponses, model: string, base?: string): bo
   return models.some(name => lower === name.toLowerCase() || lower.endsWith('/' + name.toLowerCase())) || responses.model_prefixes.some(prefix => wire.startsWith(prefix.toLowerCase()));
 }
 /** Preview only: no provider client, account lookup, model discovery or circuit-breaker access. */
-export function settingsModelApi(input: Configuration, query: URLSearchParams, environment: Readonly<Record<string, string | undefined>>): ConfigObject {
+export function settingsModelApi(input: Configuration, query: URLSearchParams, environment: Readonly<Record<string, string | undefined>>, copilot?: (model: string, automatic: 'responses' | 'chat_completions') => { api: string } | undefined): ConfigObject {
   const model = stripPythonWhitespace(query.get('model') || ''), provider = stripPythonWhitespace(query.get('provider') || 'auto'), reasoning = stripPythonWhitespace(query.get('reasoning_effort') || '') || null;
   if (!model) throw new GatewayReadError(400, 'model is required');
   if (model.length > 4096 || provider.length > 256 || (reasoning?.length ?? 0) > 256) throw new GatewayReadError(413, 'model API query is too large');
@@ -45,7 +45,8 @@ export function settingsModelApi(input: Configuration, query: URLSearchParams, e
   const result = (api: string): ConfigObject => ({ provider: route.name, api });
   if (declared?.preferredApi) return result(declared.preferredApi);
   if (spec.request_apis.length === 1) return result(spec.request_apis[0]);
-  return result(automaticResponsesApi(spec, connection, model, reasoning));
+  const automatic = automaticResponsesApi(spec, connection, model, reasoning);
+  return result(spec.name === 'github_copilot' ? copilot?.(model, automatic)?.api ?? automatic : automatic);
 }
 
 /** Shared automatic Chat/Responses routing for metadata and admitted transports. */

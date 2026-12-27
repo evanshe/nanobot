@@ -12,7 +12,7 @@ import stat
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
 
 from nanobot import __version__
@@ -23,18 +23,24 @@ class ProviderBinding(TypedDict):
     apiKey: str
 
 
+class OAuthBinding(TypedDict):
+    provider: str
+    mockOrigin: NotRequired[str]
+
+
 class PilotServices(TypedDict):
     providers: list[ProviderBinding]
     httpOrigins: list[str]
+    oauthProviders: NotRequired[list[OAuthBinding]]
 
 
-def read_services(path: Path) -> PilotServices:
+def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
     raw: object = json.loads(path.read_text())
     if not isinstance(raw, dict):
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) != {"providers", "httpOrigins"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -56,7 +62,38 @@ def read_services(path: Path) -> PilotServices:
         raise ValueError("Invalid bounded service registry")
     if len({(row["providerBase"], row["apiKey"]) for row in bindings}) != len(bindings):
         raise ValueError("Duplicate explicit provider binding")
-    return {"providers": bindings, "httpOrigins": allowed}
+    result: PilotServices = {"providers": bindings, "httpOrigins": allowed}
+    if "oauthProviders" in data:
+        accounts = data["oauthProviders"]
+        if not isinstance(accounts, list):
+            raise ValueError("Invalid OAuth provider registry")
+        raw_grants = cast(list[object], accounts)
+        if len(raw_grants) > 3:
+            raise ValueError("Invalid OAuth provider registry")
+        grants: list[OAuthBinding] = []
+        seen: set[str] = set()
+        for item in raw_grants:
+            if not isinstance(item, dict):
+                raise ValueError("Invalid OAuth provider grant")
+            grant = cast(dict[str, object], item)
+            provider = grant.get("provider")
+            if (not isinstance(provider, str) or provider not in {"openai_codex", "github_copilot", "xai_grok"}
+                    or provider in seen or set(grant) - {"provider", "mockOrigin"}):
+                raise ValueError("Invalid OAuth provider grant")
+            seen.add(provider)
+            binding: OAuthBinding = {"provider": provider}
+            if "mockOrigin" in grant:
+                origin = grant["mockOrigin"]
+                if not synthetic or not isinstance(origin, str):
+                    raise ValueError("OAuth fixture origins require a synthetic profile")
+                _service_url(origin, origin_only=True)
+                url = urlsplit(origin)
+                if url.scheme != "http" or url.port is None:
+                    raise ValueError("OAuth fixtures require explicit loopback HTTP ports")
+                binding["mockOrigin"] = origin.rstrip("/")
+            grants.append(binding)
+        result["oauthProviders"] = grants
+    return result
 
 
 def _service_url(value: str, *, origin_only: bool = False) -> None:
@@ -194,7 +231,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
     services_path = _absolute(services_path)
     if not stat.S_ISREG(services_path.lstat().st_mode) or services_path.stat().st_size > 1024 * 1024 or services_path.stat().st_nlink != 1 or services_path.stat().st_mode & 0o077:
         raise ValueError("Explicit service registry must be a private regular file")
-    services = read_services(services_path)
+    services = read_services(services_path, synthetic=provenance == "synthetic-fixture")
     if not model.strip() or any(char in model for char in "\r\n\0"):
         raise ValueError("An explicit active Chat Completions model is required")
     destination.parent.mkdir(parents=True, exist_ok=True)

@@ -24,6 +24,7 @@ export type ChatProviderOptions = {
   extraBody?: ConfigObject; extraQuery?: Record<string, string>; idleTimeoutMs?: number; requestTimeoutMs?: number;
   disableRedirects?: boolean; responses?: { fallbackToChat: boolean; reasoningReplay?: 'plaintext' | 'encrypted'; reasoningNone?: boolean };
   modelPrefix?: boolean | string[]; compatibility?: ChatCompatibility; azure?: boolean;
+  oauth?: 'openai_codex' | 'github_copilot' | 'xai_grok'; automaticAccountApi?: boolean; codexFastMode?: boolean | 'ultrafast';
   openCodeAffinity?: boolean; native?: 'anthropic' | 'bedrock'; reasoningOwner?: string;
 
 
@@ -108,6 +109,9 @@ function mergeBody(base: ConfigObject, extra: ConfigObject): ConfigObject {
   const out = structuredClone(base);
   for (const [key, value] of Object.entries(extra)) out[key] = key === 'tools' && Array.isArray(out[key]) && Array.isArray(value) ? [...out[key], ...value] : object(out[key]) && object(value) ? mergeBody(out[key], value) : structuredClone(value);
   return out;
+}
+function affinityKey(session: string): string {
+  return createHash('sha256').update(session).digest('hex');
 }
 export class OpenAIChatProvider {
   readonly #options: ChatProviderOptions;
@@ -200,6 +204,15 @@ export class OpenAIChatProvider {
     if (this.#options.native === 'bedrock') {
       headers.set('accept', path.endsWith('/converse-stream') ? 'application/vnd.amazon.eventstream' : 'application/json');
       headers.delete('x-session-affinity');
+    }
+    if (this.#options.oauth === 'openai_codex' && sessionKey) headers.set('session-id', affinityKey(sessionKey));
+    if (this.#options.oauth === 'xai_grok') {
+      const conversation = randomUUID();
+      headers.set('x-grok-model-override', String(body.model));
+      headers.set('x-grok-conv-id', conversation);
+      headers.set('x-grok-session-id', conversation);
+      headers.set('x-grok-req-id', randomUUID());
+      headers.set('x-grok-agent-id', randomUUID());
     }
     if (this.#options.openCodeAffinity) headers.set('x-opencode-session', sessionKey ? createHash('sha256').update(sessionKey).digest('hex') : this.#affinity);
     for (const [name, value] of Object.entries(this.#options.extraHeaders ?? {})) headers.set(name, value);
@@ -297,16 +310,43 @@ export class OpenAIChatProvider {
     const consumer = protocol === 'anthropic' ? consumeAnthropic : consumeBedrock;
     try {
       return await consumer(events(), {
-        content: text => this.#emit(callbacks.onContentDelta, text, controller),
-        reasoning: text => this.#emit(callbacks.onThinkingDelta, text, controller),
-        tool: delta => this.#emit(callbacks.onToolCallDelta, delta, controller),
+        content: text => this.#emit(callbacks?.onContentDelta, text, controller),
+        reasoning: text => this.#emit(callbacks?.onThinkingDelta, text, controller),
+        tool: delta => this.#emit(callbacks?.onToolCallDelta, delta, controller),
       }, owner);
     } finally { await iterator.return(undefined); }
   }
   async #responses(request: ChatRequest, model: string, options: NonNullable<ChatProviderOptions['responses']>, callbacks: ChatCallbacks | undefined, controller: AbortController): Promise<ChatResponse> {
-    const timeout = callbacks ? this.#options.idleTimeoutMs ?? resolveChatIdleTimeoutMs() : this.#requestTimeout();
+    const stream = Boolean(callbacks || this.#options.oauth === 'openai_codex' || this.#options.oauth === 'xai_grok');
+    const timeout = stream ? this.#options.idleTimeoutMs ?? resolveChatIdleTimeoutMs() : this.#requestTimeout();
     const prepared = responsesBody(request, this.#options.azure ? messagesForWire(request.messages, model, undefined, false) : messagesForWire(request.messages, model, this.#options.compatibility), model, { ...options, temperature: this.#temperature(model, request.reasoning_effort) });
+    const account = this.#options.oauth;
+    if (account === 'openai_codex' || account === 'xai_grok') {
+      prepared.instructions ||= '';
+      prepared.include = ['reasoning.encrypted_content'];
+      prepared.tool_choice ??= 'auto';
+      prepared.parallel_tool_calls = true;
+      const effort = request.reasoning_effort;
+      prepared.reasoning = effort?.toLowerCase() === 'none' && account === 'openai_codex' ? { effort: 'none' } : { summary: account === 'openai_codex' ? 'auto' : 'concise', ...(effort && effort.toLowerCase() !== 'none' ? { effort } : {}) };
+      if (account === 'openai_codex') {
+        delete prepared.temperature; delete prepared.max_output_tokens;
+        prepared.text = { verbosity: 'medium' };
+        if (request.sessionKey) prepared.prompt_cache_key = affinityKey(request.sessionKey);
+      } else {
+        prepared.stream_tool_calls = true;
+        prepared.tools ??= [];
+        prepared.temperature = request.temperature ?? 0.7;
+      }
+    }
     const body = mergeBody(prepared, this.#options.extraBody ?? {});
+    if (account === 'openai_codex') {
+      if (this.#options.codexFastMode === false) delete body.service_tier;
+      else if (this.#options.codexFastMode !== undefined) body.service_tier = this.#options.codexFastMode === true ? 'priority' : 'ultrafast';
+    }
+    if (account === 'xai_grok' && Array.isArray(body.tools) && body.tools.some(tool => object(tool) && tool.type === 'x_search')) {
+      body.tools = body.tools.filter(tool => !object(tool) || tool.type !== 'function' || tool.name !== 'x_search');
+      body.max_turns ??= 5;
+    }
     const include = this.#options.extraBody?.include;
     if (Array.isArray(prepared.include) && Array.isArray(include)) {
       const values: Json[] = [];
@@ -314,9 +354,9 @@ export class OpenAIChatProvider {
       body.include = values;
     }
     managedHostedSearch(body, this.#options.compatibility?.name === 'openai');
-    body.stream = Boolean(callbacks);
+    body.stream = stream;
     const response = await this.#step(this.#post(this.#options.azure ? 'openai/v1/responses' : 'responses', body, controller.signal, request.sessionKey), controller, timeout);
-    if (!callbacks) {
+    if (!stream) {
       const payload: unknown = await this.#step(response.json(), controller, timeout);
       if (!object(payload)) throw new TypeError('Responses API response must be an object');
       return parseResponses(payload);
@@ -328,9 +368,9 @@ export class OpenAIChatProvider {
     }
     try {
       return await consumeResponses(events(() => this.#step(iterator.next(), controller, timeout)), {
-        content: text => this.#emit(callbacks.onContentDelta, text, controller),
-        reasoning: text => this.#emit(callbacks.onThinkingDelta, text, controller),
-        tool: delta => this.#emit(callbacks.onToolCallDelta, delta, controller),
+        content: text => this.#emit(callbacks?.onContentDelta, text, controller),
+        reasoning: text => this.#emit(callbacks?.onThinkingDelta, text, controller),
+        tool: delta => this.#emit(callbacks?.onToolCallDelta, delta, controller),
       });
     } finally { await iterator.return(undefined); }
   }

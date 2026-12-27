@@ -4,7 +4,7 @@ import { object } from '../config/decoder.ts';
 import { readScopedLocalBytes } from './settings-local-json.ts';
 import { unavailableSettingsOAuth } from './settings-provider-metadata.ts';
 import type { SettingsOAuthStatus, SettingsProviderSpec } from './settings-provider-metadata.ts';
-const files = { openai_codex: 'codex.json', github_copilot: 'github-copilot.json', xai_grok: 'xai.json' } as const;
+import { oauthFiles as files } from './oauth-contract.ts';
 export type GatewayOAuthMetadataOptions = { available: readonly (keyof typeof files)[] };
 /** Launch-owned availability and instance-local credentials. Never imports, refreshes or discovers host tokens. */
 export class GatewayOAuthMetadata {

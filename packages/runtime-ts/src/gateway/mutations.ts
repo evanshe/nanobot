@@ -52,7 +52,13 @@ export class GatewayMutations {
       const task = Promise.resolve().then(async (): Promise<ConfigObject> => {
         try {
           if (action.startsWith('remote.')) { if (authority.localResources !== true) throw new GatewayReadError(403, 'remote_connections_local_only'); if (!this.#localResources) throw new GatewayReadError(503, 'local_resource_unavailable'); return { event: 'webui_response', request_id: request, ok: true, result: await this.#localResources.call(action.slice('remote.'.length), payload) }; }
-          const required = mutationExecutionCapability(action, payload); if (required) throw new GatewayReadError(501, `unsupported capability: ${required}`);
+          const required = mutationExecutionCapability(action, payload);
+          if (required === 'webui.provider-oauth.v1' && this.#settings?.oauthSupported) {
+            const operation = action.slice('settings.provider.oauth_'.length) as 'login' | 'complete' | 'logout';
+            const result = await this.#admission.withActivity(() => this.#settings!.providerOAuth(operation, payload, authority.localBrowser === true));
+            return { event: 'webui_response', request_id: request, ok: true, result };
+          }
+          if (required) throw new GatewayReadError(501, `unsupported capability: ${required}`);
           const rename = action === 'settings.model_configuration.update' && (Object.hasOwn(payload, 'new_name') || Object.hasOwn(payload, 'newName')) && stripPythonWhitespace(settingsModelScalar(payload.new_name ?? payload.newName, 'new_name')) !== stripPythonWhitespace(settingsModelScalar(payload.name ?? null, 'name'));
           if (rename) { if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable'); try { return await this.#admission.withPausedIfIdle(() => false, async () => ({ event: 'webui_response', request_id: request, ok: true, result: await this.#settings!.updateModel(payload) })); } catch (error) { if (error instanceof RuntimeBusyError) throw new GatewayReadError(409, error.message); throw error; } }
           return await this.#admission.withActivity(async () => {

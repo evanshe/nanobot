@@ -47,7 +47,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   if (!Number.isFinite(ttl) || ttl <= 0) throw new RangeError('invalid credential lifetime');
   const credentials = new GatewayCredentials({ maximum: options.maximumTokens });
   // Development compositions remain incomplete; package version alone never grants core.
-  const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: options.pilot ? ['webui.core.v1', 'webui.attachments.binary.v1'] : [] } };
+  const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: options.pilot ? ['webui.core.v1', 'webui.attachments.binary.v1', ...(options.settings?.oauthSupported ? ['webui.provider-oauth.v1'] : [])] : [] } };
   await options.localResources?.bindGateway(credentials.gatewayId);
   let url = '', closing = false;
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
