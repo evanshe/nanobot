@@ -7,9 +7,9 @@ import { ChatToolAccumulator, chatUsage, parseChatToolCalls, replayChatArguments
 import type { ChatToolCall, ChatToolDelta, ChatUsage } from './values.ts';
 import { ProviderProxy } from './proxy.ts';
 import { ResponsesWebSocketPool } from './responses-websocket.ts';
-import { captureResponsesState, responsesContinuation } from './responses-state.ts';
+import { captureResponsesState, prepareResponsesCompaction, responsesContinuation } from './responses-state.ts';
 import type { ProviderConversationState, ResponsesCapture } from './responses-state.ts';
-import { consumeResponses, managedHostedSearch, parseResponses, responsesBody, unsupportedResponses } from './responses.ts';
+import { consumeResponses, managedHostedSearch, parseResponses, responsesBody, responsesCompactionFeatures, unsupportedResponses } from './responses.ts';
 import { compatibleToolId, configureChatBody, prepareCompatibleMessage, providerModelKey } from './chat-compatibility.ts';
 import type { ChatCompatibility } from './chat-compatibility.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -375,8 +375,9 @@ export class OpenAIChatProvider {
     managedHostedSearch(body, this.#options.compatibility?.name === 'openai');
     body.stream = stream;
     const maxOutput = Math.max(1, request.max_tokens ?? 4096), context = request.contextWindowTokens;
-    if (this.#options.nativeCompaction && !this.#compactionDisabled && context && !body.context_management) {
-      body.context_management = [{ type: 'compaction', compact_threshold: Math.min(Math.max(1, Math.floor(context * 0.9)), Math.max(1, context - maxOutput)) }];
+    const threshold = context && context > 0 ? Math.min(Math.max(1, Math.floor(context * 0.9)), Math.max(1, context - maxOutput)) : undefined;
+    if (this.#options.nativeCompaction && !this.#compactionDisabled && threshold && !body.context_management) {
+      body.context_management = [{ type: 'compaction', compact_threshold: threshold }];
     }
     const continuation = responsesContinuation(body, request.providerState, this.#options.responsesOwner, request.sessionKey);
     if (continuation.replayed && model.toLowerCase().includes('gpt-5.6')) {
@@ -388,13 +389,15 @@ export class OpenAIChatProvider {
       reasoning: (text: string) => this.#emit(callbacks?.onThinkingDelta, text, controller),
       tool: (delta: ChatToolDelta) => this.#emit(callbacks?.onToolCallDelta, delta, controller),
     };
-    const post = async () => {
+    const mute = async () => {};
+    const post = async (wire: ConfigObject, compacting = false) => {
+      const streamHandlers = compacting ? { content: mute, reasoning: mute, tool: mute } : handlers;
       const path = this.#options.azure ? 'openai/v1/responses' : 'responses';
       if (request.sessionKey && this.#websocket) {
-        const connected = await this.#websocket.request(this.#url(path).href, this.#headers(path, body, request.sessionKey), request.sessionKey, body, handlers, controller.signal, timeout);
+        const connected = await this.#websocket.request(this.#url(path).href, this.#headers(path, wire, request.sessionKey), request.sessionKey, wire, streamHandlers, controller.signal, timeout);
         if (connected) return connected;
       }
-      const response = await this.#step(this.#post(path, body, controller.signal, request.sessionKey), controller, timeout);
+      const response = await this.#step(this.#post(path, wire, controller.signal, request.sessionKey), controller, timeout);
       if (!stream) {
         const payload: unknown = await this.#step(response.json(), controller, timeout);
         if (!object(payload)) throw new TypeError('Responses API response must be an object');
@@ -403,25 +406,58 @@ export class OpenAIChatProvider {
       if (!response.body) throw new ChatTransportError('Responses stream has no body', { kind: 'connection' });
       const capture: ResponsesCapture = { items: new Map() }, iterator = sseJson(response.body, true);
       async function* events(next: () => Promise<IteratorResult<ConfigObject>>) {
-        while (true) { const result = await next(); if (result.done) return; started = true; yield result.value; }
+        while (true) { const result = await next(); if (result.done) return; if (!compacting) started = true; yield result.value; }
       }
       try {
-        const result = await consumeResponses(events(() => this.#step(iterator.next(), controller, timeout)), handlers, capture);
+        const result = await consumeResponses(events(() => this.#step(iterator.next(), controller, timeout)), streamHandlers, capture);
         return { result, capture };
       } finally { await iterator.return(undefined); }
     };
+    let extraRequests = 0, compactedUsage: ChatUsage | null = null;
+    if (account === 'openai_codex' && this.#options.nativeCompaction && !this.#compactionDisabled && continuation.replayed && request.providerState && threshold) {
+      const compact = prepareResponsesCompaction(body, request.providerState, threshold);
+      if (compact) {
+        extraRequests++;
+        try {
+          const result = await post(compact.request, true);
+          const resumed = compact.resume(result.capture);
+          compactedUsage = result.result.usage;
+          if (resumed) body.input = resumed;
+        } catch (error) {
+          controller.signal.throwIfAborted();
+          if (unsupportedResponses(error, responsesCompactionFeatures)) {
+            this.#compactionDisabled = true;
+            delete body.context_management;
+          } else if (error instanceof ChatTransportError && error.shouldRetry === false) {
+            throw error;
+          }
+        }
+      }
+    }
     let complete;
-    try { complete = await post(); }
+    try { complete = await post(body); }
     catch (error) {
-      if (started || error instanceof ChatTransportError && error.shouldRetry === false || !body.context_management || !unsupportedResponses(error, ['context_management', 'compact_threshold', 'compaction'])) throw error;
+      if (started || error instanceof ChatTransportError && error.shouldRetry === false || !body.context_management || !unsupportedResponses(error, responsesCompactionFeatures)) throw error;
       this.#compactionDisabled = true;
       delete body.context_management;
-      complete = await post();
-      complete.result.request_count = (complete.result.request_count ?? 1) + 1;
-      if (complete.result.usage) complete.result.usage.request_count++;
+      complete = await post(body);
+      extraRequests++;
     }
     const state = captureResponsesState(complete.result, complete.capture, body, continuation.canonical, this.#options.responsesOwner, request.sessionKey);
     if (state) complete.result.providerState = state;
+    if (extraRequests) {
+      complete.result.request_count = (complete.result.request_count ?? 1) + extraRequests;
+      const usage = complete.result.usage;
+      if (usage) {
+        usage.request_count += extraRequests;
+        if (compactedUsage) {
+          for (const field of ['input_tokens', 'output_tokens', 'total_tokens', 'reported_tokens'] as const) usage[field] += compactedUsage[field];
+          for (const field of ['cache_read_tokens', 'cache_write_tokens'] as const) {
+            if (compactedUsage[field] !== null) usage[field] = (usage[field] ?? 0) + compactedUsage[field];
+          }
+        }
+      }
+    }
     return complete.result;
   }
   async #stream(request: ChatRequest, callbacks: ChatCallbacks, controller: AbortController): Promise<ChatResponse> {

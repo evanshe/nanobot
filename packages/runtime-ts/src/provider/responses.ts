@@ -255,6 +255,7 @@ export async function consumeResponses(events: AsyncIterable<ConfigObject>, call
   throw new ChatTransportError('Model stream ended before a terminal response event was received', { kind: 'connection' });
 }
 
+export const responsesCompactionFeatures = ['context_management', 'compact_threshold', 'compaction_trigger', 'compaction'] as const;
 const responsesFeatures = ['responses', 'response api', 'responses api', 'responses endpoint', 'max_output_tokens', 'instructions', 'previous_response_id', 'input_image'];
 
 export function unsupportedResponses(error: unknown, features: readonly string[] = responsesFeatures): boolean {

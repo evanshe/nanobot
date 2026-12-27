@@ -69,6 +69,36 @@ function materialize(item: ConfigObject): ConfigObject {
   return wire;
 }
 
+export function prepareResponsesCompaction(body: ConfigObject, state: ProviderConversationState, threshold: number): { request: ConfigObject; resume(capture: ResponsesCapture): ConfigObject[] | undefined } | undefined {
+  const tokens = state.payload.context_tokens;
+  if (typeof tokens !== 'number' || tokens < threshold) return;
+  const previous = responseItems(state.payload.replay_items);
+  const pending = responseItems(body.input).slice(previous.length);
+  const outstanding = new Set(pending.filter(item => item.type === 'function_call_output').map(item => item.call_id));
+  const history: ConfigObject[] = [], calls: ConfigObject[] = [];
+  for (const item of previous) {
+    if (item.type === 'function_call' && outstanding.has(item.call_id)) calls.push(item);
+    else history.push(item);
+  }
+  const request = { ...body, input: [...history, { type: 'compaction_trigger' }] };
+  return { request, resume(capture) {
+    if (!capture.completed || capture.completed.status && capture.completed.status !== 'completed') return;
+    const compacted = snapshotCapture(capture).at(-1);
+    if (!compacted || !compaction.has(String(compacted.type)) || typeof compacted.encrypted_content !== 'string' || !compacted.encrypted_content) return;
+    const retained: ConfigObject[] = [];
+    let remaining = 256_000;
+    for (const item of history.toReversed()) {
+      if (item.type !== undefined && item.type !== 'message' || !['user', 'developer', 'system'].includes(String(item.role))) continue;
+      const size = [...JSON.stringify(item)].length;
+      if (size > remaining && retained.length) continue;
+      retained.push(item);
+      remaining -= size;
+      if (remaining <= 0) break;
+    }
+    return [...retained.reverse(), materialize(compacted), ...calls, ...pending];
+  } };
+}
+
 export function retainedResponsesInput(input: readonly ConfigObject[], output: readonly ConfigObject[]): ConfigObject[] {
   const usable = output.filter(item => replayable.has(String(item.type))).map(materialize);
   const boundary = usable.findLastIndex(item => compaction.has(String(item.type)));
@@ -91,7 +121,7 @@ export function captureResponsesState(response: ChatResponse, capture: Responses
     payload: {
       session: responseFingerprint(session), instructions: responseFingerprint(body.instructions ?? null),
       input_count: prefix.length, input_fingerprint: responseInputFingerprint(prefix),
-      replay_items: retained, context_tokens: response.usage?.context_tokens ?? null,
+      replay_items: retained, context_tokens: response.usage?.total_tokens ?? null,
     },
   };
 }

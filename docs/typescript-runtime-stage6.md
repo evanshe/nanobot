@@ -34,6 +34,8 @@ Responses execution records a private continuation only after a terminal complet
 
 Codex can reuse a WebSocket for the same authenticated session and matching request properties. If the server explicitly invalidates the preceding response ID, the runtime reopens the socket and submits the full known input once. An unavailable upgrade can use HTTP before sending model input. Partial output or cancellation closes the connection without replaying the request. The socket and continuation identity follow the approved account binding.
 
+When the measured size of a matching Codex continuation reaches the native threshold, the runtime sends a separate `compaction_trigger` before generation. It retains bounded user inputs and keeps pending function calls and results together after the compaction item. Compaction deltas stay private. With an explicit compatibility rejection, the endpoint switches off native compaction and the original generation input remains available. Cancellation ends the sequence before generation. The normal context governor still enforces its local input limit.
+
 Local fixtures cover real WebSocket reuse, rejected continuation IDs, partial output without HTTP replay, compaction negotiation and SQLite reload with a private encrypted item. The installed pilot fixture runs Codex OAuth and refreshed WebSocket execution from the public listener with the production browser and checks that private provider items remain absent from the public transcript.
 
 ### Explicit provider proxy

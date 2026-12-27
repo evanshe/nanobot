@@ -4,7 +4,7 @@ import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import type { ChatResponse } from './chat.ts';
 import { ChatTransportError } from './errors.ts';
-import { consumeResponses } from './responses.ts';
+import { consumeResponses, responsesCompactionFeatures, unsupportedResponses } from './responses.ts';
 import { responseFingerprint, responseInputFingerprint, responseItems, snapshotCapture } from './responses-state.ts';
 import type { ResponsesCapture } from './responses-state.ts';
 import type { ProviderProxy } from './proxy.ts';
@@ -27,7 +27,12 @@ class WebSocketProtocolError extends ChatTransportError {
       if (typeof value === 'string' && value.length <= 128 && !/[\x00-\x1f\x7f]/u.test(value)) headers.set(name, value);
     }
     const code = knownCode(fields.code), kind = knownCode(fields.type), param = knownCode(fields.param);
-    super(status ? `HTTP ${status}: Responses WebSocket request failed` : 'Responses WebSocket request failed', { status, headers, payload: { code: code ?? null, type: kind ?? null, param: param ?? null } });
+    const message = status ? `HTTP ${status}: Responses WebSocket request failed` : 'Responses WebSocket request failed';
+    const details = new ChatTransportError(message, { status, payload: fields });
+    const feature = responsesCompactionFeatures.find(name => unsupportedResponses(details, [name]));
+    // Project a recognized field without retaining the remote message or input.
+    const sanitized = { code: feature ? 'unknown_parameter' : code ?? null, type: kind ?? null, param: feature ?? param ?? null };
+    super(message, { status, headers, payload: sanitized });
     this.code = code;
   }
 }

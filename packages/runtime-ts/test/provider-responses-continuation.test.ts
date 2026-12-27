@@ -236,3 +236,99 @@ test('native compaction keeps the returned compact prefix and detects an incompa
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+test('Codex compacts measured replay state before generation, keeping pending tool pairs and hiding compaction progress', { timeout: 15000 }, async () => {
+  const server = createServer((_request, response) => { response.writeHead(500); response.end(); });
+  const sockets = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (request, socket, head) => sockets.handleUpgrade(request, socket, head, peer => sockets.emit('connection', peer)));
+  const requests: ConfigObject[] = [];
+  const compactItem = { type: 'compaction', encrypted_content: 'SYNTHETIC_PRIVATE_TRIGGER_SUMMARY' };
+  const tool = { type: 'function_call', call_id: 'pending-call', name: 'synthetic_tool', arguments: '{}' };
+  let mode: 'success' | 'unsupported' | 'cancel' = 'success', onTrigger: (() => void) | undefined;
+  sockets.on('connection', peer => peer.on('message', data => {
+    const body: ConfigObject = JSON.parse(data.toString());
+    requests.push(body);
+    const input = body.input as ConfigObject[];
+    if (input.some(item => item.type === 'compaction_trigger')) {
+      onTrigger?.();
+      if (mode === 'cancel') return;
+      if (mode === 'unsupported') {
+        peer.send(JSON.stringify({ type: 'error', status: 400, error: { message: 'Unknown input type compaction_trigger' } }));
+        return;
+      }
+      peer.send(JSON.stringify({ type: 'response.output_text.delta', delta: 'private compaction progress' }));
+      peer.send(JSON.stringify({ type: 'response.completed', response: {
+        status: 'completed', id: 'compact-result', output: [compactItem], usage: { input_tokens: 1870, output_tokens: 10, total_tokens: 1880 },
+      } }));
+      return;
+    }
+    if (input.some(item => item.type === 'function_call_output')) {
+      peer.send(JSON.stringify({ type: 'response.output_text.delta', delta: 'ordinary reply' }));
+      peer.send(JSON.stringify(done('ordinary reply', 'generated')));
+    } else {
+      peer.send(JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: tool }));
+      peer.send(JSON.stringify({ type: 'response.completed', response: {
+        status: 'completed', id: 'initial-tool', output: [tool], usage: { input_tokens: 1850, output_tokens: 66, total_tokens: 1916 },
+      } }));
+    }
+  }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const options = {
+    apiBase: `http://127.0.0.1:${address.port}`, apiKey: 'SYNTHETIC_CODEX', oauth: 'openai_codex' as const,
+    responsesOwner: 'synthetic-compact-account', responses: { fallbackToChat: false }, nativeCompaction: true,
+  };
+  const provider = new OpenAIChatProvider(options), incompatible = new OpenAIChatProvider(options);
+  const prepare = async (owner: OpenAIChatProvider, sessionKey: string): Promise<ChatRequest> => {
+    const request = { model, sessionKey, max_tokens: 80, contextWindowTokens: 2000, messages: initial };
+    const first = await owner.chatStream(request);
+    const callId = first.tool_calls[0].id;
+    assert.match(callId, /^pending-call\|fc_/u);
+    assert.ok(first.providerState);
+    return { ...request, providerState: first.providerState, messages: [
+      ...initial, { role: 'assistant', content: null, tool_calls: [{ id: callId, type: 'function', function: { name: tool.name, arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: callId, content: 'pending tool result' },
+    ] };
+  };
+  try {
+    const followup = await prepare(provider, 'websocket:trigger-success'), streamed: string[] = [];
+    const result = await provider.chatStream(followup, { onContentDelta: text => { streamed.push(text); } });
+    assert.equal(result.content, 'ordinary reply');
+    assert.deepEqual(streamed, ['ordinary reply']);
+    assert.equal(result.request_count, 2);
+    assert.equal(result.usage?.total_tokens, 1908);
+    assert.equal(result.providerState?.payload.context_tokens, 28);
+    assert.equal(requests.length, 3);
+    assert.deepEqual((requests[1].input as ConfigObject[]).map(item => item.type ?? item.role), ['user', 'compaction_trigger']);
+    assert.deepEqual((requests[2].input as ConfigObject[]).map(item => item.type ?? item.role), ['user', 'compaction', 'function_call', 'function_call_output']);
+    assert.equal(requests[2].previous_response_id, undefined);
+    assert.match(JSON.stringify(result.providerState), /SYNTHETIC_PRIVATE_TRIGGER_SUMMARY/u);
+    assert.doesNotMatch(JSON.stringify(result.providerState), /compaction_trigger/u);
+
+    mode = 'unsupported';
+    const unsupported = await prepare(incompatible, 'websocket:trigger-unsupported');
+    assert.equal((await incompatible.chatStream(unsupported)).content, 'ordinary reply');
+    assert.equal(requests.length, 6);
+    assert.match(JSON.stringify(requests[4].input), /compaction_trigger/u);
+    assert.equal(requests[5].context_management, undefined);
+    assert.match(JSON.stringify(requests[5].input), /pending tool result/u);
+    await incompatible.chatStream(unsupported);
+    assert.equal(requests.length, 7);
+    assert.doesNotMatch(JSON.stringify(requests[6].input), /compaction_trigger/u);
+
+    mode = 'cancel';
+    const cancelled = await prepare(provider, 'websocket:trigger-cancel'), controller = new AbortController();
+    onTrigger = () => controller.abort();
+    await assert.rejects(provider.chatStream(cancelled, {}, controller.signal), { name: 'AbortError' });
+    assert.equal(requests.length, 9);
+    assert.match(JSON.stringify(requests.at(-1)?.input), /compaction_trigger/u);
+  } finally {
+    await Promise.all([provider.close(), incompatible.close()]);
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
