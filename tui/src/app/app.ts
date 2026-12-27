@@ -198,6 +198,7 @@ export class NanobotTui {
   private lastUsage: TokenUsage | null = null
   private readyDetail = ""
   private mentionCandidates: MentionCandidate[] = []
+  private mentionLoadId = 0
   private activeMentionQuery: MentionQuery | null = null
   private skillCandidates: SkillCandidate[] = []
   private activeSkillQuery: SkillQuery | null = null
@@ -469,7 +470,6 @@ export class NanobotTui {
     // up to one second of otherwise independent startup work.
     this.client.connect()
     void this.loadCommands()
-    void this.loadMentions()
     void this.loadSkills()
     this.runtimeControls.preload()
     this.renderer.start()
@@ -689,6 +689,10 @@ export class NanobotTui {
   }
 
   accept(event: InboundEvent): void {
+    if (event.event === "ready") {
+      void this.loadMentions()
+      return
+    }
     if (event.event === "attached") {
       const switchedSession = Boolean(this.currentChatId && this.currentChatId !== event.chat_id)
       this.currentChatId = event.chat_id
@@ -1063,7 +1067,6 @@ export class NanobotTui {
   private useGatewayConnection(apiUrl: string, apiToken: string): void {
     this.updateGatewayApiConnection(apiUrl, apiToken)
     void this.loadCommands()
-    void this.loadMentions()
     void this.loadSkills()
   }
 
@@ -2068,13 +2071,16 @@ export class NanobotTui {
   }
 
   private async loadMentions(): Promise<void> {
+    const loadId = ++this.mentionLoadId
     try {
-      this.mentionCandidates = await fetchMentionCandidates(
+      const candidates = await fetchMentionCandidates(
         this.options.apiUrl,
         this.options.apiToken,
         this.apiReauthenticator,
         { cliApps: this.client.supportsCapability("webui.cli-apps.execution.v1"), mcp: this.client.supportsCapability("webui.mcp.execution.v1") },
       )
+      if (loadId !== this.mentionLoadId) return
+      this.mentionCandidates = candidates
       if (this.activeMentionQuery) this.syncComposerMenus()
     } catch {
     }

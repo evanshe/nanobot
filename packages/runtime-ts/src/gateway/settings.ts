@@ -260,6 +260,8 @@ export class GatewaySettings {
   #mcpRedirect = '';
   setMcpOAuthCallback(url: string): void { this.#mcpRedirect = url; }
 
+  get mcpOAuthSupported(): boolean { return Boolean(this.#mcpRuntime?.oauth); }
+
   mcpOAuthStatus(id: unknown): ConfigObject {
     const oauth = this.#mcpRuntime?.oauth;
     if (!oauth) throw new GatewayReadError(501, 'MCP OAuth is outside the selected profile grant');

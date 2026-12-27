@@ -1022,6 +1022,22 @@ for (const mode of ['HTTP', 'proxied SSE', 'OAuth HTTP']) test(`installed MCP ru
     await until(async () => (await row('fixture'))?.runtime_status === 'connected' ? true : undefined);
     await turn('mcp-after-restart');
     assert.equal(invocations, 2);
+    if (oauth) {
+      gatewayClient.socket.send(JSON.stringify({ type: 'new_chat', request_id: 'mcp-client-draft' }));
+      const chat = String((await until(() => tape.find(frame => frame.event === 'attached' && frame.request_id === 'mcp-client-draft'))).chat_id);
+      const installed = JSON.parse(await readFile(join(installation, 'installation.json'), 'utf8'));
+      const tui = driver(join(checkout, '.venv/bin/python'), fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), {
+        executable: join(installation, 'nanobot-tui'), root: join(directory, 'mcp-tui'), url: gatewayClient.url, secret, version: installed.version,
+        chat, workspace: join(directory, 'pilot/workspace'), mention: 'fixture', expected: 'Installed MCP reply',
+      });
+      try {
+        assert.equal((await tui.next()).stage, 'tui-ready');
+        await tui.done();
+      } finally { if (tui.child.exitCode === null) tui.child.kill('SIGTERM'); }
+      const persisted = await (await fetch(gatewayClient.url + '/api/sessions/' + encodeURIComponent('websocket:' + chat) + '/webui-thread', { headers: gatewayClient.headers })).json();
+      assert.deepEqual(persisted.events.find((event: ConfigObject) => event.event === 'user_message').mcp_presets, [{ name: 'fixture' }]);
+      assert.equal(invocations, 3);
+    }
     assert.equal((await mutate('remove', { name: 'fixture' })).ok, true);
     assert.equal(await row('fixture'), undefined);
     assert.equal(deniedRequests, 0);
@@ -1289,4 +1305,161 @@ test('installed CLI app settings manage an offline npm extension and execute the
     await rm(directory, { recursive: true, force: true });
   }
   t.diagnostic('Production Chromium installed, tested and updated a local npm package, the selected gateway executed the updated CLI from model calls including a nonzero result, and authenticated removal cleared the receipts');
+});
+
+test('installed CLI supports local wheel strategies and preserves optional feature CLI ownership', { timeout: 220000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-installed-cli-strategies-')), installation = join(directory, 'installation');
+  const scope = join(directory, 'pilot'), workspace = join(scope, 'workspace'), vendor = join(workspace, 'vendor');
+  const source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
+  const sourceConfig = join(source.configRoot, 'config.json'), pilotConfig = join(scope, 'config/config.json');
+  const wheel = 'fixture_cli-1.0-py3-none-any.whl';
+  const environment = { HOME: directory, PATH: '', LANG: 'C.UTF-8', NO_COLOR: '1', PIP_NO_INDEX: '1', UV_OFFLINE: '1' };
+  for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
+  await writeFile(sourceConfig, JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } } }));
+  let calls = 0;
+  const provider = createServer(async (request, response) => {
+    assert.equal(request.url, '/v1/chat/completions');
+    let raw = '';
+    for await (const part of request) raw += part;
+    const input = JSON.parse(raw);
+    const last = input.messages.at(-1), done = last.role === 'tool';
+    const toolSchema = input.tools.find((row: ConfigObject) => (row.function as ConfigObject).name === 'run_cli_app');
+    const [name] = toolSchema.function.parameters.properties.name.enum;
+    assert.ok(['local-pip', 'local-uv', 'local-bundled', 'local-brew'].includes(name));
+    const fixtureReceipt = /local-(?:pip|uv)/u.test(name) ? 'wheel receipt' : name === 'local-bundled' ? 'bundled receipt' : 'formula receipt';
+    if (done) assert.match(String(last.content), new RegExp(fixtureReceipt));
+    const tool = { id: 'package-strategy-' + ++calls, type: 'function', function: { name: 'run_cli_app', arguments: JSON.stringify({ name, args: ['fixture'] }) } };
+    const delta = done ? { content: 'Installed strategy reply' } : { tool_calls: [{ index: 0, ...tool }] };
+    response.setHeader('Content-Type', 'text/event-stream');
+    response.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: done ? 'stop' : 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  assert.ok(address && typeof address === 'object');
+  const services = join(directory, 'services.json');
+  await writeFile(services, JSON.stringify({
+    providers: [{ providerBase: 'http://127.0.0.1:' + address.port + '/v1', apiKey: 'SYNTHETIC_STRATEGY_PROVIDER' }], httpOrigins: [],
+    cliApps: {
+      'local-pip': { entryPoint: 'fixture-wheel', strategy: 'pip', manager: './vendor/python-with-pip', packageFile: './vendor/' + wheel },
+      'local-uv': { entryPoint: 'fixture-wheel', strategy: 'uv', manager: './vendor/uv', packageFile: './vendor/' + wheel },
+      'local-bundled': { entryPoint: './vendor/bundled-fixture' },
+      'local-brew': { entryPoint: 'fixture-formula', strategy: 'brew', manager: './vendor/brew-contract', packageFile: './vendor/fixture.rb' },
+    },
+  }), { mode: 0o600 });
+  let gateway: ReturnType<typeof launch> | undefined;
+  let peer: WebSocket | undefined;
+  try {
+    const fixturePython = join(checkout, '.venv/bin/python');
+    await command(fixturePython, [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
+    const entry = join(installation, 'nanobot'), python = join(installation, 'python-env/bin/python'), profile = join(scope, 'pilot.json');
+    await command(python, ['-IB', '-c', 'import aiohttp'], environment);
+    assert.match(await command(entry, ['plugins', 'list', '--config', sourceConfig], environment), /napcat/iu);
+    assert.match(await command(entry, ['plugins', 'enable', 'napcat', '--config', sourceConfig], environment), /Enabled channel 'napcat'/u);
+    assert.equal(JSON.parse(await readFile(sourceConfig, 'utf8')).channels.napcat.enabled, true);
+    assert.match(await command(entry, ['plugins', 'disable', 'napcat', '--config', sourceConfig], environment), /Disabled channel 'napcat'/u);
+    assert.equal(JSON.parse(await readFile(sourceConfig, 'utf8')).channels.napcat.enabled, false);
+    await command(python, ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', scope, '--services', services, '--model', 'installed-package-model', '--provenance', 'synthetic-fixture', '--source-stopped'], environment);
+    const original = await readFile(pilotConfig);
+    assert.match(await command(entry, ['plugins', 'list', '--config', pilotConfig], environment), /napcat/iu);
+    for (const operation of ['enable', 'disable']) {
+      const child = spawn(entry, ['plugins', operation, 'napcat', '--config', pilotConfig], { cwd: directory, env: environment });
+      let output = '';
+      child.stdout.on('data', bytes => { output += bytes; });
+      child.stderr.on('data', bytes => { output += bytes; });
+      assert.equal((await once(child, 'close'))[0], 1, output);
+      assert.match(output, /owned by the TypeScript pilot/u);
+    }
+    assert.deepEqual(await readFile(pilotConfig), original);
+    await mkdir(vendor);
+    const pip = (await command(fixturePython, ['-IB', '-c', "import ensurepip,pathlib;print(next(pathlib.Path(ensurepip.__file__).with_name('_bundled').glob('pip-*.whl')))"])).trim();
+    const uv = (await command('/usr/bin/which', ['uv'])).trim();
+    await cp(pip, join(vendor, 'pip.whl'));
+    await cp(uv, join(vendor, 'uv'), { dereference: true });
+    await writeFile(join(vendor, 'python-with-pip'), '#!/bin/sh\nPYTHONPATH="./vendor/pip.whl" exec /usr/bin/python3 "$@"\n', { mode: 0o755 });
+    await writeFile(join(vendor, 'bundled-fixture'), '#!/bin/sh\nprintf "bundled receipt %s\\n" "$1"\n', { mode: 0o755 });
+    await writeFile(join(vendor, 'fixture.rb'), 'Synthetic local formula contract\n');
+    await writeFile(join(vendor, 'brew-contract'), [
+      '#!/bin/sh', 'set -eu', '[ "$1" = install ]', '[ "$(cat "$2")" = "Synthetic local formula contract" ]',
+      'mkdir -p "$HOMEBREW_PREFIX/bin" "$HOMEBREW_CELLAR"',
+      'cat >"$HOMEBREW_PREFIX/bin/fixture-formula" <<\'FORMULA\'',
+      '#!/bin/sh', 'printf "formula receipt %s\\n" "$1"', 'FORMULA',
+      'chmod +x "$HOMEBREW_PREFIX/bin/fixture-formula"',
+    ].join('\n') + '\n', { mode: 0o755 });
+    await command(fixturePython, ['-IB', '-c', [
+      'import sys, zipfile',
+      'root = "fixture_cli-1.0.dist-info/"',
+      'files = {"fixture_cli.py": "import sys\\ndef main(): print(\'wheel receipt \' + sys.argv[1])\\n",',
+      '         root + "METADATA": "Metadata-Version: 2.1\\nName: fixture-cli\\nVersion: 1.0\\n",',
+      '         root + "WHEEL": "Wheel-Version: 1.0\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n",',
+      '         root + "entry_points.txt": "[console_scripts]\\nfixture-wheel = fixture_cli:main\\n"}',
+      'with zipfile.ZipFile(sys.argv[1], "w") as wheel:',
+      '    for name, content in files.items(): wheel.writestr(name, content)',
+      '    wheel.writestr(root + "RECORD", "".join(name + ",,\\n" for name in [*files, root + "RECORD"]))',
+    ].join('\n'), join(vendor, wheel)]);
+    gateway = launch(entry, profile, directory);
+    const ready = await gateway.ready, url = String(ready.url), secret = JSON.parse(original.toString()).channels.websocket.tokenIssueSecret;
+    const auth = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
+    assert.ok(auth.terminal.webui.capabilities.includes('webui.cli-apps.execution.v1'));
+    assert.equal(auth.terminal.webui.capabilities.includes('webui.user-shell.v1'), false);
+    assert.equal(auth.terminal.webui.capabilities.includes('webui.features.execution.v1'), false);
+    const headers = { Authorization: 'Bearer ' + auth.api_token }, frames: ConfigObject[] = [];
+    const savedFeatures = await (await fetch(url + '/api/settings/nanobot-features', { headers })).json();
+    assert.equal(savedFeatures.features.find((row: ConfigObject) => row.name === 'napcat').enabled, false);
+    const socket = peer = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + auth.token);
+    socket.on('message', bytes => frames.push(JSON.parse(bytes.toString())));
+    await once(socket, 'open');
+    async function until(isMatch: (frame: ConfigObject) => boolean) {
+      for (let attempt = 0; attempt < 360; attempt++) {
+        const found = frames.find(isMatch);
+        if (found) return found;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.fail('The installed package strategy exchange did not settle. ' + gateway?.diagnostics());
+    }
+    const mutation = async (action: string, name: string) => {
+      const id = action + ':' + name;
+      socket.send(JSON.stringify({ type: 'webui_request', request_id: id, action, payload: { name } }));
+      return until(frame => frame.request_id === id);
+    };
+    assert.equal(((await mutation('settings.feature.enable', 'napcat')).error as ConfigObject).status, 501);
+    for (const name of ['local-pip', 'local-uv', 'local-bundled', 'local-brew']) {
+      for (const action of ['install', 'test', 'update']) {
+        const result = await mutation('settings.cli_app.' + action, name);
+        assert.equal(result.ok, true, JSON.stringify(result));
+        assert.equal(((result.result as ConfigObject).last_action as ConfigObject).ok, true, JSON.stringify(result));
+      }
+      if (name === 'local-bundled') {
+        socket.send(JSON.stringify({ type: 'new_chat', request_id: 'cli-client-draft' }));
+        const chat = String((await until(frame => frame.event === 'attached' && frame.request_id === 'cli-client-draft')).chat_id);
+        const installed = JSON.parse(await readFile(join(installation, 'installation.json'), 'utf8'));
+        const tui = driver(fixturePython, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), {
+          executable: join(installation, 'nanobot-tui'), root: join(directory, 'cli-tui'), url, secret, version: installed.version,
+          chat, workspace, mention: name, expected: 'Installed strategy reply',
+        });
+        try {
+          assert.equal((await tui.next()).stage, 'tui-ready');
+          await tui.done();
+        } finally { if (tui.child.exitCode === null) tui.child.kill('SIGTERM'); }
+        const thread = await (await fetch(url + '/api/sessions/' + encodeURIComponent('websocket:' + chat) + '/webui-thread', { headers })).json();
+        assert.deepEqual(thread.events.find((event: ConfigObject) => event.event === 'user_message').cli_apps,
+          [{ name, display_name: name, entry_point: 'bundled-fixture' }]);
+      } else {
+        socket.send(JSON.stringify({ type: 'message', chat_id: name, turn_id: name, content: 'Execute the granted package strategy', cli_apps: [{ name }], webui: true }));
+        assert.equal((await until(frame => frame.event === 'turn_end' && frame.turn_id === name)).outcome, 'completed');
+      }
+      const result = await mutation('settings.cli_app.uninstall', name);
+      assert.equal(result.ok, true, JSON.stringify(result));
+    }
+    const remaining = await (await fetch(url + '/api/settings/cli-apps?installed_only=1', { headers })).json();
+    assert.equal(remaining.installed_count, 0);
+    assert.equal(calls, 8);
+  } finally {
+    peer?.close();
+    if (gateway) await stop(gateway.child);
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+  t.diagnostic('Installed plugins CLI ownership, native offline pip and uv wheels, bundled execution and Homebrew manager boundary through the installed TypeScript gateway');
 });

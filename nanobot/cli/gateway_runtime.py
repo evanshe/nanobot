@@ -25,7 +25,7 @@ from nanobot.bus.events import OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.cli import terminal as cli_terminal
 from nanobot.cli.dock import watch_gateway_icon
-from nanobot.cli.runtime_config import _migrate_cron_store
+from nanobot.cli.runtime_config import _migrate_cron_store, require_python_profile
 from nanobot.cli.webui_support import (
     _gateway_health_bind_note,
     _gateway_health_url,
@@ -398,8 +398,7 @@ def _run_gateway(
     from nanobot.config.loader import get_config_path
     from nanobot.update_profiles import record_gateway_profile
 
-    if (get_config_path().parent / ".typescript-pilot.json").exists():
-        raise ValueError("This copied profile is owned by the TypeScript pilot; select --runtime typescript --pilot-profile")
+    require_python_profile(get_config_path())
     port = port if port is not None else config.gateway.port
     instance = gateway_instance or GatewayInstance.resolve(config_path=get_config_path())
     gateway_runtime = GatewayRuntime(paths=instance.paths)

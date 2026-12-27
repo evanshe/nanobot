@@ -46,6 +46,7 @@ from nanobot.cli.runtime_config import (  # noqa: E402
     _print_config_error,
     _print_model_setup_steps,
     _provider_setup_error,
+    require_python_profile,
 )
 from nanobot.cli.update import update  # noqa: E402
 from nanobot.cli.webui import webui  # noqa: E402
@@ -480,13 +481,14 @@ def plugins_enable(
     _set_nanobot_logs(logs)
 
     try:
+        require_python_profile(resolved_config_path)
         payload = feature_support.enable_optional_feature(
             name,
             config_path=resolved_config_path,
             runner=feature_support.run_install_command,
         )
-    except feature_support.OptionalFeatureError as exc:
-        console.print(f"[red]{escape(exc.message)}[/red]")
+    except (feature_support.OptionalFeatureError, ValueError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc
 
     message = payload.get("last_action", {}).get("message") or f"Enabled feature '{name}'"
@@ -507,9 +509,10 @@ def plugins_disable(
     resolved_config_path = resolved_config_path or get_config_path()
 
     try:
+        require_python_profile(resolved_config_path)
         payload = feature_support.disable_optional_feature(name, config_path=resolved_config_path)
-    except feature_support.OptionalFeatureError as exc:
-        console.print(f"[red]{escape(exc.message)}[/red]")
+    except (feature_support.OptionalFeatureError, ValueError) as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc
 
     message = payload.get("last_action", {}).get("message") or f"Disabled channel '{name}'"

@@ -25,6 +25,13 @@ __all__ = [
 console = Console()
 
 
+def require_python_profile(config_path: Path) -> None:
+    """Keep the Python gateway and Python feature mutations out of copied pilot profiles."""
+    marker = config_path.resolve().parent / ".typescript-pilot.json"
+    if marker.exists() or marker.is_symlink():
+        raise ValueError("This copied profile is owned by the TypeScript pilot; select --runtime typescript --pilot-profile")
+
+
 def _model_display(config: Config) -> tuple[str, str]:
     resolved = config.resolve_preset()
     name = config.agents.defaults.model_preset

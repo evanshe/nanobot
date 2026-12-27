@@ -66,7 +66,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   async function dispatch(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (closing) { response.setHeader('Connection', 'close'); jsonResponse(response, 503, { error: 'gateway is closing' }); return; }
     const parsed = new URL(request.url ?? '/', 'http://gateway.invalid');
-    if (parsed.pathname === mcpOAuthCallbackPath && options.settings) {
+    if (parsed.pathname === mcpOAuthCallbackPath && options.settings?.mcpOAuthSupported) {
       if (request.method !== 'GET') { jsonResponse(response, 405, { error: 'Method not allowed' }); return; }
       const flow = await options.settings.mcpOAuthComplete(url + parsed.pathname + parsed.search);
       const ok = flow.status === 'connected' || flow.status === 'authorized';
@@ -116,7 +116,8 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
       response.once('close', abort);
       try {
         if (parsed.pathname === '/api/remote-instances') { if (!localGatewayResources(request)) throw new GatewayReadError(403, 'remote_connections_local_only'); if (!options.localResources) throw new GatewayReadError(503, 'local_resource_unavailable'); if ([...parsed.searchParams.keys()].some(key => key !== 'check') || parsed.searchParams.getAll('check').some(value => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value))) throw new GatewayReadError(400, 'invalid_health_check'); const checks = parsed.searchParams.getAll('check'); jsonResponse(response, 200, await options.localResources.call(checks.length ? 'health' : 'snapshot', { check: checks })); return; }
-        if (parsed.pathname === '/api/settings/mcp-oauth/status' && options.settings) {
+        if (parsed.pathname === '/api/settings/mcp-oauth/status') {
+          if (!options.settings?.mcpOAuthSupported) throw new GatewayReadError(501, 'unsupported capability: ' + MCP_EXECUTION_CAPABILITY);
           const ids = parsed.searchParams.getAll('flow_id');
           if (ids.length !== 1 || !ids[0]) throw new GatewayReadError(400, 'missing MCP OAuth flow ID');
           jsonResponse(response, 200, options.settings.mcpOAuthStatus(ids[0]));

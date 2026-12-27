@@ -61,6 +61,17 @@ try:
         match = re.search(r"trg_[A-Z2-9]{8}", "\n".join(screen.display))
         assert match is not None, screen.display
         print(json.dumps({"stage": "tui-ready", "triggerId": match.group(0)}), flush=True)
+    elif args.get("mention"):
+        wait_for("Ready")
+        name = args["mention"]
+        os.write(master, ("@" + name[:-1]).encode())
+        wait_for("@" + name)
+        os.write(master, b"\t")
+        os.write(master, b"run the fixture")
+        wait_for("run the fixture")
+        os.write(master, b"\r")
+        wait_for(args["expected"])
+        print(json.dumps({"stage": "tui-ready"}), flush=True)
     elif args.get("expected"):
         wait_for(args["expected"])
         print(json.dumps({"stage": "tui-ready"}), flush=True)

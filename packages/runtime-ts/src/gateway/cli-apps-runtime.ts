@@ -130,17 +130,25 @@ export class GatewayCliAppsRuntime {
       NPM_CONFIG_CACHE: join(slot, '.npm-cache'), UV_CACHE_DIR: join(slot, '.uv-cache'), HOMEBREW_CACHE: join(slot, '.brew-cache'),
       HOMEBREW_PREFIX: slot, HOMEBREW_CELLAR: join(slot, 'Cellar'), HOMEBREW_NO_AUTO_UPDATE: '1',
     }, timeout: config.data.tools.cliApps.installTimeout * 1000 };
+    const uvEnvironment = join(slot, 'environment');
     if (strategy === 'uv') {
-      const created = await this.#command(manager, [...managerArgs, 'venv', '--offline', '--python', '/usr/bin/python3', slot], config, signal, options);
+      const created = await this.#command(manager, [...managerArgs, 'venv', '--offline', '--python', '/usr/bin/python3', uvEnvironment], config, signal, options);
       if (created.code !== 0) throw new GatewayReadError(502, 'CLI package environment could not be prepared');
     }
     const argv = strategy === 'npm' ? ['install', '--prefix', slot, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', file]
       : strategy === 'pip' ? ['-m', 'pip', 'install', '--no-deps', '--no-index', '--prefix', slot, file]
-        : strategy === 'uv' ? ['pip', 'install', '--offline', '--no-deps', '--python', join(slot, 'bin/python'), file]
+        : strategy === 'uv' ? ['pip', 'install', '--offline', '--no-deps', '--python', join(uvEnvironment, 'bin/python'), file]
           : ['install', file];
     const installed = await this.#command(manager, [...managerArgs, ...argv], config, signal, options);
     if (installed.code !== 0) throw new GatewayReadError(502, 'CLI package installation failed');
-    const executable = join(slot, strategy === 'npm' ? 'node_modules/.bin' : 'bin', entryPoint);
+    let executable = join(strategy === 'uv' ? uvEnvironment : slot, strategy === 'npm' ? 'node_modules/.bin' : 'bin', entryPoint);
+    if (strategy === 'pip') {
+      try { await lstat(executable); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        executable = join(slot, 'local/bin', entryPoint);
+      }
+    }
     const resolved = await canonicalStoragePath(executable);
     if (!inside(slot, resolved)) throw new GatewayReadError(403, 'CLI package entry point escapes its installation');
     await this.#paths.storage(resolved);
@@ -169,9 +177,10 @@ export class GatewayCliAppsRuntime {
     if (!executable) throw new GatewayReadError(409, 'CLI app installation is unavailable');
     const env: Record<string, string> = {};
     if (code && grant.strategy === 'pip') {
-      const lib = join(code, 'lib');
-      const bindings = (await readdir(lib)).filter(item => /^python\d+\.\d+$/.test(item));
-      env.PYTHONPATH = bindings.map(item => join(lib, item, 'site-packages')).join(':');
+      const lib = join(dirname(dirname(executable)), 'lib');
+      await this.#paths.storage(join(lib, '.sandbox-boundary'));
+      const bindings = (await readdir(lib, { withFileTypes: true })).filter(item => item.isDirectory() && /^python\d+\.\d+$/u.test(item.name));
+      env.PYTHONPATH = bindings.flatMap(item => ['site-packages', 'dist-packages'].map(subdirectory => join(lib, item.name, subdirectory))).join(':');
     }
     return this.#command(executable, args, config, signal, { cwd, env, data: location.data, code,
       timeout: Math.min(600, Math.max(1, timeout ?? config.data.tools.cliApps.runTimeout)) * 1000,
