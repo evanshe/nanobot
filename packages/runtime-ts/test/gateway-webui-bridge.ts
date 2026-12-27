@@ -8,7 +8,7 @@ import { GatewayReadError } from '../src/gateway/reads.ts';
 import type { ChatPeer } from '../src/gateway/chat.ts';
 import type { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
 export async function startInternalWebUIBridge(runtime: Awaited<ReturnType<typeof startIsolatedDevelopmentGateway>>) {
-  let url = '', closed = false; const observed = new Set<string>(); const disconnects = new Set<Promise<void>>(), sockets = new WebSocketServer({ noServer: true, maxPayload: runtime.internal.maximumMessageBytes, perMessageDeflate: false });
+  let url = '', closed = false, upgradesPaused = false; const observed = new Set<string>(); const disconnects = new Set<Promise<void>>(), sockets = new WebSocketServer({ noServer: true, maxPayload: runtime.internal.maximumMessageBytes, perMessageDeflate: false });
   const server = createServer((incoming, outgoing) => {
     const target = new URL(runtime.gateway.url), path = new URL(incoming.url ?? '/', 'http://fixture.invalid'); target.pathname = path.pathname; target.search = path.search; observed.add(path.pathname);
     const upstream = proxyRequest(target, { method: incoming.method, headers: { ...incoming.headers, host: target.host } }, response => {
@@ -19,7 +19,7 @@ export async function startInternalWebUIBridge(runtime: Awaited<ReturnType<typeo
   });
   server.on('upgrade', (request, socket, head) => {
     socket.on('error', () => {}); const parsed = new URL(request.url ?? '/', 'http://fixture.invalid'), deny = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-    if (closed) { deny('503 Service Unavailable'); return; } if (parsed.pathname !== '/ws') { deny('404 Not Found'); return; }
+    if (closed || upgradesPaused) { deny('503 Service Unavailable'); return; } if (parsed.pathname !== '/ws') { deny('404 Not Found'); return; }
     const protocol = parsed.searchParams.getAll('terminal_protocol'), instances = parsed.searchParams.getAll('terminal_instance'); if (protocol.length && (protocol.length !== 1 || protocol[0] !== '1' || instances.length !== 1 || instances[0] !== runtime.gateway.identity.gatewayId)) { deny('409 Conflict'); return; }
     const tokens = parsed.searchParams.getAll('token'), audience = tokens.length === 1 ? runtime.gateway.credentials.take(tokens[0]) : null; if (!audience) { deny('401 Unauthorized'); return; } if (audience !== 'webui') { deny('403 Forbidden'); return; }
     sockets.handleUpgrade(request, socket, head, connection => {
@@ -32,5 +32,9 @@ export async function startInternalWebUIBridge(runtime: Awaited<ReturnType<typeo
     });
   });
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); }); const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing bridge address'); url = `http://127.0.0.1:${address.port}`;
-  return { url, dataPaths() { return [...observed]; }, disconnectAll() { for (const connection of sockets.clients) connection.close(1012, 'synthetic missed-stream reconnect'); }, async close() { closed = true; const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); for (const connection of sockets.clients) connection.terminate(); await new Promise<void>(resolve => sockets.close(() => resolve())); await Promise.allSettled([...disconnects]); server.closeAllConnections(); await stopped; } };
+  return { url, dataPaths() { return [...observed]; }, pauseForMissedStream() {
+    upgradesPaused = true;
+    for (const connection of sockets.clients) connection.close(1012, 'synthetic missed-stream reconnect');
+    return () => { upgradesPaused = false; };
+  }, async close() { closed = true; const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); for (const connection of sockets.clients) connection.terminate(); await new Promise<void>(resolve => sockets.close(() => resolve())); await Promise.allSettled([...disconnects]); server.closeAllConnections(); await stopped; } };
 }

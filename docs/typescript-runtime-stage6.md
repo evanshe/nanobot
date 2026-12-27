@@ -223,3 +223,5 @@ Generated background and service commands select Python explicitly. The updater 
 ### SDK profile access
 
 The Python SDK keeps its existing in-process hook and tool APIs. `Nanobot.from_config()` checks the selected configuration and workspace before initializing the agent. A configuration or workspace belonging to a copied TypeScript pilot requires its owning gateway. Python SDK instances created from a configuration hold the existing shared profile lease until they close, so overlapping Python maintenance can wait for their writes to finish. The SDK acceptance runs a real workspace tool with per-call hooks and checks the lease and pilot refusal paths.
+
+The Chromium missed-stream test waits for the turn to persist while reconnections are paused. It then verifies history recovery and checks that Chromium missed the live completion frames.
