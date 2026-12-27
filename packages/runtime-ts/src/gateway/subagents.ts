@@ -42,7 +42,7 @@ export type SubagentOptions = {
   concurrency: number; maxIterations: number; maxResultChars: number;
   archive?: Pick<OrdinaryMemoryArchiver, 'archive'>;
   changed?: (owner: SubagentOwner, status: SubagentStatus) => Promise<void>;
-  announce?: (owner: SubagentOwner, status: SubagentStatus) => Promise<void>;
+  announce?: (owner: SubagentOwner, status: SubagentStatus, signal: AbortSignal) => Promise<void>;
 };
 type CreateSpec = {
   owner: SubagentOwner; text: string; label?: string; inline: boolean; temperature?: number;
@@ -55,7 +55,7 @@ export class GatewaySubagents {
   readonly #queue: Task[] = [];
   readonly #detach: () => void;
   readonly #admissions = new Set<Promise<SubagentStatus>>();
-  readonly #notices = new Set<Promise<void>>();
+  readonly #notices = new Map<Promise<void>, { key: string; controller: AbortController }>();
   #running = 0;
   #closed = false;
   constructor(options: SubagentOptions) {
@@ -65,7 +65,12 @@ export class GatewaySubagents {
 
   async recover(): Promise<void> {
     const rows = await this.#options.sessions.snapshot(snapshot => snapshot.all(
-      "SELECT key,metadata FROM sessions WHERE json_extract(metadata,'$.session_type')='subagent' AND json_extract(metadata,'$.subagent_task.state') IN ('queued','running','stopping')",
+      `SELECT child.key,child.metadata FROM sessions child
+      WHERE json_extract(child.metadata,'$.session_type')='subagent'
+      AND json_extract(child.metadata,'$.subagent_task.state') IN ('queued','running','stopping')
+      AND EXISTS (SELECT 1 FROM sessions parent
+        WHERE parent.key=json_extract(child.metadata,'$.parent_session_key')
+        AND parent.generation=json_extract(child.metadata,'$.parent_generation'))`,
     ));
     for (const row of rows) {
       let value: ReturnType<typeof taskRow>;
@@ -93,7 +98,7 @@ export class GatewaySubagents {
   async #create(spec: CreateSpec, fileExclusions: FileExclusions, signal: AbortSignal): Promise<SubagentStatus> {
     this.#options.admission.check();
     signal.throwIfAborted();
-    if (this.#closed || this.#tasks.size + this.#admissions.size >= maxActive) throw new GatewayReadError(503, 'subagent capacity exceeded');
+    if (this.#closed || this.#tasks.size + this.#admissions.size + this.#notices.size >= maxActive) throw new GatewayReadError(503, 'subagent capacity exceeded');
     if (!spec.text.trim() || Buffer.byteLength(spec.text) > 64_000) throw new GatewayReadError(400, 'subagent task must contain at most 64,000 bytes');
     const release = this.#options.admission.activity();
     const status: SubagentStatus = {
@@ -272,8 +277,9 @@ export class GatewaySubagents {
     try {
       await this.#observe(task, result?.messages);
       if (!this.#closed && !task.suppressNotice && !task.inline && this.#options.announce) {
-        const notice = this.#options.announce(task.owner, structuredClone(status));
-        this.#notices.add(notice);
+        const controller = new AbortController();
+        const notice = this.#options.announce(task.owner, structuredClone(status), controller.signal);
+        this.#notices.set(notice, { key: task.owner.key, controller });
         void notice.finally(() => this.#notices.delete(notice)).catch(() => {});
       }
     } catch { /* A deleted child cannot publish or announce a result. */ }
@@ -373,14 +379,20 @@ export class GatewaySubagents {
   async cancelParent(key: string): Promise<void> {
     const tasks = [...this.#tasks.values()].filter(task => task.owner.key === key);
     for (const task of tasks) { task.suppressNotice = true; this.#requestStop(task); }
-    await Promise.allSettled(tasks.map(task => task.execution ?? task.done));
+    const notices = [...this.#notices].flatMap(([notice, target]) => {
+      if (target.key !== key) return [];
+      target.controller.abort();
+      return [notice];
+    });
+    await Promise.allSettled([...tasks.map(task => task.execution ?? task.done), ...notices]);
   }
   async close(): Promise<void> {
     this.#closed = true;
     const tasks = [...this.#tasks.values()];
     for (const task of tasks) { task.suppressNotice = true; this.#requestStop(task); }
     await Promise.allSettled([...tasks.map(task => task.execution ?? task.done), ...this.#admissions]);
-    await Promise.allSettled([...this.#notices]);
+    for (const notice of this.#notices.values()) notice.controller.abort();
+    await Promise.allSettled([...this.#notices.keys()]);
     this.#detach();
   }
 }

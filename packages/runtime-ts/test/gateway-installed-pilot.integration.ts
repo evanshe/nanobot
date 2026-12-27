@@ -79,6 +79,10 @@ test('public installed production Chrome and TUI share one execution, recover di
   for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
   let calls = 0, dreamCalls = 0, cronCalls = 0, triggerCalls = 0, release: (() => void) | undefined;
   const childRequests = new Map<string, number>();
+  let releaseCompletedChild!: () => void;
+  const completeChild = new Promise<void>(resolve => { releaseCompletedChild = resolve; });
+  const parentReports: string[] = [];
+  t.after(releaseCompletedChild);
   const providerPaths: string[] = [], oauthFixture = new OAuthFixture(), codexWires: ConfigObject[] = [];
   const codexSockets = new WebSocketServer({ noServer: true });
   t.after(() => { for (const peer of codexSockets.clients) peer.terminate(); codexSockets.close(); });
@@ -112,12 +116,24 @@ test('public installed production Chrome and TUI share one execution, recover di
         response.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: create ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
         return;
       }
+      if (last?.role === 'system' && content.startsWith('[Subagent')) {
+        assert.match(content, /This is an automated task report/u);
+        assert.equal(parsed.tools, undefined);
+        const completed = content.includes('Installed subagent finding');
+        parentReports.push(completed ? 'complete' : 'cancelled');
+        const text = completed ? 'Installed parent summarized the child finding' : 'Installed parent noted the cancelled work';
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end('data: ' + JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+        return;
+      }
       if (/^Installed (?:completed|cancellable|restart) child task$/u.test(content)) {
         assert.match(String(parsed.messages[0].content), /# Subagent/u);
         childRequests.set(content, (childRequests.get(content) ?? 0) + 1);
         response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        if (content.includes('completed')) response.end('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Installed subagent finding' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
-        else response.write('data: {"choices":[{"delta":{"content":"Installed partial child activity"},"finish_reason":null}]}\n\n');
+        if (content.includes('completed')) {
+          await completeChild;
+          response.end('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Installed subagent finding' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+        } else response.write('data: {"choices":[{"delta":{"content":"Installed partial child activity"},"finish_reason":null}]}\n\n');
         return;
       }
       const creatingCron = content.includes('Create an installed synthetic reminder');
@@ -466,11 +482,15 @@ test('public installed production Chrome and TUI share one execution, recover di
 
   const subagentBrowser = browserDriver({ url, secret, browserRoot: join(directory, 'subagent-browser'), subagents: true });
   t.after(() => subagentBrowser.child.exitCode === null && process.kill(-subagentBrowser.child.pid!, 'SIGTERM'));
+  assert.deepEqual(await subagentBrowser.next(), { stage: 'subagent-parent-idle' });
+  releaseCompletedChild();
   const childView = await subagentBrowser.next();
   assert.equal(childView.subagents, true);
   assert.equal(childView.progress, true);
   assert.equal(childView.cancelled, true);
   assert.equal(childView.results, true);
+  assert.equal(childView.parentSummary, true);
+  assert.equal(parentReports.filter(value => value === 'complete').length, 1);
   await subagentBrowser.done();
   assert.equal(childRequests.size, 3);
   const firstExit = once(backend.child, 'close');
@@ -488,9 +508,10 @@ test('public installed production Chrome and TUI share one execution, recover di
   assert.equal(taskStates.get(childView.interrupted), 'interrupted');
   assert.match(String((taskList.tasks as ConfigObject[]).find(task => task.task_id === childView.interrupted)?.result), /Installed partial child activity/);
   assert.deepEqual([...childRequests.values()], [1, 1, 1]);
+  assert.equal(parentReports.filter(value => value === 'complete').length, 1);
   const childTui = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), {
     executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-subagent-result'), url, secret, version,
-    chat: childView.chat, workspace, expected: 'Installed subagent finding',
+    chat: childView.chat, workspace, expected: 'Installed parent summarized the child finding',
   });
   t.after(() => childTui.child.kill('SIGTERM'));
   assert.equal((await childTui.next()).stage, 'tui-ready');

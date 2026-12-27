@@ -37,6 +37,7 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
   const key = 'websocket:subagent-parent';
   const childRequests: ConfigObject[] = [];
   let releaseChild: (() => void) | undefined, releaseFollowup: (() => void) | undefined;
+  let releaseParent: (() => void) | undefined, parentReports = 0;
   const provider = createServer(async (request, response) => {
     try {
       const chunks = [];
@@ -66,6 +67,15 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
           delta = { content: 'Child answer after receiving the message' };
         }
         else delta = { content: 'Queued child unexpectedly ran' };
+      } else if (last?.role === 'tool' && last.tool_call_id === 'second_child_tool') {
+        await new Promise<void>(resolve => { releaseParent = resolve; response.once('close', resolve); });
+      } else if (last?.role === 'system' && latest.startsWith('[Subagent')) {
+        const reports = messages.filter(message => message.role === 'system' && String(message.content).startsWith('[Subagent'));
+        parentReports++;
+        assert.equal(reports.length, 2);
+        assert.ok(reports.some(message => String(message.content).includes('Child answer after receiving the message')));
+        assert.ok(messages.some(message => message.content === 'Create fixture subagents'));
+        delta = { content: 'Parent summarized the child finding' };
       } else if (latest === 'Create fixture subagents') {
         finish = 'tool_calls';
         delta = { tool_calls: ['first', 'second'].map((word, index) => ({ index, id: word + '_child_tool', type: 'function',
@@ -163,7 +173,16 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
     assert.equal((await tracked.json()).tasks[0].task_id, running.task_id);
 
     assert.equal(childRequests.length, 2);
-    await until(() => frames.find(frame => frame.event === 'message' && String(frame.text).includes('after receiving the message')), 'durable terminal notice not displayed');
+    const resumeParent = await until(() => releaseParent, 'parent model did not hold its active turn');
+    resumeParent();
+    await until(() => frames.find(frame => frame.event === 'stream_end' && frame.turn_id === 'subagent-origin' &&
+      String(frame.text).includes('Parent summarized the child finding')), 'active parent did not summarize the admitted result');
+    await until(() => frames.find(frame => frame.event === 'turn_end' && frame.turn_id === 'subagent-origin'), 'parent summary did not settle');
+    assert.equal(parentReports, 1);
+    const parentThread = await fetch(runtime.gateway.url + '/api/sessions/' + encodeURIComponent(key) + '/webui-thread', { headers: auth });
+    const displayedParent = JSON.stringify(await parentThread.json());
+    assert.match(displayedParent, /Parent summarized the child finding/);
+    assert.doesNotMatch(displayedParent, /Child answer after receiving the message|automated task report/);
     assert.ok(frames.some(frame => frame.event === 'subagent_task' && (frame.task as ConfigObject).task_id === running.task_id));
     const unauthorized = await fetch(runtime.gateway.url + '/api/sessions/' + encodeURIComponent('subagent:' + running.task_id) + '/webui-thread', { headers: { Authorization: 'Bearer ' + boot.api_token } });
     assert.equal(unauthorized.status, 404);
@@ -201,6 +220,7 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
   } finally {
     releaseChild?.();
     releaseFollowup?.();
+    releaseParent?.();
     socket?.terminate();
     const closed = await Promise.allSettled([bridge?.close(), runtime?.close()]);
     provider.closeAllConnections();

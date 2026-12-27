@@ -68,7 +68,7 @@ export async function sessionModelHistory(session: SessionRecord, options: Agent
   sliced = sliced.slice(legalStart(sliced));
   const view = options.includeRuntimeContext === false ? 'public' : options.view ?? 'model', includeContext = view !== 'public', result: ConfigObject[] = [];
   for (const source of sliced) {
-    if (source._command || hiddenHistory(source) && source.content === SUMMARY_CONTINUATION) continue;
+    if (source._command || source.injected_event === 'subagent_result' || hiddenHistory(source) && source.content === SUMMARY_CONTINUATION) continue;
     const hasContext = object(source._runtime_context), message = includeContext ? source : publicHistoryMessage(source); let content = options.preserveNullContent && message.content === null ? null : message.content ?? '';
     if (message.role === 'user' && view !== 'model' && Array.isArray(content)) content = content.map(block => object(block) && ['image_url', 'image_attachment'].includes(String(block.type)) ? { type: 'text', text: '[image]' } : block);
     if (includeContext && !hasContext && message.role === 'user' && Array.isArray(message.cli_apps) && message.cli_apps.length && typeof content === 'string') {

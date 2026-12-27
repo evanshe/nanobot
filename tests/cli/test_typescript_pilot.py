@@ -193,3 +193,60 @@ def test_subagent_execution_requires_an_explicit_private_profile_grant(tmp_path:
     assert owner["services"]["subagents"] is True
     assert "subagents" not in owner["external_owners_disabled"]
     assert {"cron", "triggers", "delivery", "channels", "write_recovery"}.issubset(owner["external_owners_disabled"])
+
+
+async def test_subagent_copy_binds_only_the_generation_that_owns_the_original_turn(tmp_path: Path) -> None:
+    import time
+    from uuid import uuid4
+
+    from nanobot.agent.subagent_sessions import SubagentSessions
+    from nanobot.agent.subagent_status import SubagentStatus
+    from nanobot.session.display_history import HistoryFact, HistoryKind
+    from nanobot.session.manager import SessionManager
+
+    source, services = fixture(tmp_path)
+    registry = json.loads(services.read_text())
+    services.write_text(json.dumps({**registry, "subagents": True}))
+    state = Path(source["stateRoot"])
+    manager = SessionManager(Path(source["workspaceRoot"]), sessions_root=state)
+    children = SubagentSessions(manager)
+    try:
+        parent = await manager.state.get("websocket:original")
+        parent.add_message("user", "Current copied parent turn", webui_turn_id="canonical-turn")
+        await manager.state.prepare_input(parent)
+        await manager.state.append_history(parent.key, [
+            HistoryFact(HistoryKind.INPUT, {"text": "Input tracked by display history"}, turn_id="display-turn",
+                        created_at_ms=int(time.time() * 1000)),
+        ], expected_generation=parent.generation)
+        another = await manager.state.get("websocket:another")
+        another.add_message("user", "Different chat", webui_turn_id="different-chat-turn")
+        await manager.state.prepare_input(another)
+        def status(turn: str | None) -> SubagentStatus:
+            return SubagentStatus(str(uuid4()), "Source child", "Original delegated task", time.monotonic(),
+                                  owner=parent.key, state="done", phase="done", origin_turn_id=turn,
+                                  completed_at=time.time(), result="Archived result")
+
+        valid = [status("canonical-turn"), status("display-turn")]
+        invalid = [status("different-chat-turn"), status(None), status("canonical-turn")]
+        invalid[-1].created_at -= 60
+        for task in [*valid, *invalid]:
+            await children.create(task)
+    finally:
+        await manager.state.aclose()
+
+    with pytest.warns(UserWarning, match=r"3 copied subagent task\(s\) remain isolated"):
+        profile = create(tmp_path, source, services)
+    manifest = json.loads(profile.read_text())
+    assert len(manifest["projection_notes"]) == 1
+    sqlite_path = manager.sessions_dir.relative_to(state) / "sessions.sqlite3"
+    with sqlite3.connect(profile.parent / "state" / sqlite_path) as copied:
+        def copied_metadata(task: SubagentStatus) -> dict[str, object]:
+            raw, = copied.execute("SELECT metadata FROM sessions WHERE key=?", (children.key(task.task_id),)).fetchone()
+            return json.loads(raw)
+
+        for task in valid:
+            assert copied_metadata(task)["parent_generation"] == parent.generation
+        for task in invalid:
+            assert "parent_generation" not in copied_metadata(task)
+    with sqlite3.connect(state / sqlite_path) as original:
+        assert not original.execute("SELECT 1 FROM sessions WHERE json_extract(metadata,'$.parent_generation') IS NOT NULL").fetchone()

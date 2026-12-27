@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -12,6 +13,7 @@ import stat
 import sys
 import tempfile
 import warnings
+from datetime import datetime
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
@@ -313,6 +315,86 @@ def _rewrite_copied_data(root: Path, mapping: list[tuple[Path, Path]]) -> None:
             path.write_text(_remap(path.read_text().strip(), mapping) + "\n")
 
 
+def _bind_copied_subagents(state: Path, workspace: Path, target_workspace: Path) -> int:
+    """Bind a legacy child only to the copied conversation containing its original input."""
+    marker = workspace / ".nanobot" / "workspace-id"
+    if marker.is_file():
+        identity = marker.read_text().strip()
+        candidates = [state / identity] if re.fullmatch(r"[0-9a-f]{32}", identity) else []
+    else:
+        candidates = [path for path in state.iterdir() if re.fullmatch(r"[0-9a-f]{32}", path.name)]
+    owned = [
+        path / "sessions.sqlite3" for path in candidates
+        if (path / ".workspace").is_file() and (path / ".workspace").read_text().strip() == str(target_workspace)
+        and (path / "sessions.sqlite3").is_file()
+    ]
+    if len(owned) != 1:
+        return 0
+
+    with sqlite3.connect(owned[0]) as db:
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"sessions", "messages"} <= tables:
+            return 0
+        rows = db.execute("""
+            SELECT key, metadata FROM sessions
+            WHERE json_valid(metadata) AND json_extract(metadata, '$.session_type')='subagent'
+               AND json_extract(metadata, '$.parent_generation') IS NULL
+        """).fetchall()
+        isolated = len(rows)
+        for key, raw in rows:
+            metadata = json.loads(raw)
+            task = metadata.get("subagent_task")
+            parent = metadata.get("parent_session_key")
+            if not isinstance(task, dict) or not isinstance(parent, str) or not re.fullmatch(r"websocket:[A-Za-z0-9_:-]{1,64}", parent):
+                continue
+            values = cast(dict[str, object], task)
+            task_id, turn, created = values.get("task_id"), values.get("origin_turn_id"), values.get("created_at")
+            if (not isinstance(task_id, str) or key != f"subagent:{task_id}" or values.get("owner") != parent
+                    or not isinstance(turn, str) or not turn or not isinstance(created, (int, float))
+                    or isinstance(created, bool) or not 0 < created < 253_402_300_800):
+                continue
+            row = db.execute("SELECT generation, metadata, created_at FROM sessions WHERE key=? AND json_valid(metadata)", (parent,)).fetchone()
+            if not row:
+                continue
+            generation, parent_raw, parent_created = row
+            if not isinstance(generation, str) or not generation or not isinstance(parent_created, str):
+                continue
+            parent_metadata = json.loads(parent_raw)
+            if not isinstance(parent_metadata, dict):
+                continue
+            parent_values = cast(dict[str, object], parent_metadata)
+            if parent_values.get("session_type", "conversation") != "conversation" or parent_values.get("_webui_preset_draft"):
+                continue
+            try:
+                if datetime.fromisoformat(parent_created).timestamp() > created:
+                    continue
+            except (ValueError, OverflowError, OSError):
+                continue
+            display_match = "history_entries" in tables and db.execute("""
+                SELECT 1 FROM history_entries WHERE session_key=? AND kind='input' AND json_valid(record)
+                AND json_extract(record, '$.turn_id')=? AND json_type(record, '$.created_at_ms')='integer'
+                AND json_extract(record, '$.created_at_ms') BETWEEN 1 AND ? LIMIT 1
+            """, (parent, turn, int(created * 1000))).fetchone()
+            if not display_match:
+                matches = db.execute("""
+                    SELECT json_extract(record, '$.timestamp') FROM messages
+                    WHERE session_key=? AND json_valid(record) AND json_extract(record, '$.role')='user'
+                    AND (json_extract(record, '$.webui_turn_id')=? OR json_extract(record, '$.turn_id')=?)
+                """, (parent, turn, turn))
+                for (stamp,) in matches:
+                    try:
+                        if isinstance(stamp, str) and datetime.fromisoformat(stamp).timestamp() <= created:
+                            break
+                    except (ValueError, OverflowError, OSError):
+                        continue
+                else:
+                    continue
+            metadata["parent_generation"] = generation
+            db.execute("UPDATE sessions SET metadata=? WHERE key=?", (json.dumps(metadata, ensure_ascii=False), key))
+            isolated -= 1
+        return isolated
+
+
 def create_private_pilot(*, source: dict[str, str], destination: Path, services_path: Path, model: str, provenance: str, source_stopped: bool) -> Path:
     if sys.platform != "linux" or not source_stopped or provenance not in {"synthetic-fixture", "explicit-source"}:
         raise ValueError("Linux pilot creation requires explicit provenance and a stopped source")
@@ -413,6 +495,12 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
             _disable_copied_cron(temporary["configRoot"])
         if services.get("triggers"):
             _isolate_copied_triggers(temporary["workspaceRoot"], temporary["configRoot"])
+        if services.get("subagents"):
+            isolated = _bind_copied_subagents(temporary["stateRoot"], temporary["workspaceRoot"], target["workspaceRoot"])
+            if isolated:
+                note = f"{isolated} copied subagent task(s) remain isolated because their original parent conversation generation could not be verified."
+                projection_notes.append(note)
+                warnings.warn(note, stacklevel=2)
         manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["delivery", "channels", "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"]), *([] if services.get("triggers") else ["triggers"]), *([] if services.get("subagents") else ["subagents"])]}
         if projection_notes:
             manifest["projection_notes"] = projection_notes

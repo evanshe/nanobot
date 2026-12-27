@@ -28,7 +28,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { AutomationTurnFailure } from './cron.ts';
 import { automationSessionGeneration } from './automation-models.ts';
 import type { AutomationTurn } from './cron.ts';
-import { automationCreationContext } from '../agent/context.ts';
+import { automationCreationContext, subagentAnnouncement } from '../agent/context.ts';
 import { RuntimeMaintenanceError } from '../bus/admission.ts';
 import { AgentLoopCancellation } from '../agent/loop.ts';
 import type { AgentLoop, AgentRuntime } from '../agent/loop.ts';
@@ -563,21 +563,52 @@ export class GatewayChat {
     this.#broadcast(chat, { event: 'subagent_task', task: status });
   }
 
-  async deliverSubagent(owner: SubagentOwner, status: SubagentStatus): Promise<void> {
-    const chat = owner.key.slice(10);
-    if (this.#closed || this.#controls.has(chat) || !websocketSessionKey(owner.key)) return;
-    const header = await this.#state.readHeader(owner.key);
-    if (automationSessionGeneration(header) !== owner.generation || this.#closed || this.#controls.has(chat)) return;
-    const turn = 'subagent:' + status.task_id, now = Date.now();
-    const text = 'Subagent ' + status.label + ' ' + (status.state === 'done' ? 'completed.' : 'ended (' + status.state + ').') +
-      (status.result ? '\n\n' + status.result : status.error ? '\n\n' + status.error : '');
-    const answer = { text, side_channel: true };
-    await this.#state.appendHistory(owner.key, [new HistoryFact('answer', answer, { turnId: turn, phase: 'answer', sequence: 1, createdAtMs: now }),
-      new HistoryFact('completion', { outcome: 'completed' }, { turnId: turn, phase: 'complete', sequence: 2, createdAtMs: now })], owner.generation);
-    if (this.#closed || this.#controls.has(chat) || automationSessionGeneration(await this.#state.readHeader(owner.key)) !== owner.generation) return;
-    this.#broadcast(chat, { event: 'message', turn_id: turn, turn_phase: 'answer', turn_seq: 1, ...answer });
-    this.#broadcast(chat, { event: 'turn_end', turn_id: turn, turn_phase: 'complete', turn_seq: 2, outcome: 'completed' });
-    this.#sessionUpdated(chat, 'thread');
+  async deliverSubagent(owner: SubagentOwner, status: SubagentStatus, signal: AbortSignal): Promise<void> {
+    if (!websocketSessionKey(owner.key)) return;
+    const chat = owner.key.slice(10), id = 'subagent:' + status.task_id;
+    const stateText = status.state === 'done' ? 'completed successfully' : status.state === 'cancelled' ? 'was cancelled'
+      : status.state === 'incomplete' ? 'stopped before completing the task' : 'failed';
+    const report = subagentAnnouncement({ label: status.label, status_text: stateText, task: status.task_description,
+      result: status.result ?? '', stop_reason: status.stop_reason, error: status.error, partial_result: status.partial }) +
+      (Object.keys(status.receipts).length ? '\nMessage receipts: ' + JSON.stringify(status.receipts) : '');
+    for (;;) {
+      signal.throwIfAborted();
+      if (this.#closed || this.#controls.has(chat)) return;
+      const header = await this.#state.readHeader(owner.key, signal);
+      if (automationSessionGeneration(header) !== owner.generation || this.#closed || this.#controls.has(chat)) return;
+      const active = this.#active.get(chat);
+      if (active) {
+        if (await this.#loop.offerSubagentResult(owner.key, owner.generation, status.task_id, report, signal)) return;
+        await this.#waitForPreceding(active, signal);
+        continue;
+      }
+      if (this.#inputs.has(chat) || this.#compacts.has(chat) || header?.metadata.pending_user_turn || header?.metadata.runtime_checkpoint) {
+        await delay(50, undefined, { signal });
+        continue;
+      }
+      await this.#runBoundTurn(chat, id, signal, async childSignal => {
+        const session = await this.#state.read(owner.key, childSignal);
+        if (this.#closed || this.#controls.has(chat) || automationSessionGeneration(session) !== owner.generation ||
+            session?.messages.some(row => row.injected_event === 'subagent_result' && row.subagent_task_id === status.task_id)) return;
+        const stream: StreamTurn = { turn: id, generation: owner.generation, sequence: 0, answer: '', reasoning: '',
+          answerStart: null, reasoningStart: null, ended: false, segment: 0, sources: new GatewayResponseSources(), inputIds: [] };
+        this.#streams.set(chat, stream);
+        let outcome = 'failed', answer = '';
+        const detach = this.#bus.on('turn_completed', event => {
+          if (event.context.sessionKey === owner.key && event.context.metadata.webui_turn_id === id) outcome = event.outcome ?? 'failed';
+        });
+        try {
+          const result = await this.#loop.processMessage(new InboundMessage({ channel: 'websocket', chatId: chat,
+            senderId: 'subagent', inputRole: 'system', content: report, sessionKeyOverride: owner.key,
+            sessionGeneration: owner.generation, requireExistingSession: true, metadata: { webui_turn_id: id },
+          }), { signal: childSignal, enableStreaming: this.#streaming, publishCompletion: true, publishAcceptance: false, subagentResultId: status.task_id });
+          answer = result?.content ?? '';
+        } catch { if (childSignal.aborted) outcome = 'cancelled'; }
+        finally { detach(); }
+        await this.#finishStream(chat, owner.key, id, owner.generation, stream, answer, outcome);
+      });
+      return;
+    }
   }
 
   async submitAutomation(turn: AutomationTurn, parentSignal: AbortSignal): Promise<string> {
@@ -602,12 +633,15 @@ export class GatewayChat {
       }
       if (!busy()) break;
     }
-    const controller = new AbortController(), signal = AbortSignal.any([parentSignal, controller.signal]);
+    return this.#runBoundTurn(chat, turn.id, parentSignal, signal => this.#executeAutomation(chat, turn, signal));
+  }
 
-    const task = this.#executeAutomation(chat, turn, signal);
+  async #runBoundTurn<T>(chat: string, id: string, parentSignal: AbortSignal, execute: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController(), signal = AbortSignal.any([parentSignal, controller.signal]);
+    const task = execute(signal);
     const publicTask = task.then(() => {});
     this.#turnControllers.set(chat, controller);
-    this.#activeTurns.set(chat, turn.id);
+    this.#activeTurns.set(chat, id);
     this.#active.set(chat, publicTask);
     void publicTask.catch(() => {});
     try { return await task; }

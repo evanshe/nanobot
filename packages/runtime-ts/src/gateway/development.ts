@@ -136,7 +136,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   let archiver: OrdinaryMemoryArchiver | undefined;
   const subagents = subagentsAllowed ? new GatewaySubagents({ sessions: store.state, admission: bus.admission, context, dataDirectory,
     concurrency: Math.min(128, config.data.agents.defaults.maxConcurrentSubagents), maxIterations: config.data.agents.defaults.maxToolIterations,
-    maxResultChars: config.data.agents.defaults.maxToolResultChars, archive: { archive: (spec, signal) => archiver!.archive(spec, signal) }, changed: async (owner, status) => { await chat?.notifySubagent(owner, status); }, announce: async (owner, status) => { await chat?.deliverSubagent(owner, status); } }) : undefined;
+    maxResultChars: config.data.agents.defaults.maxToolResultChars, archive: { archive: (spec, signal) => archiver!.archive(spec, signal) }, changed: async (owner, status) => { await chat?.notifySubagent(owner, status); }, announce: async (owner, status, signal) => { await chat?.deliverSubagent(owner, status, signal); } }) : undefined;
   const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory, workspaceScopes: new WorkspaceScopeResolver(defaults), tools,
     toolsForTurn: (session, message, base, runtime, scope) => {
       if (message.metadata._automation_turn || message.channel !== 'websocket') return base;

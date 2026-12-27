@@ -45,6 +45,9 @@ try {
     await evaluate(`document.querySelector('[aria-label="Message input"]').focus()`);
     await call('Input.insertText', { text: 'Start the installed fixture subagents' });
     for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    const original = await until(() => outgoing.find(frame => frame.type === 'message' && frame.content === 'Start the installed fixture subagents'));
+    await until(() => incoming.find(frame => frame.event === 'turn_end' && frame.turn_id === original.turn_id && frame.outcome === 'completed'));
+    console.log(JSON.stringify({ stage: 'subagent-parent-idle' }));
     const started = await until(() => incoming.find(frame => frame.event === 'subagent_task' && frame.task?.label === 'Installed cancellable child' && frame.task.state === 'running'));
     const trigger = `document.querySelector('[data-testid="subagent-task-dock-trigger"]')`;
     await until(() => evaluate(`!!(${trigger})`));
@@ -64,6 +67,8 @@ try {
     await until(() => evaluate(`!!(${close})`));
     await evaluate(`(${close}).click()`);
     const done = await until(() => incoming.find(frame => frame.event === 'subagent_task' && frame.task?.label === 'Installed completed child' && frame.task.state === 'done'));
+    await until(() => evaluate("document.body.innerText.includes('Installed parent summarized the child finding')"));
+    assert.equal(await evaluate("document.body.innerText.includes('This is an automated task report')"), false);
     const interrupted = await until(() => incoming.find(frame => frame.event === 'subagent_task' && frame.task?.label === 'Installed restart child' && frame.task.state === 'running' && frame.task?.partial === true));
     const disclosure = `document.querySelector('[data-subagent-results-summary]')`;
     await until(() => evaluate(`!!(${disclosure})`));
@@ -74,7 +79,7 @@ try {
     await until(() => evaluate(`document.querySelector('[role="dialog"]')?.innerText.includes('Installed subagent finding')`));
     assert.ok(responses.some(url => url.includes('/subagents/' + done.task.task_id + '/webui-thread')));
     assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
-    console.log(JSON.stringify({ subagents: true, progress: true, cancelled: true, results: true,
+    console.log(JSON.stringify({ subagents: true, progress: true, cancelled: true, results: true, parentSummary: true,
       chat: started.chat_id, completed: done.task.task_id, cancelledId: started.task.task_id, interrupted: interrupted.task.task_id }));
   } else if (args.triggerSettings) {
     await evaluate(`location.hash = '/settings?section=automations'`);

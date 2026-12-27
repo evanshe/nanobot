@@ -24,6 +24,9 @@ const templates = new nunjucks.Environment(new ContextTemplateLoader(), { autoes
 const render = (name: string, values: Record<string, unknown>): string => templates.render(name, values);
 export function archiveCheckpointPrompt(archiveCount: number): string { return stripPythonWhitespace(render('agent/consolidator_archive.md', { archive_count: archiveCount })); }
 export function cronReminderPrompt(message: string): string { return stripPythonWhitespace(render('agent/cron_reminder.md', { message })); }
+export function subagentAnnouncement(values: { label: string; status_text: string; task: string; result: string; stop_reason: string | null; error: string | null; partial_result: boolean }): string {
+  return stripPythonWhitespace(render('agent/subagent_announce.md', values));
+}
 export function automationCreationContext(): RuntimeContextBlock { return { source: 'webui_automation_creation', content: stripPythonWhitespace(render('agent/automation_creation.md', {})) }; }
 export type RuntimeContextBlock = Readonly<{ source: string; content: string }>;
 export type TranscriptInput = {
