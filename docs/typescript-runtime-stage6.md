@@ -54,3 +54,11 @@ Local comparisons use the actual Python provider contracts and isolated loopback
 
 - If xAI returns HTTP 401 during its hosted-search recovery after the first response showed output, the gateway can surface an authentication error because its OAuth retry gate still sees the original output. An ordinary pre-output HTTP 401 can refresh the credential once.
 - The xAI model catalog can report `supports_backend_search: true`. An ordinary preset needs an explicit `x_search` tool declaration to enable that search and its default `max_turns`. The model catalog flag alone does not change the model request.
+
+## 6.2 Dream memory
+
+Dream captures a fixed range of valid journal records and exposes them through bounded, numbered pages to a private agent run. The owner verifies that the model read every page before accepting its changes. Concurrent appends belong to the next run and the cursor only advances after a completed run. Manual execution, scheduled execution and version restoration share one workspace lock.
+
+The Dream tool registry stages UTF-8 writes and patches inside the pilot's resident memory, Wiki and skills. A private transaction applies the edits with its cursor and records a scoped revision. Startup finishes an interrupted transaction without another provider call. A newer memory edit prevents recovery or restoration from overwriting it. Revision identifiers belong to the pilot's private state. They do not require workspace Git or the Python source profile.
+
+The loopback gateway fixture exercises the real model runner, file tools and usage source. It covers incomplete history, concurrent appends, serialized execution, conflicting restores and restart during a partially applied transaction.

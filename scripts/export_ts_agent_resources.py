@@ -10,7 +10,7 @@ expected = {}
 defaults = {}
 default_names = {'AGENTS.md', 'USER.md', 'SOUL.md', 'legacy/SOUL.md', 'memory/MEMORY.md'}
 templates = {'AGENTS.md', 'USER.md', 'SOUL.md', 'legacy/SOUL.md', 'memory/MEMORY.md',
-             'agent/consolidator_archive.md', 'agent/identity.md', 'agent/platform_policy.md', 'agent/tool_contract.md',
+             'agent/consolidator_archive.md', 'agent/dream.md', 'agent/identity.md', 'agent/platform_policy.md', 'agent/tool_contract.md',
              'agent/skills_section.md', 'agent/_snippets/untrusted_content.md'}
 tracked_skills = {Path(value.decode()) for value in subprocess.check_output(
     ['git', 'ls-files', '-z', '--', 'nanobot/skills'], cwd=root,
@@ -26,7 +26,7 @@ for folder in ('templates', 'skills'):
             else:
                 expected[Path(folder) / path.relative_to(source)] = path.read_bytes()
 expected[Path('templates/defaults.json')] = (
-    json.dumps(defaults, ensure_ascii=False, indent=2) + '\n'
+    json.dumps(defaults, ensure_ascii=False, indent=2, sort_keys=True) + '\n'
 ).encode()
 parser = argparse.ArgumentParser()
 parser.add_argument('--check', action='store_true')

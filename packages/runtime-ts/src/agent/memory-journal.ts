@@ -33,6 +33,18 @@ function memoryCursor(source: string | undefined): number | null {
 function decimalDigits(value: string): string {
   return [...value].map(char => { if (!/\p{Nd}/u.test(char)) return char; const point = char.codePointAt(0)!; let start = point; while (start > 0 && /\p{Nd}/u.test(String.fromCodePoint(start - 1))) start--; return String((point - start) % 10); }).join('');
 }
+export function memoryJournalLockPath(state: string, workspace: string): string {
+  return join(state, '.memory-journal-' + createHash('sha256').update(workspace).digest('hex') + '.lock');
+}
+export function decodeMemoryHistoryRow(text: string): MemoryHistoryEntry | undefined {
+  let decoded: ReturnType<typeof parseMemoryRow>;
+  try { decoded = parseMemoryRow(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; return; }
+  if (!decoded) return;
+  const { row, cursorSource } = decoded, cursor = memoryCursor(cursorSource);
+  if (cursor === null || typeof row.timestamp !== 'string' || typeof row.content !== 'string' ||
+      row.session_key !== undefined && row.session_key !== null && typeof row.session_key !== 'string') return;
+  return { cursor, timestamp: row.timestamp, content: row.content, ...(typeof row.session_key === 'string' ? { session_key: row.session_key } : {}) };
+}
 /** Runtime-only journal. No Dream cursor, Git engine, model, tool or profile migration owner. */
 export class MemoryJournal {
   readonly #workspace: string; readonly #allowedRoot: string; readonly #state: string; readonly #clock: () => Date;
@@ -75,7 +87,7 @@ export class MemoryJournal {
   }
   async #append(contents: readonly string[], sessionKey: string | undefined, signal: AbortSignal): Promise<number> {
     if (await canonicalStoragePath(this.#state) !== this.#state) throw new WorkspaceBoundaryError('memory journal state directory changed its approved path');
-    const lock = join(this.#state, '.memory-journal-' + createHash('sha256').update(this.#workspace).digest('hex') + '.lock'); await regularLeaf(lock);
+    const lock = memoryJournalLockPath(this.#state, this.#workspace); await regularLeaf(lock);
     return withNamespaceLock(lock, async () => {
       signal.throwIfAborted(); const paths = await this.#paths(); let counter: number | null = null; const counterFile = await readOpened(paths.cursor);
       if (counterFile) try { const info = await counterFile.stat(); if (info.size > 512) throw new Error('memory journal cursor is too large'); let text = ''; try { text = decimalDigits(stripPythonWhitespace(new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(await counterFile.readFile()))); } catch (error) { if (!(error instanceof TypeError)) throw error; } if (/^[+-]?\d(?:_?\d)*$/.test(text)) { const parsed = BigInt(text.replaceAll('_', '')); if (parsed > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError('memory journal cursor exceeds the supported safe range'); if (parsed >= 0n) counter = Number(parsed); } } finally { await counterFile.close(); }

@@ -109,7 +109,7 @@ export class DevelopmentModelRuntime {
       return withPriorUsage(chatFailure(error instanceof ChatTransportError ? error : new ChatTransportError('Provider account request failed.', { kind: 'oauth_auth_required', shouldRetry: false })), false);
     }
   }
-  resolve(config: Configuration, options: { usageSource?: 'user' | 'system'; metadata?: ConfigObject; hasMedia?: boolean; environment?: Readonly<Record<string, string | undefined>> } = {}): AgentRuntime {
+  resolve(config: Configuration, options: { usageSource?: 'user' | 'system' | 'dream'; metadata?: ConfigObject; hasMedia?: boolean; environment?: Readonly<Record<string, string | undefined>> } = {}): AgentRuntime {
     const { snapshot: { candidates, ...snapshot }, wire } = developmentModelPlan(config, this.binding, options);
     const providerFor = (candidate: DevelopmentChainCandidate, index: number): AgentModel => {
       const { transport, options: adapterOptions, key, oauth } = wire[index];
