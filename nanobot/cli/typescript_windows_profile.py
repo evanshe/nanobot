@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -34,6 +35,32 @@ foreach ($path in ($env:NANOBOT_PILOT_PATHS | ConvertFrom-Json)) {
     }
 }
 """
+
+
+def require_windows_local_storage(path: Path) -> None:
+    """Reject Win32 device/stream names and objects outside ordinary local files."""
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    drive = path.drive
+    if len(drive) != 2 or drive[1] != ":" or any(
+        ":" in part or part.endswith((".", " ")) or Path(part).is_reserved() for part in path.parts[1:]
+    ):
+        raise RuntimeOwnershipError("Windows pilot paths must use canonical files on a local drive")
+    drive_type = ctypes.WinDLL("kernel32", use_last_error=True).GetDriveTypeW
+    drive_type.argtypes = [wintypes.LPCWSTR]
+    drive_type.restype = wintypes.UINT
+    if drive_type(path.anchor) != 3:  # DRIVE_FIXED
+        raise RuntimeOwnershipError("Windows pilot storage requires a fixed local drive")
+    for entry in (*reversed(path.parents), path):
+        try:
+            info = entry.lstat()
+        except FileNotFoundError:
+            continue
+        if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise RuntimeOwnershipError("Windows pilot storage cannot traverse reparse points")
 
 
 def check_windows_pilot_acl(paths: Sequence[Path], *, limit_acl: bool = False) -> None:

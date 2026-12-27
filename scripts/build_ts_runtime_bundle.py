@@ -168,7 +168,22 @@ def assert_runtime(node: Path, runtime: Path, env: dict[str, str]) -> None:
       const load = createRequire(require('node:path').join(process.cwd(), 'package.json'));
       const sqlite = load('sqlite3');
       const session = load('./native/build/Release/session_fs.node');
-      if (typeof session.lock !== 'function') throw new Error('session addon did not load');
+      const fs = require('node:fs'), path = require('node:path');
+      const hold = fs.mkdtempSync(path.join(process.cwd(), '.native-lock-'));
+      const name = path.join(hold, 'lock');
+      const first = fs.openSync(name, 'wx+'), second = fs.openSync(name, 'r+');
+      try {
+        if (!session.lock(first, false) || session.lock(second, false)) throw new Error('native lock did not exclude a second handle');
+        session.lock(first, true);
+        if (!session.lock(second, false)) throw new Error('native lock could not be reacquired');
+        session.lock(second, true);
+        if (process.platform !== 'linux' && path.relative(name, session.descriptorPath(first))) throw new Error('native file identity did not match its opened path');
+        if (process.platform === 'win32' && session.windowsEntry(name) !== 1) throw new Error('expected a regular local Windows file');
+      } finally {
+        fs.closeSync(second);
+        fs.closeSync(first);
+        fs.rmSync(hold, { recursive: true, force: true });
+      }
       const database = new sqlite.Database(':memory:');
       database.get('select 42 as answer', (error, row) => {
         if (error || row.answer !== 42) throw error ?? new Error('SQLite probe failed');

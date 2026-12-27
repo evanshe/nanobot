@@ -39,6 +39,7 @@ export class GatewayExtensionSandbox {
   }
 
   async available(command: string): Promise<boolean> {
+    if (process.platform !== 'linux') return false;
     try { await this.#executable(command); return true; }
     catch (error) { if (error instanceof GatewayReadError) return false; throw error; }
   }
@@ -46,6 +47,7 @@ export class GatewayExtensionSandbox {
   async command(command: string, args: readonly string[], options: {
     cwd?: string; env?: Record<string, string>; readonlyPackage?: string; dataDirectory?: string; managedCode?: string; bindNode?: boolean;
   } = {}): Promise<{ argv: string[]; cwd: string; environment: NodeJS.ProcessEnv }> {
+    if (process.platform !== 'linux') throw new GatewayReadError(501, 'Local extension processes require Linux bwrap confinement');
     const { workspaceRoot, configRoot } = this.#roots, executable = await this.#executable(command, options.managedCode), cwd = this.#resolve(options.cwd || workspaceRoot);
     const data = options.dataDirectory, readOnly = options.readonlyPackage, managedCode = options.managedCode;
     if (managedCode) await this.#paths.storage(join(managedCode, '.sandbox-boundary'));

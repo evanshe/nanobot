@@ -13,6 +13,7 @@ import stat
 import sys
 import tempfile
 import warnings
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast
@@ -55,7 +56,7 @@ class PilotServices(TypedDict):
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
-    raw: object = json.loads(path.read_text())
+    raw: object = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
@@ -388,6 +389,9 @@ def _absolute(raw: str | Path) -> Path:
     path = Path(raw)
     if not path.is_absolute() or path.resolve() != path or any(char in str(path) for char in "\0\r\n"):
         raise ValueError("Pilot roots must be explicit canonical absolute paths")
+    from nanobot.cli.typescript_windows_profile import require_windows_local_storage
+
+    require_windows_local_storage(path)
     return path
 
 
@@ -397,9 +401,11 @@ def _within(root: Path, path: Path) -> bool:
 
 def _remap(value: Any, mapping: list[tuple[Path, Path]]) -> Any:
     if isinstance(value, str):
-        for old, new in mapping:
-            if value == str(old) or value.startswith(str(old) + "/"):
-                return str(new) + value[len(str(old)):]
+        path = Path(value)
+        if path.is_absolute() and ".." not in path.parts:
+            for old, new in mapping:
+                if path.is_relative_to(old):
+                    return str(new / path.relative_to(old))
     if isinstance(value, list):
         return [_remap(item, mapping) for item in cast(list[Any], value)]
     if isinstance(value, dict):
@@ -408,13 +414,16 @@ def _remap(value: Any, mapping: list[tuple[Path, Path]]) -> Any:
 
 
 def _private_json(path: Path, value: object) -> None:
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     path.chmod(0o600)
 
 
 def _snapshot(source: Path, target: Path, records: dict[str, tuple[int, int, int, int, str]], budget: list[int]) -> None:
     info = source.lstat()
-    if source.resolve() != source or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) or stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+    if (source.resolve() != source
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
+            or stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
         raise ValueError("Source snapshot contains an alias or unsupported file")
     if len(records) >= 100000:
         raise ValueError("Pilot copy exceeds the supported file inventory")
@@ -463,7 +472,7 @@ def _disable_copied_cron(root: Path) -> None:
 
     jobs = root / "cron" / "jobs.json"
     if jobs.exists():
-        raw: dict[str, object] = json.loads(jobs.read_text())
+        raw: dict[str, object] = json.loads(jobs.read_text(encoding="utf-8"))
         rows = raw.get("jobs")
         if isinstance(rows, list):
             for row in cast(list[object], rows):
@@ -472,11 +481,11 @@ def _disable_copied_cron(root: Path) -> None:
 
     actions = root / "cron" / "action.jsonl"
     if actions.exists():
-        rows = [cast(dict[str, object], json.loads(line)) for line in actions.read_text().splitlines() if line.strip()]
+        rows = [cast(dict[str, object], json.loads(line)) for line in actions.read_text(encoding="utf-8").splitlines() if line.strip()]
         for row in rows:
             if row.get("action") in {"add", "update"}:
                 disable(row.get("params"))
-        actions.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+        actions.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
 
 
 
@@ -492,7 +501,7 @@ def _isolate_copied_triggers(workspace: Path, config: Path) -> None:
             shutil.rmtree(path)
     records = private / "triggers.json"
     if records.exists():
-        raw: dict[str, object] = json.loads(records.read_text())
+        raw: dict[str, object] = json.loads(records.read_text(encoding="utf-8"))
         rows = raw.get("triggers")
         if isinstance(rows, list):
             for row in cast(list[dict[str, object]], rows):
@@ -521,13 +530,12 @@ def _rewrite_copied_data(root: Path, mapping: list[tuple[Path, Path]]) -> None:
             # All files including WAL were copied under the source's exclusive
             # store lease. SQLite touches only this private copy, never the source.
             temporary = path.with_name(path.name + ".private-backup")
-            with sqlite3.connect(path) as copied, sqlite3.connect(temporary) as backup:
+            with closing(sqlite3.connect(path)) as copied, closing(sqlite3.connect(temporary)) as backup:
                 copied.backup(backup)
-            path.unlink()
             temporary.replace(path)
             for suffix in ("-wal", "-shm"):
                 path.with_name(path.name + suffix).unlink(missing_ok=True)
-            with sqlite3.connect(path) as database:
+            with closing(sqlite3.connect(path)) as database, database:
                 def quote(name: str) -> str:
                     return '"' + name.replace('"', '""') + '"'
 
@@ -549,32 +557,32 @@ def _rewrite_copied_data(root: Path, mapping: list[tuple[Path, Path]]) -> None:
             path.chmod(0o600)
         elif path.suffix in {".json", ".jsonl"}:
             try:
-                rows = path.read_text().splitlines() if path.suffix == ".jsonl" else [path.read_text()]
+                rows = path.read_text(encoding="utf-8").splitlines() if path.suffix == ".jsonl" else [path.read_text(encoding="utf-8")]
                 rewritten = [json.dumps(_remap(json.loads(row), mapping), ensure_ascii=False) for row in rows]
-                path.write_text("\n".join(rewritten) + "\n")
+                path.write_text("\n".join(rewritten) + "\n", encoding="utf-8")
             except (ValueError, UnicodeError):
                 raise ValueError("Structured copied data is invalid") from None
         elif path.name == ".workspace":
-            path.write_text(_remap(path.read_text().strip(), mapping) + "\n")
+            path.write_text(_remap(path.read_text(encoding="utf-8").strip(), mapping) + "\n", encoding="utf-8")
 
 
 def _bind_copied_subagents(state: Path, workspace: Path, target_workspace: Path) -> int:
     """Bind a legacy child only to the copied conversation containing its original input."""
     marker = workspace / ".nanobot" / "workspace-id"
     if marker.is_file():
-        identity = marker.read_text().strip()
+        identity = marker.read_text(encoding="utf-8").strip()
         candidates = [state / identity] if re.fullmatch(r"[0-9a-f]{32}", identity) else []
     else:
         candidates = [path for path in state.iterdir() if re.fullmatch(r"[0-9a-f]{32}", path.name)]
     owned = [
         path / "sessions.sqlite3" for path in candidates
-        if (path / ".workspace").is_file() and (path / ".workspace").read_text().strip() == str(target_workspace)
+        if (path / ".workspace").is_file() and (path / ".workspace").read_text(encoding="utf-8").strip() == str(target_workspace)
         and (path / "sessions.sqlite3").is_file()
     ]
     if len(owned) != 1:
         return 0
 
-    with sqlite3.connect(owned[0]) as db:
+    with closing(sqlite3.connect(owned[0])) as db, db:
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {"sessions", "messages"} <= tables:
             return 0
@@ -639,8 +647,8 @@ def _bind_copied_subagents(state: Path, workspace: Path, target_workspace: Path)
 
 
 def create_private_pilot(*, source: dict[str, str], destination: Path, services_path: Path, model: str, provenance: str, source_stopped: bool) -> Path:
-    if sys.platform != "linux" or not source_stopped or provenance not in {"synthetic-fixture", "explicit-source"}:
-        raise ValueError("Linux pilot creation requires explicit provenance and a stopped source")
+    if sys.platform not in {"linux", "darwin", "win32"} or not source_stopped or provenance not in {"synthetic-fixture", "explicit-source"}:
+        raise ValueError("Pilot creation requires a supported platform, explicit provenance and a stopped source")
     original = {name: _absolute(source[name]) for name in _ROOT_NAMES}
     # A state/workspace ancestor of config could copy authentication domains
     # wholesale. A workspace nested under config is safe only when state is disjoint.
@@ -678,7 +686,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
             config_path = original["configRoot"] / "config.json"
             require_typescript_tool_compatibility(config_path)
             _snapshot(config_path, staging / "source-config.json", records, [0])
-            raw = json.loads((staging / "source-config.json").read_text())
+            raw = json.loads((staging / "source-config.json").read_text(encoding="utf-8"))
             environment = dict(os.environ)
             try:
                 os.environ.clear()

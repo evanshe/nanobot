@@ -3,15 +3,43 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, parse, sep, dirname, relative, basename } from 'node:path';
 import { lstat, mkdir, open, readFile, readdir, readlink, stat, unlink, chmod } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import { atomicPrivateWrite, fsyncDirectory, withNamespaceLock } from './files.ts';
+import { atomicPrivateWrite, fsyncDirectory, windowsEntry, withNamespaceLock } from './files.ts';
 const identity = /^[0-9a-f]{32}$/;
 const expand = (path: string) => path === '~' ? homedir() : path.startsWith('~/') ? `${homedir()}${sep}${path.slice(2)}` : path;
+const macPathKey = (name: string): string => name.normalize('NFD').toLowerCase();
+export function storagePathContains(root: string, name: string): boolean {
+  // Case folding is conservative on case-sensitive Darwin volumes and avoids
+  // treating a differently spelled sibling as an independent authority.
+  const suffix = process.platform === 'darwin' ? relative(macPathKey(root), macPathKey(name)) : relative(root, name);
+  return !suffix || suffix !== '..' && !suffix.startsWith('..' + sep) && !isAbsolute(suffix);
+}
+export function matchesOpenedStoragePath(expected: string, observed: string): boolean {
+  return process.platform === 'win32' ? !relative(expected, observed) : expected === observed;
+}
+function windowsComponents(path: string): string[] {
+  if (!/^[A-Za-z]:[\\/]/u.test(path)) throw new Error('Storage requires a canonical local Windows drive path');
+  const parts = path.slice(3).split(/[\\/]/u);
+  if (parts.some(part => part !== '.' && part !== '..' && (
+    /[<>:"|?*\u0000-\u001f]/u.test(part) || /[ .]$/u.test(part)
+    || /^(?:con|conin\$|conout\$|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:[ .]|$)/iu.test(part)
+  ))) throw new Error('A Windows storage path uses an unsupported device, stream or alias');
+  return parts;
+}
 export async function canonicalStoragePath(value: string, links = new Set<string>()): Promise<string> {
   const path = expand(value), absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`, root = parse(absolute).root;
   let current = root;
-  for (const part of absolute.slice(root.length).split(sep)) {
+  const windows = process.platform === 'win32';
+  const parts = windows ? windowsComponents(absolute) : absolute.slice(root.length).split(sep);
+  if (windows) windowsEntry(root);
+  for (const part of parts) {
     if (!part || part === '.') continue; if (part === '..') { current = dirname(current); continue; }
-    const candidate = join(current, part); let symbolic = false;
+    const candidate = join(current, part);
+    if (windows) {
+      if (windowsEntry(candidate) === 2) throw new Error('A Windows storage path uses an unsupported reparse point');
+      current = candidate;
+      continue;
+    }
+    let symbolic = false;
     try { symbolic = (await lstat(candidate)).isSymbolicLink(); } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
     if (symbolic) {
       if (links.has(candidate)) throw new Error(`Symlink loop at ${candidate}`); links.add(candidate);
@@ -54,8 +82,7 @@ export class SessionLocation {
   }
   static async open(workspace: string, sessionsRoot: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<SessionLocation> {
     const canonical = await canonicalStoragePath(workspace), root = await canonicalStoragePath(sessionsRoot);
-    const nested = relative(canonical, root);
-    if (!nested || !nested.startsWith(`..${sep}`) && nested !== '..' && !isAbsolute(nested)) throw new Error('session storage must be outside the agent workspace');
+    if (storagePathContains(canonical, root)) throw new Error('session storage must be outside the agent workspace');
     await mkdir(canonical, { recursive: true }); await mkdir(root, { recursive: true }); await chmod(root, 0o700);
     return withNamespaceLock(join(root, '.workspace-migration.lock'), async () => {
       const stateDirectory = join(canonical, '.nanobot'); await rejectSymlink(stateDirectory, 'workspace state directory'); await mkdir(stateDirectory, { recursive: true });

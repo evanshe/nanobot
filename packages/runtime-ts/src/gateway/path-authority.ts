@@ -1,10 +1,10 @@
 import { lstat } from 'node:fs/promises';
-import { isAbsolute, relative, sep, join, dirname } from 'node:path';
-import { canonicalStoragePath } from '../session/location.ts';
+import { join, dirname } from 'node:path';
+import { canonicalStoragePath, storagePathContains } from '../session/location.ts';
 import { validateGatewayIsolation } from './isolation.ts';
 import type { GatewayIsolation } from './isolation.ts';
 import { GatewayReadError } from './reads.ts';
-const contains = (root: string, path: string) => { const suffix = relative(root, path); return !suffix || suffix !== '..' && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix); };
+const contains = storagePathContains;
 const overlaps = (left: string, right: string) => contains(left, right) || contains(right, left);
 /** An isolated pilot's operator-approved project roots remain a ceiling even for a full-access project. */
 export class GatewayPathAuthority {
@@ -16,7 +16,7 @@ export class GatewayPathAuthority {
     if (additional.length > 15) throw new GatewayReadError(400, 'at most sixteen isolated project roots are allowed');
     const projects = new Set([isolation.target.workspaceRoot]);
     for (const raw of additional) {
-      const verified = await validateGatewayIsolation(isolation.source, { ...isolation.target, workspaceRoot: raw }); let info; try { info = await lstat(verified.target.workspaceRoot); } catch { throw new GatewayReadError(400, 'additional pilot project root must exist'); } if (!info.isDirectory()) throw new GatewayReadError(400, 'additional pilot project root must be a directory'); projects.add(verified.target.workspaceRoot);
+      const verified = await validateGatewayIsolation(isolation.source, { ...isolation.target, workspaceRoot: raw }, { packaged: isolation.packaged === true }); let info; try { info = await lstat(verified.target.workspaceRoot); } catch { throw new GatewayReadError(400, 'additional pilot project root must exist'); } if (!info.isDirectory()) throw new GatewayReadError(400, 'additional pilot project root must be a directory'); projects.add(verified.target.workspaceRoot);
     }
     for (const project of projects) if ([isolation.target.configRoot, isolation.target.stateRoot].some(root => overlaps(root, project))) throw new GatewayReadError(403, 'project roots must be separate from pilot configuration and state');
     const owner = new GatewayPathAuthority(isolation, [...projects]); await owner.activate(); return owner;

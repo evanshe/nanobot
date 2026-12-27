@@ -19,7 +19,7 @@ try {
   if (!object(input) || typeof input.trigger !== 'string' || typeof input.content !== 'string') throw new GatewayReadError(400, 'Invalid trigger input.');
   const pilot = await GatewayPilotAdmission.open(process.argv[2], input.observation, input.kind === 'wheel' ? input : undefined);
   if (!pilot.services.triggers) throw new GatewayReadError(403, 'This private profile has no local trigger grant.');
-  const paths = await GatewayPathAuthority.create({ source: pilot.source, target: pilot.target });
+  const paths = await GatewayPathAuthority.create({ source: pilot.source, target: pilot.target, packaged: pilot.packaged });
   const files = new AutomationStorage(pilot.target.configRoot, pilot.target.workspaceRoot, path => paths.automation(path), Date.now, true);
   const item = await enqueueLocalTrigger(files, input.trigger, input.content,
     key => readOwnedSessionGeneration(pilot.target.workspaceRoot, pilot.target.stateRoot, key, path => paths.storage(path)));

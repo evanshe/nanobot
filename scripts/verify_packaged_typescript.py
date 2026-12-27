@@ -210,10 +210,25 @@ def probe(wheel: Path) -> dict[str, object]:
         }), encoding="utf-8")
         services.chmod(0o600)
         pilot = root / "pilot"
-        cli(root, "nanobot.cli.typescript_pilot_profile", *(
-            piece for name, path in source.items() for piece in ("--" + name, str(path))
-        ), "--destination", str(pilot), "--services", str(services), "--model", "fixture",
-            "--provenance", "synthetic-fixture", "--source-stopped")
+        attachment = source["source-workspace"] / "归档附件.txt"
+        attachment.write_text("私有合成附件", encoding="utf-8")
+        legacy = source["source-state"] / "legacy-fixture.sqlite3"
+        with closing(sqlite3.connect(legacy)) as owner:
+            assert owner.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+            owner.execute("PRAGMA wal_autocheckpoint=0")
+            owner.execute("CREATE TABLE archived (attachment TEXT)")
+            owner.execute("INSERT INTO archived VALUES (?)", (json.dumps({"attachment": str(attachment)}),))
+            owner.commit()
+            assert legacy.with_name(legacy.name + "-wal").stat().st_size > 0
+            cli(root, "nanobot.cli.typescript_pilot_profile", *(
+                piece for name, path in source.items() for piece in ("--" + name, str(path))
+            ), "--destination", str(pilot), "--services", str(services), "--model", "fixture",
+                "--provenance", "synthetic-fixture", "--source-stopped")
+            assert json.loads(owner.execute("SELECT attachment FROM archived").fetchone()[0])["attachment"] == str(attachment)
+        with closing(sqlite3.connect(pilot / "state" / legacy.name)) as copied:
+            copied_path = Path(json.loads(copied.execute("SELECT attachment FROM archived").fetchone()[0])["attachment"])
+            assert copied_path == pilot / "workspace" / attachment.name
+            assert copied_path.read_text(encoding="utf-8") == "私有合成附件"
         selectors = ("--pilot-profile", str(pilot / "pilot.json"))
         with closing(socket.socket()) as port_socket:
             port_socket.bind(("127.0.0.1", 0))
@@ -294,7 +309,7 @@ def probe(wheel: Path) -> dict[str, object]:
                 "sqlite_lock_seconds": round(held, 4), "health_while_contended_seconds": round(health_latency, 4),
                 "service_command": service, "busy_update_refused": True, "cooperative_stop": True, "protected_restart": True,
                 "cold_node_rss_bytes": startup["rss_bytes"],
-                "preserved_session_rows": count, "frontend_tools_on_path": False,
+                "preserved_session_rows": count, "copied_legacy_wal_attachment": True, "frontend_tools_on_path": False,
             }
         finally:
             with suppress(ValueError):

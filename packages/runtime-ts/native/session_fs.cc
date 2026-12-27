@@ -3,10 +3,14 @@
 #include <stdint.h>
 #include <string.h>
 #include <string>
+#include <limits.h>
+#include <wchar.h>
 #include <vector>
-#ifdef __linux__
+#if defined(__linux__) || defined(__APPLE__)
 #include <fcntl.h>
 #include <unistd.h>
+#endif
+#ifdef __linux__
 #include <sys/syscall.h>
 #endif
 #ifdef _WIN32
@@ -93,6 +97,53 @@ static napi_value publish_directory(napi_env env, napi_callback_info info) {
   return fail(env, "Atomic exclusive directory publication is verified only on Linux");
 #endif
 }
+#ifdef _WIN32
+static napi_value windows_entry(napi_env env, napi_callback_info info) {
+  napi_value arg; size_t argc = 1, count;
+  napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr);
+  if (argc != 1 || napi_get_value_string_utf16(env, arg, nullptr, 0, &count) != napi_ok ||
+      count < 3 || count > 32760) return fail(env, "Expected a bounded local Windows path");
+  std::vector<char16_t> storage(count + 1);
+  if (napi_get_value_string_utf16(env, arg, storage.data(), storage.size(), &count) != napi_ok ||
+      storage[1] != u':' || storage[2] != u'\\') return fail(env, "Expected a local Windows drive path");
+  std::wstring path(storage.begin(), storage.begin() + count);
+  if (GetDriveTypeW(path.substr(0, 3).c_str()) != DRIVE_FIXED)
+    return fail(env, "Private TypeScript stores require a fixed local Windows drive");
+  DWORD attributes = GetFileAttributesW((L"\\\\?\\" + path).c_str());
+  int32_t result = 0;
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    DWORD error = GetLastError();
+    if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)
+      return fail(env, "Windows storage path identity is unavailable");
+  } else {
+    result = attributes & FILE_ATTRIBUTE_REPARSE_POINT ? 2 : 1;
+  }
+  napi_value value; napi_create_int32(env, result, &value); return value;
+}
+#endif
+
+#if defined(_WIN32) || defined(__APPLE__)
+static napi_value descriptor_path(napi_env env, napi_callback_info info) {
+  napi_value input; size_t argc = 1; int32_t fd;
+  napi_get_cb_info(env, info, &argc, &input, nullptr, nullptr);
+  if (argc != 1 || !descriptor(env, input, &fd)) return fail(env, "Expected an open file descriptor");
+  napi_value result;
+#ifdef _WIN32
+  std::vector<wchar_t> path(32768);
+  DWORD length = GetFinalPathNameByHandleW((HANDLE)_get_osfhandle(fd), path.data(),
+                                         (DWORD)path.size(), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (length < 7 || length >= path.size() || wcsncmp(path.data(), L"\\\\?\\", 4) != 0 || path[5] != L':')
+    return fail(env, "Windows handle has no canonical local file path");
+  napi_create_string_utf16(env, reinterpret_cast<const char16_t*>(path.data() + 4), length - 4, &result);
+#else
+  char path[PATH_MAX];
+  if (fcntl(fd, F_GETPATH, path) != 0) return fail(env, "macOS descriptor path is unavailable");
+  napi_create_string_utf8(env, path, NAPI_AUTO_LENGTH, &result);
+#endif
+  return result;
+}
+#endif
+
 static napi_value init(napi_env env, napi_value exports) {
   napi_value function;
   napi_create_function(env, "lock", NAPI_AUTO_LENGTH, lock, nullptr, &function);
@@ -101,6 +152,14 @@ static napi_value init(napi_env env, napi_value exports) {
   napi_set_named_property(env, exports, "setTimes", function);
   napi_create_function(env, "publishDirectory", NAPI_AUTO_LENGTH, publish_directory, nullptr, &function);
   napi_set_named_property(env, exports, "publishDirectory", function);
+#ifdef _WIN32
+  napi_create_function(env, "windowsEntry", NAPI_AUTO_LENGTH, windows_entry, nullptr, &function);
+  napi_set_named_property(env, exports, "windowsEntry", function);
+#endif
+#if defined(_WIN32) || defined(__APPLE__)
+  napi_create_function(env, "descriptorPath", NAPI_AUTO_LENGTH, descriptor_path, nullptr, &function);
+  napi_set_named_property(env, exports, "descriptorPath", function);
+#endif
   return exports;
 }
 NAPI_MODULE(NODE_GYP_MODULE_NAME, init)

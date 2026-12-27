@@ -250,6 +250,12 @@ A private supervisor pipe holds the packaged process lifecycle and carries rever
 
 The native probe starts the installed wheel with an empty `PATH`, opens its packaged WebUI, streams a loopback model reply and measures readiness during a held SQLite writer lock. It verifies the protected restart with a same-version staged wheel, preserves the recorded conversation, and runs the generated foreground service command where the existing manager supports service generation. The probe uses a disposable account and performs its own local shutdown.
 
+### Native copied profiles
+
+Only a verified packaged wheel can admit a copied macOS or Windows profile. The supervisor keeps the same explicit account/profile identity and the existing OS process controls. The gateway verifies separate filesystem identities, uses the OS file-lock primitive, and checks open-file identities before reading protected instance data. Windows pilots require a fixed local drive, private ACLs, and ordinary path components. Reparse points, device paths, alternate data streams, and shared file identities are refused. Copied SQLite stores retain WAL transactions and remap native path components to the copied roots.
+
+Linux-only process execution through bwrap and Dream recovery through Linux directory descriptors remain scoped to Linux. Supported network-backed features use their own existing grants. Descriptor-dependent file operations fail closed where their required native capability is unavailable.
+
 ### Installation, updates, and native acceptance
 
 Select the enhanced wheel by using the pinned public installer with `--wheel` and its reviewed SHA-256, or the equivalent PowerShell options. The wheel installs from an offline dependency directory and does not need Node, Bun, npm, or Git at runtime. A normal install and the existing 16-artifact manifest continue to select the Python/TUI wheel. Enhanced installations use the separately approved `typescript-wheels.json` manifest for Stable and Preview updates. Its proof authenticates the five enhanced wheels and binds the exact original manifest bytes, version, and candidate commit. Missing or invalid approval prevents the update and keeps the current installation.

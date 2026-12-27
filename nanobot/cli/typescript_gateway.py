@@ -19,7 +19,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from nanobot.cli.typescript_package import TypeScriptPackage, sha256_file
-from nanobot.cli.typescript_windows_profile import check_windows_pilot_acl
+from nanobot.cli.typescript_windows_profile import (
+    check_windows_pilot_acl,
+    require_windows_local_storage,
+)
 from nanobot.config.home import get_selected_home_path
 from nanobot.config.runtime_owner import (
     RuntimeOwnershipError,
@@ -67,6 +70,7 @@ class TypeScriptProfile:
     def open(cls, path: Path) -> TypeScriptProfile:
         if path.name != "pilot.json" or not path.is_absolute():
             raise RuntimeOwnershipError("Select an explicit canonical TypeScript pilot.json")
+        require_windows_local_storage(path)
         _private(path.parent, directory=True)
         dirs = tuple(path.parent / leaf for leaf in ("config", "state", "workspace"))
         marker_path = path.parent / "config/.typescript-pilot.json"
@@ -133,6 +137,7 @@ def _wheel_asset_hashes() -> dict[str, str]:
 def _environment(profile: Path) -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if key.upper() in {
         "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PROCESSOR_IDENTIFIER",
     }}
     system = env.get("SYSTEMROOT", env.get("SystemRoot", env.get("WINDIR", "")))
     env.update(
