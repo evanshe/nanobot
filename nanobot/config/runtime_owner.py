@@ -10,6 +10,24 @@ from typing import cast
 from nanobot.utils.atomic_file import atomic_write_lines, read_atomic_bytes
 
 _MAX_RECEIPT_BYTES = 128 * 1024
+_PILOT_MARKER = ".typescript-pilot.json"
+_PILOT_SELECTION_ERROR = "This copied profile is owned by the TypeScript pilot; select --runtime typescript --pilot-profile"
+
+
+def require_python_profile(config: Path) -> None:
+    marker = config.expanduser().resolve().parent / _PILOT_MARKER
+    if marker.exists() or marker.is_symlink():
+        raise ValueError(_PILOT_SELECTION_ERROR)
+
+
+def require_python_workspace(workspace: Path) -> None:
+    selected = workspace.expanduser().resolve()
+    for root in (selected, *selected.parents):
+        if selected != root and not selected.is_relative_to(root / "workspace"):
+            continue
+        marker = root / "config" / _PILOT_MARKER
+        if marker.exists() or marker.is_symlink():
+            raise ValueError(_PILOT_SELECTION_ERROR)
 
 
 def _tool_receipt(config: Path) -> Path:

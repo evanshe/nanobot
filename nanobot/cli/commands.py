@@ -46,7 +46,6 @@ from nanobot.cli.runtime_config import (  # noqa: E402
     _print_config_error,
     _print_model_setup_steps,
     _provider_setup_error,
-    require_python_profile,
 )
 from nanobot.cli.update import update  # noqa: E402
 from nanobot.cli.webui import webui  # noqa: E402
@@ -55,6 +54,7 @@ from nanobot.cli.webui_support import (  # noqa: E402
     _validate_gateway_startup,
 )
 from nanobot.config.paths import get_workspace_path  # noqa: E402
+from nanobot.config.runtime_owner import require_python_profile  # noqa: E402
 from nanobot.config.schema import Config  # noqa: E402
 from nanobot.utils.helpers import sanitize_surrogates as _sanitize_surrogates  # noqa: E402,F401
 from nanobot.utils.helpers import (  # noqa: E402

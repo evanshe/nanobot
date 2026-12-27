@@ -25,7 +25,7 @@ from nanobot.bus.events import OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.cli import terminal as cli_terminal
 from nanobot.cli.dock import watch_gateway_icon
-from nanobot.cli.runtime_config import _migrate_cron_store, require_python_profile
+from nanobot.cli.runtime_config import _migrate_cron_store
 from nanobot.cli.webui_support import (
     _gateway_health_bind_note,
     _gateway_health_url,
@@ -40,6 +40,7 @@ from nanobot.cli.webui_support import (
     _webui_endpoint_reachable,
 )
 from nanobot.config.paths import get_data_dir, is_default_workspace
+from nanobot.config.runtime_owner import require_python_profile, require_python_workspace
 from nanobot.config.schema import Config
 from nanobot.gateway.runtime import GatewayHealthIdentity, GatewayInstance, GatewayRuntime
 from nanobot.installation_lock import installation_access
@@ -399,6 +400,7 @@ def _run_gateway(
     from nanobot.update_profiles import record_gateway_profile
 
     require_python_profile(get_config_path())
+    require_python_workspace(config.workspace_path)
     port = port if port is not None else config.gateway.port
     instance = gateway_instance or GatewayInstance.resolve(config_path=get_config_path())
     gateway_runtime = GatewayRuntime(paths=instance.paths)

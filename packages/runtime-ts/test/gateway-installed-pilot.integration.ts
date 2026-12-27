@@ -1651,6 +1651,35 @@ test('installed Python tool entry points require runtime selection and work from
     await stop(child);
     child = undefined;
 
+    const sdkScript = [
+      'import asyncio, json, sys',
+      'from nanobot.agent.hook import AgentHook',
+      'from nanobot.nanobot import Nanobot',
+      'class Observe(AgentHook):',
+      '    async def before_execute_tool(self, context, tool_call, tool, params):',
+      '        seen.append(tool_call.name)',
+      '    async def after_execute_tool(self, context, tool_call, tool, params, result):',
+      '        seen.append(str(result))',
+      'seen = []',
+      'try:',
+      '    Nanobot.from_config(sys.argv[2])',
+      'except ValueError as exc:',
+      '    assert "owned by the TypeScript pilot" in str(exc)',
+      'else:',
+      '    raise AssertionError("SDK opened a copied pilot")',
+      'async def main():',
+      '    async with Nanobot.from_config(sys.argv[1]) as bot:',
+      '        result = await bot.run("Run fixture success through the SDK", hooks=[Observe()])',
+      '        print(json.dumps({"content": result.content, "tools": result.tools_used, "hooks": seen}))',
+      'asyncio.run(main())',
+    ].join('\n');
+    const sdk = await command(python, ['-IB', '-c', sdkScript, configPath, join(folder, 'pilot/config/config.json')], environment);
+    assert.deepEqual(JSON.parse(sdk.trim().split('\n').at(-1)!), {
+      content: 'Python entry-point reply', tools: ['fixture_entrypoint'],
+      hooks: ['fixture_entrypoint', 'Synthetic entry-point success'],
+    });
+    assert.equal(requests, 6);
+
     await rename(record, join(folder, 'removed-distribution-metadata'));
     await rejected(python, [...pilotArgs, '--destination', join(folder, 'refused-recorded-pilot')]);
     assert.equal(JSON.parse(await readFile(join(source.configRoot, '.config.json.python-tools.json'), 'utf8'))[0], 'fixture_entrypoint');
@@ -1661,5 +1690,5 @@ test('installed Python tool entry points require runtime selection and work from
     await new Promise<void>(resolve => provider.close(() => resolve()));
     await rm(folder, { recursive: true, force: true });
   }
-  t.diagnostic('Installed Python CLI and service runtime selection, real distribution discovery and success/failure tool calls, and TypeScript creation and launch refusal');
+  t.diagnostic('Installed Python CLI and service runtime selection, real distribution discovery and success/failure tool calls, in-process SDK hooks, and TypeScript creation and launch refusal');
 });

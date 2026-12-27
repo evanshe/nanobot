@@ -1985,3 +1985,78 @@ async def test_context_manager_does_not_swallow_exceptions(tmp_path):
             raise ValueError("boom")
 
     bot._loop.aclose.assert_awaited_once()
+
+
+def test_sdk_rejects_copied_pilot_config_and_workspace_before_initialization(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    target = tmp_path / "pilot"
+    (target / "config").mkdir(parents=True)
+    (target / "workspace").mkdir()
+    marker = target / "config" / ".typescript-pilot.json"
+    marker.write_text('{"schema_version":1,"runtime":"typescript"}', encoding="utf-8")
+    pilot_config = target / "config" / "config.json"
+    pilot_config.write_text("{}", encoding="utf-8")
+    source_config = _write_config(tmp_path)
+    before = sorted(p.relative_to(target) for p in target.rglob("*"))
+    with pytest.raises(ValueError, match="owned by the TypeScript pilot"):
+        Nanobot.from_config(pilot_config)
+    with pytest.raises(ValueError, match="owned by the TypeScript pilot"):
+        Nanobot.from_config(source_config, workspace=target / "workspace")
+    assert sorted(p.relative_to(target) for p in target.rglob("*")) == before
+
+
+@pytest.mark.asyncio
+async def test_sdk_uses_python_data_lease_and_preserves_live_tool_hooks(tmp_path, monkeypatch):
+    from nanobot.agent.hook import AgentHook
+    from nanobot.data_access import data_access
+    from nanobot.installation_lock import InstallationBusyError
+    from nanobot.providers.base import GenerationSettings, LLMResponse, ToolCallRequest
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    config_path = _write_config(tmp_path)
+    workspace = tmp_path / "workspace"
+    managed_store = config_path.parent / "sessions"
+    with data_access([managed_store], updating=True):
+        with pytest.raises(InstallationBusyError):
+            Nanobot.from_config(config_path, workspace=workspace)
+        assert not workspace.exists()
+
+    workspace.mkdir()
+    note = workspace / "fixture.txt"
+    note.write_text("Python SDK fixture text.", encoding="utf-8")
+    provider = _fake_provider("test-model")
+    provider.aclose = AsyncMock()
+    provider.generation = GenerationSettings()
+    provider.estimate_prompt_tokens.return_value = (100, "test")
+    provider.chat_stream_with_retry = AsyncMock(side_effect=[
+        LLMResponse(content=None, tool_calls=[ToolCallRequest(
+            id="read", name="read_file", arguments={"path": str(note)},
+        )]),
+        LLMResponse(content="Python SDK processed the file."),
+    ])
+    monkeypatch.setattr("nanobot.providers.factory.make_provider", lambda *_args: provider)
+    observed: list[tuple[str, str]] = []
+
+    class Recorder(AgentHook):
+        async def before_execute_tool(self, context, tool_call, tool, params):
+            observed.append(("before", tool_call.name))
+
+        async def after_execute_tool(self, context, tool_call, tool, params, result):
+            observed.append(("after", str(result)))
+
+    async with Nanobot.from_config(config_path, workspace=workspace) as bot:
+        with pytest.raises(InstallationBusyError):
+            with data_access([managed_store], updating=True):
+                pytest.fail("SDK writer should hold the instance lease")
+        run = await bot.run("Read the workspace fixture.", session_key="sdk:local-hook", hooks=[Recorder()])
+        assert run.content == "Python SDK processed the file."
+        assert run.tools_used == ["read_file"]
+    assert observed[0] == ("before", "read_file")
+    assert observed[1][0] == "after"
+    assert "Python SDK fixture text." in observed[1][1]
+    with data_access([managed_store], updating=True):
+        pass

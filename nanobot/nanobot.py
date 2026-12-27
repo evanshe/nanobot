@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Mapping
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from nanobot.agent.loop import AgentLoop
 from nanobot.agent.tools.image_generation import register_image_generation_tool
 from nanobot.agent.tools.mcp import MCPProvider
 from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.config.runtime_owner import require_python_profile, require_python_workspace
 from nanobot.config.schema import Config
 from nanobot.providers.base import LLMUsage
 from nanobot.sdk.clients import MemoryClient, RuntimeClient, SessionClient
@@ -80,6 +82,8 @@ class Nanobot:
         config: Config | None = None,
         mcp_provider: MCPProvider | None = None,
     ) -> None:
+        require_python_workspace(loop.workspace)
+        self._profile_access = ExitStack()
         self._loop = loop
         self._config = config
         self._mcp_provider = mcp_provider
@@ -104,7 +108,9 @@ class Nanobot:
             model: Override the instance default model.
             model_preset: Override the instance default model preset.
         """
-        from nanobot.config.loader import load_config, resolve_config_env_vars
+        from nanobot.config.home import get_home_path
+        from nanobot.config.loader import get_config_path, load_config, resolve_config_env_vars
+        from nanobot.data_access import profile_data_access
 
         ensure_single_model_selector(model=model, model_preset=model_preset)
         resolved: Path | None = None
@@ -113,6 +119,8 @@ class Nanobot:
             if not resolved.exists():
                 raise FileNotFoundError(f"Config not found: {resolved}")
 
+        selected = resolved or get_config_path()
+        require_python_profile(selected)
         config: Config = resolve_config_env_vars(
             load_config(resolved),
             config_path=resolved,
@@ -128,18 +136,28 @@ class Nanobot:
         elif model_preset is not None:
             config.agents.defaults.model_preset = model_preset
 
-        tools = ToolRegistry()
-        register_image_generation_tool(config, tools, workspace=config.workspace_path)
-        mcp_provider = MCPProvider.from_config(config, tools)
-        from nanobot.goal.assembly import install_goal
+        require_python_workspace(config.workspace_path)
+        with ExitStack() as access:
+            access.enter_context(profile_data_access(
+                home=get_home_path(),
+                data_dir=config.runtime_data_dir or selected.parent,
+                config=selected,
+                workspace=config.workspace_path,
+            ))
+            tools = ToolRegistry()
+            register_image_generation_tool(config, tools, workspace=config.workspace_path)
+            mcp_provider = MCPProvider.from_config(config, tools)
+            from nanobot.goal.assembly import install_goal
 
-        loop = AgentLoop.from_config(
-            config,
-            hook_factories=[create_file_edit_activity_hook],
-            tool_registry=tools,
-            builtin_assembly=install_goal,
-        )
-        return cls(loop, config=config, mcp_provider=mcp_provider)
+            loop = AgentLoop.from_config(
+                config,
+                hook_factories=[create_file_edit_activity_hook],
+                tool_registry=tools,
+                builtin_assembly=install_goal,
+            )
+            bot = cls(loop, config=config, mcp_provider=mcp_provider)
+            bot._profile_access = access.pop_all()
+            return bot
 
     async def run(
         self,
@@ -349,8 +367,11 @@ class Nanobot:
         try:
             await self._loop.aclose()
         finally:
-            if self._mcp_provider is not None:
-                await self._mcp_provider.aclose()
+            try:
+                if self._mcp_provider is not None:
+                    await self._mcp_provider.aclose()
+            finally:
+                self._profile_access.close()
 
     async def __aenter__(self) -> Nanobot:
         return self
