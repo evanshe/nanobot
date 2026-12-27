@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import type { ConfigObject } from '../config/decoder.ts';
+import { createHash, randomUUID } from 'node:crypto';
 import type { FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { canonicalStoragePath } from '../session/location.ts';
@@ -54,6 +55,7 @@ export class DreamHistory {
   readonly #file: FileHandle;
   readonly #pages: readonly Slice[];
   readonly #seen = new Set<number>();
+  readonly #issued = new Map<string, number>();
   readonly since: number;
   readonly last: number;
   readonly records: number;
@@ -101,8 +103,16 @@ export class DreamHistory {
     const record = parse(bytes)!;
     const content = [...record.content].slice(loc.offset, loc.offset + pageLength).join('');
     signal.throwIfAborted();
-    this.#seen.add(index);
-    return `Page ${index}/${this.pageCount}. Cursor ${record.cursor}, ${record.timestamp.slice(0, 50)}.\n${loc.offset ? '(continued)\n' : ''}${content}`;
+    const receipt = `History page ${randomUUID()}`;
+    this.#issued.set(receipt, index);
+    return `${receipt}\nPage ${index}/${this.pageCount}. Cursor ${record.cursor}, ${record.timestamp.slice(0, 50)}.\n${loc.offset ? '(continued)\n' : ''}${content}`;
+  }
+  confirm(messages: readonly ConfigObject[]): void {
+    for (const message of messages) {
+      if (message.role !== 'tool' || typeof message.content !== 'string') continue;
+      const receipt = message.content.split('\n', 1)[0], page = this.#issued.get(receipt);
+      if (page !== undefined) this.#seen.add(page);
+    }
   }
   close(): Promise<void> { return this.#file.close(); }
   static compact(options: HistoryOptions, through: number, signal: AbortSignal): Promise<void> {

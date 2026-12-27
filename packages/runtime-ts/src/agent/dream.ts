@@ -49,6 +49,10 @@ export class Dream {
   revisions(): Promise<readonly DreamRevision[]> { return this.#locked(async () => this.#files.revisions()); }
   restore(id: string, signal?: AbortSignal): Promise<DreamRevision | undefined> { return this.#locked(async () => this.#files.restore(id), signal); }
 
+  coordinateFileWrite<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    return this.#files.withPublication(operation, signal);
+  }
+
   run(operation: 'manual' | 'scheduled', signal?: AbortSignal): Promise<DreamResult> {
     return this.#locked(active => this.#run(operation, active), signal);
   }
@@ -63,25 +67,43 @@ export class Dream {
     try {
       const override = (await this.#files.prompt())?.trim(), prompt = override ? [...override].slice(0, 32_000).join('') : await this.defaultPrompt();
       const { runtime, maxIterations } = await this.#options.model();
+      const toolIds = new Set<string>();
+      const model: AgentRuntime['model'] = { chatStream: async (request, callbacks, active) => {
+        const response = await runtime.model.chatStream(request, callbacks, active);
+        active?.throwIfAborted();
+        if (response.finish_reason !== 'error') history.confirm(request.messages);
+        let remapped = false;
+        const tool_calls = response.tool_calls.map(call => {
+          let id = call.id;
+          if (toolIds.has(id.split('|')[0])) { id = 'dream-' + randomUUID(); remapped = true; }
+          toolIds.add(id.split('|')[0]);
+          return id === call.id ? call : { ...call, id };
+        });
+        return remapped ? { ...response, tool_calls, providerState: undefined } : response;
+      } };
       const run = await new AgentRunner().run({
-        model: runtime.model, modelName: runtime.modelName, tools, maxIterations,
+        model, modelName: runtime.modelName, tools, maxIterations,
         maxTokens: runtime.maxTokens, temperature: runtime.temperature, contextWindowTokens: runtime.contextWindowTokens, reasoningEffort: runtime.reasoningEffort,
         maxToolResultChars: 12_000, finalizeOnMaxIterations: false, sessionKey: 'dream:' + randomUUID(), providerStateEnabled: runtime.providerStateEnabled,
         initialMessages: [{ role: 'user', content: `${prompt}\n\n## Conversation History\n${history.records} records with ${history.since} < cursor <= ${history.last}. Read all ${history.pageCount} pages of ${historyPath} in order using read_file with page numbers 1 through ${history.pageCount}. Later records belong to a future run.` }],
       }, signal);
       if (run.stop_reason !== 'completed' || !history.complete) return { hadInput: true, changed: false, incomplete: !history.complete ? 'The full history range was not read.' : 'The model did not complete the run.' };
       signal.throwIfAborted();
-      revision = await this.#files.commit(history.last, [...staged.values()].filter(change => change.before !== change.after), operation);
+      revision = await this.#files.commit(history.last, [...staged.values()].filter(change => change.before !== change.after), operation, signal);
     } finally { await tools.close(); await history.close(); }
     await DreamHistory.compact(historyOptions, history.last, signal);
     return { hadInput: true, changed: revision !== undefined, ...(revision ? { revision } : {}) };
   }
 
   #tools(history: DreamHistory, staged: Map<string, DreamChange>): ToolRegistry {
+    const originals = new Map<string, DreamChange>();
     const read = async (name: string, changes = staged): Promise<DreamChange> => {
       if (changes.has(name)) return changes.get(name)!;
-      const prior = await this.#files.read(name);
-      return { path: name, before: prior, after: prior };
+      if (!originals.has(name)) {
+        const prior = await this.#files.withPublication(() => this.#files.read(name));
+        originals.set(name, { path: name, before: prior, after: prior });
+      }
+      return originals.get(name)!;
     };
     const stage = (changes: Map<string, DreamChange>, change: DreamChange, text: string) => {
       if (!changes.has(change.path) && changes.size >= 32) throw new Error('Dream can edit at most 32 files in one run');

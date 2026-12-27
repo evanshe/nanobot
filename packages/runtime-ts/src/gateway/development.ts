@@ -119,12 +119,15 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   const builtinSkillsDirectory = fileURLToPath(new URL('../../resources/skills/', import.meta.url));
   const isBuiltinPath = (path: string) => path === builtinSkillsDirectory.replace(/\/$/u, '') || path.startsWith(builtinSkillsDirectory);
   const authorizeBuiltinRead = async (path: string) => { await paths.project(roots.workspaceRoot); if (!isBuiltinPath(path) || await canonicalStoragePath(path) !== path || ((await lstat(path)).isFile() && (await lstat(path)).nlink > 1)) throw new GatewayIsolationError('builtin resource is outside the installed resource grant'); };
-  const files = new WorkspaceFiles({ workspace: roots.workspaceRoot, restrictToWorkspace: config.data.tools.restrictToWorkspace, mediaDirectory: join(roots.configRoot, 'media'), builtinSkillsDirectory, extraReadAllowedDirectories: [builtinSkillsDirectory], authorizeRead: path => isBuiltinPath(path) ? authorizeBuiltinRead(path) : authorizeRead(path), authorizeWrite: path => paths.write(path), authorizeBuiltinRead }), tools = new ToolRegistry(options.scopedFileTools && config.data.tools.file.enable ? createFileTools(files) : []);
+  let dream: Dream | undefined;
+  const files = new WorkspaceFiles({ workspace: roots.workspaceRoot, restrictToWorkspace: config.data.tools.restrictToWorkspace, mediaDirectory: join(roots.configRoot, 'media'), builtinSkillsDirectory, extraReadAllowedDirectories: [builtinSkillsDirectory], authorizeRead: path => isBuiltinPath(path) ? authorizeBuiltinRead(path) : authorizeRead(path), authorizeWrite: path => paths.write(path), authorizeBuiltinRead }), tools = new ToolRegistry(options.scopedFileTools && config.data.tools.file.enable ? createFileTools(files).map(tool => ['write_file', 'edit_file', 'apply_patch'].includes(tool.name)
+    ? { ...tool, execute: (args, signal) => dream ? dream.coordinateFileWrite(() => tool.execute(args, signal), signal) : tool.execute(args, signal) }
+    : tool) : []);
   if (scopedShell) tools.register(scopedShell);
   if (options.scopedHttpTools && config.data.tools.web.enable) tools.register(createHttpTool({ policy: new OutboundNetworkPolicy({ allowedCidrs: config.data.tools.ssrfWhitelist, ...(options.pilot ? { allowedOrigins: options.pilot.services.httpOrigins } : {}) }), ...(config.data.tools.web.userAgent ? { headers: { 'User-Agent': config.data.tools.web.userAgent } } : {}) }));
   const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory: join(roots.configRoot, 'runtime-data'), workspaceScopes: new WorkspaceScopeResolver(defaults), tools, runtimeContext: async message => { const raw = message.metadata._runtime_context_blocks, quotes = Array.isArray(raw) ? raw.flatMap(block => object(block) && block.source === 'webui_quote' && typeof block.content === 'string' ? [{ source: block.source, content: block.content }] : []) : [], mentions = sessionMentionsRuntimeContext(message.metadata.session_mentions); return [...quotes, ...mentions ? [mentions] : []]; }, runtimeForSession: async (session, message) => configuration.run(current => modelRuntime.resolve(current, { metadata: session.metadata, hasMedia: message.media.length > 0, environment: configuration.environment })), maxIterations: config.data.agents.defaults.maxToolIterations, maxToolResultChars: config.data.agents.defaults.maxToolResultChars, retry: { mode: config.data.agents.defaults.providerRetryMode } });
   const localAttachments = new GatewayLocalAttachments({ authorizeRead, home: roots.configRoot, mediaDirectory: join(roots.configRoot, 'media') });
-  let localResources: GatewayLocalResources | undefined, dream: Dream | undefined, dreamSchedule: GatewayDreamSchedule | undefined;
+  let localResources: GatewayLocalResources | undefined, dreamSchedule: GatewayDreamSchedule | undefined;
   let health: Awaited<ReturnType<typeof startGatewayHealthListener>> | undefined;
   let marketplace: GatewaySkillsMarketplace | undefined, skillInstall: GatewaySkillInstall | undefined;
   let automations: GatewayAutomations | undefined;
@@ -148,7 +151,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
           return { runtime: modelRuntime.resolve(current, { metadata, usageSource: 'dream', environment: configuration.environment }), maxIterations: defaults.maxToolIterations };
         }),
       });
-      await dream.recover();
+      await dream.recover().catch(() => { console.warn('Dream transaction requires attention; its pending state was retained.'); });
     }
     sessionCommands = new GatewaySessionCommands({ state: store.state, configuration, runtime: modelRuntime, context, defaults, journal, archiver: new OrdinaryMemoryArchiver(journal), bus });
     const statusCommands = new GatewayStatusCommands({ configuration, runtime: modelRuntime, state: store.state, version: options.version, estimate: (session, history, signal) => estimateGatewayStatusPrompt(context, session, history, defaults, signal) });

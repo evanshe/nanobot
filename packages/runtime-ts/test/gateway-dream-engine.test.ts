@@ -8,33 +8,39 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import { startInternalWebUIBridge } from './gateway-webui-bridge.ts';
+import { dreamMemoryPath } from '../src/agent/dream-files.ts';
 import { MemoryJournal } from '../src/agent/memory-journal.ts';
 import type { ConfigObject } from '../src/config/decoder.ts';
 import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
 import { SqliteDriver } from '../src/session/sqlite.ts';
 
 test('Dream reads its frozen paginated journal, drains concurrent runs and recovers only owned writes', { timeout: 40_000 }, async () => {
+  assert.equal(dreamMemoryPath('memory/wiki/' + 'x'.repeat(217)), true);
+  assert.equal(dreamMemoryPath('memory/wiki/' + 'x'.repeat(218)), false);
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-dream-engine-'));
   const source = { workspaceRoot: join(directory, 'source-workspace'), configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state') };
   const target = { workspaceRoot: join(directory, 'workspace'), configRoot: join(directory, 'config'), stateRoot: join(directory, 'state') };
   for (const path of Object.values(source)) await mkdir(path);
-  let mode: 'incomplete' | 'complete' = 'incomplete', calls = 0;
+  let mode: 'incomplete' | 'complete' | 'conflict' | 'ancestor' = 'incomplete', calls = 0;
   const notesPath = join(target.workspaceRoot, 'USER.md'), cursorPath = join(target.workspaceRoot, 'memory/.dream_cursor');
   let entered = () => {}, release = () => {};
   const firstRequest = new Promise<void>(resolve => { entered = resolve; });
   const gate = new Promise<void>(resolve => { release = resolve; });
-  let firstCapture = true;
+  let firstCapture = true, sawMemory = () => {}, resumeConflict = () => {};
+  const memorySeen = new Promise<void>(resolve => { sawMemory = resolve; });
+  const conflictGate = new Promise<void>(resolve => { resumeConflict = resolve; });
   const server = createServer((request, response) => {
     void (async () => {
       let encoded = '';
       for await (const bytes of request) encoded += bytes;
       const body: { messages: ConfigObject[]; tools: ConfigObject[] } = JSON.parse(encoded);
       calls++;
-      assert.deepEqual(body.tools.map(tool => (tool.function as ConfigObject).name), ['read_file', 'write_file', 'edit_file', 'apply_patch']);
+      const ordinary = body.messages.some(message => String(message.content).includes('synthetic ordinary edit during Dream'));
+      if (!ordinary) assert.deepEqual(body.tools.map(tool => (tool.function as ConfigObject).name), ['read_file', 'write_file', 'edit_file', 'apply_patch']);
       const transcript = body.messages.filter(message => message.role === 'tool');
       const instructions = String(body.messages[0].content);
       const pages = Number(/Read all (\d+) pages/u.exec(instructions)?.[1]);
-      assert.ok(pages > 0);
+      if (!ordinary) assert.ok(pages > 0);
       if (mode === 'complete' && firstCapture) {
         firstCapture = false;
         assert.equal(pages, 2);
@@ -43,7 +49,25 @@ test('Dream reads its frozen paginated journal, drains concurrent runs and recov
       }
       let tool: { name: string; args: ConfigObject } | undefined;
       if (mode === 'incomplete' && !transcript.length) tool = { name: 'write_file', args: { path: 'USER.md', content: 'must not be committed' } };
-      if (mode === 'complete') {
+      if (ordinary && !transcript.length) tool = { name: 'write_file', args: { path: 'USER.md', content: 'ordinary edit B' } };
+      if (!ordinary && mode === 'conflict') {
+        if (!transcript.length) tool = { name: 'read_file', args: { path: 'memory/history.jsonl', page: 1 } };
+        else if (transcript.length === 1) tool = { name: 'read_file', args: { path: 'USER.md' } };
+        else if (transcript.length === 2) {
+          assert.match(JSON.stringify(transcript[1]), /first owned note/u);
+          sawMemory();
+          await conflictGate;
+          tool = { name: 'write_file', args: { path: 'USER.md', content: 'stale Dream edit C' } };
+        }
+      }
+      if (!ordinary && mode === 'ancestor') {
+        if (!transcript.length) tool = { name: 'read_file', args: { path: 'memory/history.jsonl', page: 1 } };
+        else if (transcript.length === 1) tool = { name: 'apply_patch', args: { edits: [
+          { path: 'memory/wiki/topic', action: 'add', new_text: 'ancestor' },
+          { path: 'memory/wiki/topic/index.md', action: 'add', new_text: 'child' },
+        ] } };
+      }
+      if (!ordinary && mode === 'complete') {
         if (transcript.length < pages) tool = { name: 'read_file', args: { path: 'memory/history.jsonl', page: transcript.length + 1 } };
         else if (transcript.length === pages) {
           const text = JSON.stringify(transcript);
@@ -53,7 +77,7 @@ test('Dream reads its frozen paginated journal, drains concurrent runs and recov
         }
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' });
-      const delta = tool ? { tool_calls: [{ index: 0, id: 'dream-tool-' + calls, function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } : { content: 'Dream finished.' };
+      const delta = tool ? { tool_calls: [{ index: 0, id: 'reused-provider-tool-id', function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } : { content: 'Dream finished.' };
       response.end(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: tool ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`);
     })().catch(error => response.destroy(error));
   });
@@ -61,7 +85,7 @@ test('Dream reads its frozen paginated journal, drains concurrent runs and recov
   await once(server, 'listening');
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const options = { enabled: true, dreamFixture: true, source, target, secret: 'synthetic-dream-engine', version: '0.4.2', providerBase: `http://127.0.0.1:${address.port}/v1`, model: 'synthetic-dream', apiKey: 'SYN_DREAM_KEY' };
+  const options = { enabled: true, dreamFixture: true, scopedFileTools: true, source, target, secret: 'synthetic-dream-engine', version: '0.4.2', providerBase: `http://127.0.0.1:${address.port}/v1`, model: 'synthetic-dream', apiKey: 'SYN_DREAM_KEY' };
   let runtime: Awaited<ReturnType<typeof startIsolatedDevelopmentGateway>> | undefined, journal: MemoryJournal | undefined;
   const close = async () => { await runtime?.close(); runtime = undefined; await journal?.close(); journal = undefined; };
   const start = async () => {
@@ -149,9 +173,42 @@ test('Dream reads its frozen paginated journal, drains concurrent runs and recov
       const saved = await waitFor(frame => frame.request_id === 'dream:enable');
       assert.equal(saved.ok, true, JSON.stringify(saved.error));
       assert.equal((saved.result as ConfigObject).requires_restart, true);
+
+      assert.equal(await journal!.append('SYNTHETIC_CONCURRENT_INPUT'), 4);
+      mode = 'conflict';
+      const concurrent = dream.run('manual');
+      await memorySeen;
+      peer.send(JSON.stringify({ type: 'message', chat_id: attached.chat_id, turn_id: 'dream:ordinary', content: 'synthetic ordinary edit during Dream', webui: true }));
+      await waitFor(frame => frame.event === 'turn_end' && frame.turn_id === 'dream:ordinary');
+      assert.equal(await readFile(notesPath, 'utf8'), 'ordinary edit B');
+      resumeConflict();
+      await assert.rejects(concurrent, /memory changed during the run/u);
+      assert.equal(await readFile(notesPath, 'utf8'), 'ordinary edit B');
+      assert.equal(await readFile(cursorPath, 'utf8'), '3');
+      assert.equal(JSON.parse(await readFile(statePath, 'utf8')).pending, undefined);
+
+      mode = 'ancestor';
+      await assert.rejects(dream.run('manual'), /cannot also be ancestor directories/u);
+      await assert.rejects(readFile(join(target.workspaceRoot, 'memory/wiki/topic')), { code: 'ENOENT' });
+      assert.equal(JSON.parse(await readFile(statePath, 'utf8')).pending, undefined);
+      assert.equal(await readFile(cursorPath, 'utf8'), '3');
     } finally { peer.terminate(); await bridge.close(); }
+    const badChanges = [
+      { path: 'memory/wiki/topic', before: null, after: 'ancestor' },
+      { path: 'memory/wiki/topic/index.md', before: null, after: 'child' },
+    ];
+    const badId = createHash('sha256').update(JSON.stringify([time, operation, badChanges])).digest('hex');
+    await close();
+    const healthyState = JSON.parse(await readFile(statePath, 'utf8'));
+    const corrupted = JSON.stringify({ ...healthyState, pending: { cursor: 4, revision: { id: badId, time, operation, changes: badChanges } } });
+    await writeFile(statePath, corrupted);
+    dream = await start();
+    assert.ok(await fetch(runtime!.gateway.url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + options.secret } }).then(response => response.ok));
+    await assert.rejects(dream.run('manual'), /cannot also be ancestor directories/u);
+    assert.equal(await readFile(statePath, 'utf8'), corrupted);
+    assert.equal(await readFile(cursorPath, 'utf8'), '3');
   } finally {
-    release();
+    release(); resumeConflict();
     await close();
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));

@@ -16,13 +16,16 @@ type DreamFilesOptions = {
 };
 
 const fileLimit = 64_000;
+const stateLimit = 64 * 1024 * 1024;
+const temporaryNameOverhead = 38; // .<name>.<32 hex digits>.tmp
 const textDecoder = new TextDecoder('utf8', { fatal: true, ignoreBOM: true });
 export const missingDreamFile = (error: unknown): boolean => error instanceof Error && 'code' in error && error.code === 'ENOENT';
 const nonNegative = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 export function dreamMemoryPath(path: string): boolean {
   const segments = path.split('/');
-  if (segments.some(part => !part || part.startsWith('.') || /[\u0000-\u001f\\]/u.test(part))) return false;
+  if (segments.some(part => !part || part.startsWith('.') || /[\u0000-\u001f\\]/u.test(part) || Buffer.byteLength(part) > 255) ||
+      Buffer.byteLength(segments.at(-1) ?? '') + temporaryNameOverhead > 255) return false;
   return ['SOUL.md', 'USER.md', 'memory/MEMORY.md'].includes(path) ||
     segments.length >= 3 && (segments[0] === 'skills' || segments[0] === 'memory' && segments[1] === 'wiki');
 }
@@ -42,7 +45,15 @@ function validatedRevision(value: unknown): DreamRevision {
     return { path: change.path, before: change.before, after: change.after };
   });
   const revision = { id: value.id, time: value.time, operation: value.operation as DreamRevision['operation'], changes };
-  if (new Set(changes.map(change => change.path)).size !== changes.length || digest(revision) !== value.id) throw new Error('Invalid Dream revision identity');
+  const paths = new Set(changes.map(change => change.path));
+  if (paths.size !== changes.length || digest(revision) !== value.id) throw new Error('Invalid Dream revision identity');
+  for (const path of paths) {
+    let parent = dirname(path);
+    while (parent !== '.') {
+      if (paths.has(parent)) throw new Error('Dream files cannot also be ancestor directories');
+      parent = dirname(parent);
+    }
+  }
   return revision;
 }
 
@@ -74,23 +85,26 @@ export class DreamFiles {
   readonly #statePath: string;
   readonly #cursorPath: string;
   readonly #lock: string;
+  readonly #publishLock: string;
   constructor(options: DreamFilesOptions) {
     this.#options = options;
     this.#statePath = join(options.stateRoot, 'dream-state.json');
     this.#cursorPath = join(options.workspace, 'memory', '.dream_cursor');
     this.#lock = join(options.stateRoot, 'dream.lock');
+    this.#publishLock = join(options.stateRoot, 'dream-publication.lock');
   }
   async locked<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
     await this.#options.storage(this.#lock);
     return withNamespaceLock(this.#lock, async () => {
-      await this.#recover();
+      const state = await this.#readState();
+      if (state.pending) await this.withPublication(() => this.#recover(state), signal);
       signal.throwIfAborted();
       return fn();
     }, { signal, timeoutMs: Infinity });
   }
   async #readState(): Promise<State> {
     await this.#options.storage(this.#statePath);
-    const source = await readText(this.#statePath, 64 * 1024 * 1024);
+    const source = await readText(this.#statePath, stateLimit);
     if (source === null) return { version: 1, revisions: [] };
     const state: unknown = JSON.parse(source);
     if (!object(state) || state.version !== 1 || !Array.isArray(state.revisions) || state.revisions.length > 10) throw new Error('Invalid Dream transaction state');
@@ -102,7 +116,9 @@ export class DreamFiles {
   }
   async #saveState(state: State): Promise<void> {
     await this.#options.storage(this.#statePath);
-    await atomicPrivateWrite(this.#statePath, JSON.stringify(state));
+    const encoded = JSON.stringify(state);
+    if (Buffer.byteLength(encoded) > stateLimit) throw new Error('Dream state exceeds its supported size');
+    await atomicPrivateWrite(this.#statePath, encoded);
   }
   async cursor(): Promise<number> {
     await this.#options.write(this.#cursorPath);
@@ -148,21 +164,20 @@ export class DreamFiles {
       return directory;
     } catch (error) { await directory.close(); throw error; }
   }
-  async #publish(path: string, contents: string | null): Promise<void> {
+  async #publish(path: string, contents: string | null, expected?: string | null): Promise<void> {
     await this.#options.write(path);
     if (await canonicalStoragePath(path) !== path) throw new Error('Dream file path changed');
     const directory = await this.#directory(dirname(path));
     const pinned = '/proc/self/fd/' + directory.fd;
     try {
       const target = join(pinned, basename(path));
-      const previous = await openDreamFile(target);
-      await previous?.close();
+      const previous = await readText(target, fileLimit);
+      if (expected !== undefined && previous !== expected) throw new Error('Dream memory changed during publication');
       if (contents !== null) await atomicPrivateWrite(target, contents);
-      else if (previous) { await unlink(target); await fsyncDirectory(pinned); }
+      else if (previous !== null) { await unlink(target); await fsyncDirectory(pinned); }
     } finally { await directory.close(); }
   }
-  async #recover(): Promise<void> {
-    const state = await this.#readState();
+  async #recover(state: State): Promise<void> {
     if (!state.pending) return;
     const { revision, cursor } = state.pending;
     const currentCursor = await this.cursor();
@@ -175,7 +190,7 @@ export class DreamFiles {
         paths.set(row.path, current);
       }
       for (const row of revision.changes) {
-        if (paths.get(row.path) !== row.after) await this.#publish(await this.#workspacePath(row.path), row.after);
+        if (paths.get(row.path) !== row.after) await this.#publish(await this.#workspacePath(row.path), row.after, row.before);
       }
       state.revisions = [revision, ...state.revisions.filter(existing => existing.id !== revision.id)].slice(0, 10);
     }
@@ -183,16 +198,24 @@ export class DreamFiles {
     delete state.pending;
     await this.#saveState(state);
   }
-  async commit(cursor: number, changes: readonly DreamChange[], operation: DreamRevision['operation']): Promise<DreamRevision | undefined> {
-    const state = await this.#readState(), currentCursor = await this.cursor();
-    if (state.pending || cursor < currentCursor) throw new Error('Dream transaction state changed');
-    for (const row of changes) if (await this.read(row.path) !== row.before) throw new Error('Dream memory changed during the run');
-    if (!changes.length && cursor === currentCursor) return undefined;
-    const contents = { time: new Date().toISOString(), operation, changes };
-    const revision = changes.length ? validatedRevision({ id: digest(contents), ...contents }) : undefined;
-    await this.#saveState({ ...state, pending: { cursor, revision } });
-    await this.#recover();
-    return revision;
+  async withPublication<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    await this.#options.storage(this.#publishLock);
+    return withNamespaceLock(this.#publishLock, operation, { signal });
+  }
+  async commit(cursor: number, changes: readonly DreamChange[], operation: DreamRevision['operation'], signal?: AbortSignal): Promise<DreamRevision | undefined> {
+    return this.withPublication(async () => {
+      const state = await this.#readState(), currentCursor = await this.cursor();
+      if (state.pending || cursor < currentCursor) throw new Error('Dream transaction state changed');
+      if (!changes.length && cursor === currentCursor) return undefined;
+      const contents = { time: new Date().toISOString(), operation, changes };
+      const revision = changes.length ? validatedRevision({ id: digest(contents), ...contents }) : undefined;
+      for (const row of changes) if (await this.read(row.path) !== row.before) throw new Error('Dream memory changed during the run');
+      signal?.throwIfAborted();
+      const prepared = { ...state, pending: { cursor, revision } };
+      await this.#saveState(prepared);
+      await this.#recover(prepared);
+      return revision;
+    }, signal);
   }
   async revisions(): Promise<readonly DreamRevision[]> { return (await this.#readState()).revisions; }
   async restore(id: string): Promise<DreamRevision | undefined> {
