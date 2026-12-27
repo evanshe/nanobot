@@ -145,6 +145,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     const journal = await MemoryJournal.open(roots.workspaceRoot, { allowedRoot: roots.workspaceRoot, stateDirectory: roots.stateRoot });
     if (dreamAllowed) {
       dream = new Dream({ workspace: roots.workspaceRoot, stateRoot: roots.stateRoot, write: path => paths.write(path), storage: path => paths.storage(path),
+        context: readMemory => context.buildDreamSystemPrompt(readMemory),
         model: () => configuration.run(current => {
           const defaults = current.data.agents.defaults;
           const metadata = sessionModelSelectionMetadata({ basePreset: defaults.dream.modelOverride, reasoningEffort: null, codexFastMode: null });

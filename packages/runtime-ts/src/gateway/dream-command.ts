@@ -40,7 +40,7 @@ export async function prepareDreamCommand(dream: Dream, name: DreamCommandName, 
   if (name === '/dream') return prepared(name, locale, [line('dream.started')]);
   if (name === '/dream-prompt') {
     const normalized = args.trim().toLowerCase();
-    const locked = normalized === 'init' ? await dream.initializePrompt() ? 'created' : 'exists'
+    const locked = normalized === 'init' ? await dream.initializePrompt(signal) ? 'created' : 'exists'
       : normalized ? 'usage' : await dream.hasPrompt() ? 'custom' : 'default';
     return prepared(name, locale, [line(`dream.prompt.${locked}`, { path: guide, command: name })]);
   }

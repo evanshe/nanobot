@@ -88,7 +88,7 @@ test('public installed production Chrome and TUI share one execution, recover di
       let body = '';
       for await (const bytes of request) body += bytes;
       const parsed = JSON.parse(body), anthropic = request.url === '/v1/messages', bedrock = request.url === '/v1/model/synthetic-model/converse-stream';
-      if (String(parsed.messages?.[0]?.content ?? '').includes('Conversation History')) {
+      if (String((parsed.messages as ConfigObject[] | undefined)?.find(message => message.role === 'user')?.content ?? '').includes('Conversation History')) {
         dreamCalls++;
         const tools = (parsed.messages as ConfigObject[]).filter(message => message.role === 'tool');
         assert.ok(parsed.tools.some((candidate: { function: { name: string } }) => candidate.function.name === 'read_file'));

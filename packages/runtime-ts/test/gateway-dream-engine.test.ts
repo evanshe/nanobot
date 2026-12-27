@@ -38,7 +38,16 @@ test('Dream reads its frozen paginated journal, drains concurrent runs and recov
       const ordinary = body.messages.some(message => String(message.content).includes('synthetic ordinary edit during Dream'));
       if (!ordinary) assert.deepEqual(body.tools.map(tool => (tool.function as ConfigObject).name), ['read_file', 'write_file', 'edit_file', 'apply_patch']);
       const transcript = body.messages.filter(message => message.role === 'tool');
-      const instructions = String(body.messages[0].content);
+      const instructions = String(body.messages.find(message => message.role === 'user')?.content);
+      if (calls === 1) {
+        const system = String(body.messages[0].content);
+        assert.equal(body.messages[0].role, 'system');
+        for (const marker of ['SYNTHETIC_DREAM_AGENTS', 'SYNTHETIC_DREAM_SOUL', 'SYNTHETIC_DREAM_USER', 'SYNTHETIC_DREAM_MEMORY', 'Synthetic Dream skill summary']) {
+          assert.ok(system.includes(marker));
+          assert.equal(JSON.stringify(body.messages).split(marker).length, 2);
+        }
+        assert.doesNotMatch(system, /EARLY_SYNTHETIC_MARKER/u);
+      }
       const pages = Number(/Read all (\d+) pages/u.exec(instructions)?.[1]);
       if (!ordinary) assert.ok(pages > 0);
       if (mode === 'complete' && firstCapture) {
@@ -96,9 +105,22 @@ test('Dream reads its frozen paginated journal, drains concurrent runs and recov
   };
   try {
     let dream = await start();
+    await mkdir(join(target.workspaceRoot, 'memory'), { recursive: true });
+    await mkdir(join(target.workspaceRoot, 'skills/synthetic-dream'), { recursive: true });
+    await mkdir(join(target.workspaceRoot, 'prompts'), { recursive: true });
+    const promptPath = join(target.workspaceRoot, 'prompts/dream.md');
+    await writeFile(promptPath, '  \n');
+    assert.equal(await dream.initializePrompt(), true);
+    assert.equal(await readFile(promptPath, 'utf8'), await dream.defaultPrompt() + '\n');
+    assert.equal(await dream.initializePrompt(), false);
+    await writeFile(join(target.workspaceRoot, 'AGENTS.md'), 'SYNTHETIC_DREAM_AGENTS');
+    await writeFile(join(target.workspaceRoot, 'SOUL.md'), 'SYNTHETIC_DREAM_SOUL');
+    await writeFile(notesPath, 'SYNTHETIC_DREAM_USER');
+    await writeFile(join(target.workspaceRoot, 'memory/MEMORY.md'), 'SYNTHETIC_DREAM_MEMORY');
+    await writeFile(join(target.workspaceRoot, 'skills/synthetic-dream/SKILL.md'), '---\nname: synthetic-dream\ndescription: Synthetic Dream skill summary\n---\nSkill instructions.\n');
     assert.equal(await journal!.append('EARLY_SYNTHETIC_MARKER ' + 'a'.repeat(5000), { maxChars: 8000 }), 1);
     assert.match((await dream.run('manual')).incomplete ?? '', /history range/u);
-    await assert.rejects(readFile(notesPath), { code: 'ENOENT' });
+    assert.equal(await readFile(notesPath, 'utf8'), 'SYNTHETIC_DREAM_USER');
     await assert.rejects(readFile(cursorPath), { code: 'ENOENT' });
     await close();
 
@@ -114,16 +136,16 @@ test('Dream reads its frozen paginated journal, drains concurrent runs and recov
     release();
     const [first, second] = await Promise.all([firstRun, secondRun]);
     assert.ok(first.revision && second.revision);
-    assert.equal(await readFile(notesPath, 'utf8'), 'first owned note\nsecond owned note\n');
+    assert.equal(await readFile(notesPath, 'utf8'), 'SYNTHETIC_DREAM_USER\nfirst owned note\nsecond owned note\n');
     assert.equal(await readFile(cursorPath, 'utf8'), '2');
     assert.deepEqual(await dream.run('scheduled'), { hadInput: false, changed: false });
     assert.deepEqual((await dream.revisions()).map(row => row.id), [second.revision.id, first.revision.id]);
     await assert.rejects(dream.restore(first.revision.id), /changed during the run/u);
     assert.equal((await dream.restore(second.revision.id))?.operation, 'restore');
-    assert.equal(await readFile(notesPath, 'utf8'), 'first owned note\n');
+    assert.equal(await readFile(notesPath, 'utf8'), 'SYNTHETIC_DREAM_USER\nfirst owned note\n');
     const total = calls;
     const changes = [
-      { path: 'SOUL.md', before: null, after: 'recovered text' },
+      { path: 'SOUL.md', before: 'SYNTHETIC_DREAM_SOUL', after: 'recovered text' },
       { path: 'memory/wiki/recovered.md', before: null, after: 'recovered wiki' },
     ];
     const time = '2030-01-01T00:00:00.000Z', operation = 'scheduled';

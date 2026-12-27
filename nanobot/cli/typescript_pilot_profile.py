@@ -11,6 +11,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
@@ -292,7 +293,9 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
         # Preserve user policy and ordinary preferences; executable integrations
         # and source connection credentials are projected out explicitly.
         defaults = _remap(raw.get("agents", {}).get("defaults", {}), mapping)
-        defaults.update({"workspace": str(target["workspaceRoot"]), "provider": "openai", "model": model, "modelPreset": None, "fallbackModels": [], "dream": {"enabled": False}, "langfuseEnabled": False, "api": {"supportedApis": ["chat_completions"], "preferredApi": "chat_completions"}})
+        dream = defaults["dream"]
+        dream["enabled"] = False
+        defaults.update({"workspace": str(target["workspaceRoot"]), "provider": "openai", "model": model, "modelPreset": None, "fallbackModels": [], "langfuseEnabled": False, "api": {"supportedApis": ["chat_completions"], "preferredApi": "chat_completions"}})
         for name in ("model_preset", "fallback_models", "langfuse_enabled"):
             defaults.pop(name, None)
         tools = _remap(raw.get("tools", {}), mapping)
@@ -311,12 +314,22 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
         for preset in presets.values():
             for name in ("extraHeaders", "extra_headers", "extraBody", "extra_body", "extraQuery", "extra_query"):
                 preset.pop(name, None)
+        override = dream.get("modelOverride")
+        projection_notes: list[str] = []
+        if override and override != "default" and presets.get(override, {}).get("provider") != "openai":
+            dream["modelOverride"] = None
+            if services.get("dream"):
+                note = "The source Dream model override uses a connection outside the copied provider scope. Select a bound pilot preset before enabling Dream."
+                projection_notes.append(note)
+                warnings.warn(note, stacklevel=2)
         first = services["providers"][0]
         projected = {"agents": {"defaults": defaults}, "providers": {"openai": {"apiBase": first["providerBase"], "apiKey": first["apiKey"], "api": {"supportedApis": ["chat_completions"], "preferredApi": "chat_completions"}}}, "modelPresets": presets, "tools": tools, "channels": {"websocket": {"enabled": True, "host": "127.0.0.1", "port": 0, "tokenIssueSecret": secrets.token_urlsafe(32)}}, "gateway": {"host": "127.0.0.1", "port": 0, "heartbeat": {"enabled": False}}}
         if "providerProxy" in services:
             projected["network"] = {"proxy": services["providerProxy"]}
         _private_json(temporary["configRoot"] / "config.json", projected)
         manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["cron", "triggers", "delivery", "channels", "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"])]}
+        if projection_notes:
+            manifest["projection_notes"] = projection_notes
         _private_json(staging / "pilot.json", manifest)
         _private_json(temporary["configRoot"] / ".typescript-pilot.json", {"schema_version": 1, "manifest": str(destination / "pilot.json"), "runtime": "typescript"})
         staging.rename(destination)

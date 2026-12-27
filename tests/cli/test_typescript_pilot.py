@@ -94,3 +94,35 @@ def test_python_config_save_and_runtime_refuse_pilot_owner(tmp_path: Path) -> No
     with pytest.raises(ValueError, match="Python runtime access is disabled"):
         _load_runtime_config(str(config_path))
     assert config_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("provider,override,retained", [
+    ("openai", "Dream preset", "Dream preset"),
+    ("anthropic", "Dream preset", None),
+    ("anthropic", "default", "default"),
+])
+def test_dream_profile_keeps_schedule_and_only_bound_model_override(
+    tmp_path: Path, provider: str, override: str, retained: str | None,
+) -> None:
+    source, services = fixture(tmp_path)
+    registry = json.loads(services.read_text())
+    registry["dream"] = True
+    services.write_text(json.dumps(registry))
+    path = Path(source["configRoot"]) / "config.json"
+    config = json.loads(path.read_text())
+    config["agents"]["defaults"]["dream"] = {
+        "enabled": True, "intervalH": 7, "cron": "12 3 * * *", "modelOverride": override,
+    }
+    config["modelPresets"] = {"Dream preset": {"model": "synthetic-dream", "provider": provider}}
+    path.write_text(json.dumps(config))
+    if retained is None:
+        with pytest.warns(UserWarning, match="outside the copied provider scope"):
+            profile = create(tmp_path, source, services)
+        assert "projection_notes" in json.loads(profile.read_text())
+    else:
+        profile = create(tmp_path, source, services)
+    projected = json.loads((profile.parent / "config/config.json").read_text())
+    assert projected["agents"]["defaults"]["dream"] == {
+        "enabled": False, "intervalH": 7, "cron": "12 3 * * *", "modelOverride": retained,
+    }
+    assert json.loads(path.read_text())["agents"]["defaults"]["dream"]["enabled"] is True

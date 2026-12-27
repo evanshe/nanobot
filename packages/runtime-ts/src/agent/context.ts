@@ -82,6 +82,28 @@ export class ContextBuilder {
     return parts.join('\n\n---\n\n');
   }
   async buildSystemPrompt(options: ContextOptions = {}, summary: TranscriptInput['sessionSummary'] = null): Promise<string> { return this.#system(options, await this.#skills(await canonical(this.workspace)), summary); }
+  /** Dream receives standing workspace context and skill summaries for its restricted file tools. */
+  async buildDreamSystemPrompt(readMemory: (path: string) => Promise<string | null>): Promise<string> {
+    const agent = await canonical(this.workspace);
+    const parts: string[] = [];
+    for (const name of ['AGENTS.md', 'SOUL.md', 'USER.md', 'memory/MEMORY.md']) {
+      let content = name === 'AGENTS.md' ? await readContextText(join(agent, name), this.#options.authorizeRead) : await readMemory(name);
+      if (!content || !stripPythonWhitespace(content)) continue;
+      if (name === 'SOUL.md' && await this.#isDefault(content, 'legacy/SOUL.md')) content = defaultTexts['SOUL.md'] || content;
+      if (name !== 'SOUL.md' && await this.#isDefault(content, name)) continue;
+      parts.push(`## ${name}\n\n${[...content].slice(0, 32_000).join('')}`);
+    }
+    const installed = await this.#skills(agent);
+    const skills = installed.entries().flatMap(entry => {
+      const path = entry.source === 'workspace' ? relative(agent, entry.path).split('\\').join('/')
+        : entry.source === 'builtin' && entry.name === 'skill-creator' ? 'builtin:skill-creator' : undefined;
+      if (!path) return [];
+      const description = typeof entry.metadata?.description === 'string' ? entry.metadata.description : entry.name;
+      return [`- **${entry.name}** — ${description.slice(0, 360)} (${path})`];
+    });
+    if (skills.length) parts.push('## Available skills\n\n' + skills.join('\n'));
+    return parts.join('\n\n---\n\n');
+  }
   async #current(input: TranscriptInput, options: ContextOptions, skills: AgentSkillsSnapshot): Promise<ConfigObject> {
     const content = await this.buildUserContent(input.currentMessage ?? '', input.media), blocks = [...input.runtimeContextBlocks ?? []];
     if ((input.currentRole ?? 'user') === 'user') {

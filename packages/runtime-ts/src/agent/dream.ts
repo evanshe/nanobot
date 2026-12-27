@@ -22,6 +22,7 @@ export type DreamResult = Readonly<{ hadInput: boolean; changed: boolean; revisi
 type DreamOptions = {
   workspace: string; stateRoot: string;
   write: (path: string) => Promise<void>; storage: (path: string) => Promise<void>;
+  context: (readMemory: (path: string) => Promise<string | null>) => Promise<string>;
   model: () => Promise<{ runtime: AgentRuntime; maxIterations: number }>;
 };
 
@@ -45,7 +46,7 @@ export class Dream {
     return (await readFile(sourceTemplate, 'utf8')).trim().replace('{{ skill_creator_path }}', 'builtin:skill-creator');
   }
   async hasPrompt(): Promise<boolean> { return Boolean((await this.#files.prompt())?.trim()); }
-  initializePrompt(): Promise<boolean> { return this.#locked(async () => this.#files.initializePrompt(await this.defaultPrompt())); }
+  initializePrompt(signal?: AbortSignal): Promise<boolean> { return this.#locked(async active => this.#files.initializePrompt(await this.defaultPrompt(), active), signal); }
   revisions(): Promise<readonly DreamRevision[]> { return this.#locked(async () => this.#files.revisions()); }
   restore(id: string, signal?: AbortSignal): Promise<DreamRevision | undefined> { return this.#locked(async () => this.#files.restore(id), signal); }
 
@@ -62,11 +63,13 @@ export class Dream {
     const history = await DreamHistory.capture(historyOptions, cursor, signal);
     if (!history) return { hadInput: false, changed: false };
     const staged = new Map<string, DreamChange>();
-    const tools = this.#tools(history, staged);
+    const originals = new Map<string, DreamChange>();
+    const tools = this.#tools(history, staged, originals);
     let revision: DreamRevision | undefined;
     try {
       const override = (await this.#files.prompt())?.trim(), prompt = override ? [...override].slice(0, 32_000).join('') : await this.defaultPrompt();
       const { runtime, maxIterations } = await this.#options.model();
+      const context = await this.#options.context(async path => (await this.#original(path, originals)).after);
       const toolIds = new Set<string>();
       const model: AgentRuntime['model'] = { chatStream: async (request, callbacks, active) => {
         const response = await runtime.model.chatStream(request, callbacks, active);
@@ -85,7 +88,7 @@ export class Dream {
         model, modelName: runtime.modelName, tools, maxIterations,
         maxTokens: runtime.maxTokens, temperature: runtime.temperature, contextWindowTokens: runtime.contextWindowTokens, reasoningEffort: runtime.reasoningEffort,
         maxToolResultChars: 12_000, finalizeOnMaxIterations: false, sessionKey: 'dream:' + randomUUID(), providerStateEnabled: runtime.providerStateEnabled,
-        initialMessages: [{ role: 'user', content: `${prompt}\n\n## Conversation History\n${history.records} records with ${history.since} < cursor <= ${history.last}. Read all ${history.pageCount} pages of ${historyPath} in order using read_file with page numbers 1 through ${history.pageCount}. Later records belong to a future run.` }],
+        initialMessages: [...(context ? [{ role: 'system', content: context }] : []), { role: 'user', content: `${prompt}\n\n## Conversation History\n${history.records} records with ${history.since} < cursor <= ${history.last}. Read all ${history.pageCount} pages of ${historyPath} in order using read_file with page numbers 1 through ${history.pageCount}. Later records belong to a future run.` }],
       }, signal);
       if (run.stop_reason !== 'completed' || !history.complete) return { hadInput: true, changed: false, incomplete: !history.complete ? 'The full history range was not read.' : 'The model did not complete the run.' };
       signal.throwIfAborted();
@@ -95,16 +98,15 @@ export class Dream {
     return { hadInput: true, changed: revision !== undefined, ...(revision ? { revision } : {}) };
   }
 
-  #tools(history: DreamHistory, staged: Map<string, DreamChange>): ToolRegistry {
-    const originals = new Map<string, DreamChange>();
-    const read = async (name: string, changes = staged): Promise<DreamChange> => {
-      if (changes.has(name)) return changes.get(name)!;
-      if (!originals.has(name)) {
-        const prior = await this.#files.withPublication(() => this.#files.read(name));
-        originals.set(name, { path: name, before: prior, after: prior });
-      }
-      return originals.get(name)!;
-    };
+  async #original(path: string, originals: Map<string, DreamChange>): Promise<DreamChange> {
+    if (!originals.has(path)) {
+      const prior = await this.#files.withPublication(() => this.#files.read(path));
+      originals.set(path, { path, before: prior, after: prior });
+    }
+    return originals.get(path)!;
+  }
+  #tools(history: DreamHistory, staged: Map<string, DreamChange>, originals: Map<string, DreamChange>): ToolRegistry {
+    const read = (name: string, changes = staged) => changes.get(name) ?? this.#original(name, originals);
     const stage = (changes: Map<string, DreamChange>, change: DreamChange, text: string) => {
       if (!changes.has(change.path) && changes.size >= 32) throw new Error('Dream can edit at most 32 files in one run');
       if (Buffer.byteLength(text) > 64_000 || /[\u0000\uD800-\uDFFF]/u.test(text)) throw new Error('Dream file content exceeds its UTF-8 text scope');

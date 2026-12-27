@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readlink, unlink } from 'node:fs/promises';
+import { mkdir, open, readlink, unlink } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import { object } from '../config/decoder.ts';
@@ -171,7 +171,7 @@ export class DreamFiles {
     const pinned = '/proc/self/fd/' + directory.fd;
     try {
       const target = join(pinned, basename(path));
-      const previous = await readText(target, fileLimit);
+      const previous = await readText(target, Math.max(fileLimit, expected ? Buffer.byteLength(expected) : 0));
       if (expected !== undefined && previous !== expected) throw new Error('Dream memory changed during publication');
       if (contents !== null) await atomicPrivateWrite(target, contents);
       else if (previous !== null) { await unlink(target); await fsyncDirectory(pinned); }
@@ -226,18 +226,31 @@ export class DreamFiles {
   async prompt(): Promise<string | null> {
     return readText(await this.#workspacePath('prompts/dream.md'), 128_000);
   }
-  async initializePrompt(text: string): Promise<boolean> {
-    const path = await this.#workspacePath('prompts/dream.md');
-    try { await lstat(path); return false; } catch (error) { if (!missingDreamFile(error)) throw error; }
-    const directory = await this.#directory(dirname(path)), pinned = '/proc/self/fd/' + directory.fd;
-    try {
-      // Exclusive creation preserves a simultaneous user-created prompt.
-      let file: FileHandle;
-      try { file = await open(join(pinned, basename(path)), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-      catch (error) { if (error instanceof Error && 'code' in error && error.code === 'EEXIST') return false; throw error; }
-      try { await file.writeFile(text + '\n'); await file.sync(); } finally { await file.close(); }
-      await directory.sync();
-      return true;
-    } finally { await directory.close(); }
+  async initializePrompt(text: string, signal: AbortSignal): Promise<boolean> {
+    return this.withPublication(async () => {
+      const path = await this.#workspacePath('prompts/dream.md');
+      const current = await readText(path, 128_000);
+      if (current !== null) {
+        if (current.trim()) return false;
+        signal.throwIfAborted();
+        try { await this.#publish(path, text + '\n', current); }
+        catch (error) {
+          if (!(error instanceof Error) || error.message !== 'Dream memory changed during publication') throw error;
+          return false;
+        }
+        return true;
+      }
+      const directory = await this.#directory(dirname(path)), pinned = '/proc/self/fd/' + directory.fd;
+      try {
+        signal.throwIfAborted();
+        // Exclusive creation preserves a simultaneous user-created prompt.
+        let file: FileHandle;
+        try { file = await open(join(pinned, basename(path)), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+        catch (error) { if (error instanceof Error && 'code' in error && error.code === 'EEXIST') return false; throw error; }
+        try { await file.writeFile(text + '\n'); await file.sync(); } finally { await file.close(); }
+        await directory.sync();
+        return true;
+      } finally { await directory.close(); }
+    }, signal);
   }
 }
