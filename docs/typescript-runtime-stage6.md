@@ -176,3 +176,9 @@ The external Cron tool lists and changes jobs only in its current session genera
 The pilot service manifest accepts an explicit `mcp` map from server name to a Streamable HTTP endpoint. A synthetic profile uses explicit loopback HTTP ports. Other profiles can use HTTPS endpoints. Copied profiles still exclude existing MCP credentials, processes and connection state.
 
 The TypeScript gateway connects to configurations matching these grants, discovers tools, filters the tools exposed to the model and closes owned sessions on removal or shutdown. The authenticated settings surface can inspect, test and reconnect these servers. Tools and connection state update live. WebUI and TUI chat messages can select a connected MCP server by name, and the persistent chat records that selection. These direct connections use the gateway’s pinned HTTP transport and refuse endpoint replacement and request redirects.
+
+### Sandboxed stdio and workspace Agent Plugins
+
+An MCP stdio grant names the command, exact arguments, working directory and permitted environment keys. The Linux pilot launches that vector inside its workspace sandbox, with no inherited gateway credentials or network. The MCP owner also exposes advertised resource reads and prompt templates when the configured tool scope allows all tools.
+
+An explicit Agent Plugin grant allows the settings surface to activate a workspace package through its existing fingerprint marker. Active plugin skills enter the model context and skills catalog. Plugin MCP components have the package mounted read-only and receive their own managed writable data directory. Changes to package contents invalidate the activation and close the plugin’s connections. Ordinary configured MCP servers retain precedence if their names collide with a plugin component.

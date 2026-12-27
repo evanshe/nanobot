@@ -914,3 +914,136 @@ test('installed MCP runtime uses a granted HTTP connection in real WebUI turns a
   }
   t.diagnostic('Selected CLI, authorized real Streamable HTTP discovery and invocation, persisted tool scope and mention, restart, endpoint refusal, live test and reconnect, remote session cleanup');
 });
+
+test('installed stdio MCP and Agent Plugins execute inside the selected workspace sandbox', { timeout: 180000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-installed-extensions-'));
+  const installation = join(directory, 'installation'), scope = join(directory, 'pilot');
+  const source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
+  for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
+  const privateFile = join(source.configRoot, 'private-fixture');
+  await writeFile(privateFile, 'must not be readable in the sandbox');
+  await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } } }));
+  let modelCalls = 0;
+  const provider = createServer(async (request, response) => {
+    assert.equal(request.url, '/v1/chat/completions');
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const input = JSON.parse(body);
+    const names = (input.tools as { function: { name: string } }[]).map(row => row.function.name).filter(name => name.startsWith('mcp_'));
+    const last = input.messages.at(-1), rendered = JSON.stringify(last), finished = last.role === 'tool';
+    const plugin = JSON.stringify(input.messages[0]).includes('SYNTHETIC_EXTENSION_SKILL');
+    const resource = rendered.includes('read fixture'), prompt = rendered.includes('fill fixture');
+    modelCalls++;
+    if (finished) assert.match(String(last.content), /Local (?:stdio tool|resource|prompt) receipt/);
+    if (!finished && /extension sample/.test(rendered)) assert.equal(plugin, true);
+    if (!finished && /only echo/.test(rendered)) assert.deepEqual(names, ['mcp_local_echo']);
+    const prefix = plugin && (rendered.includes('extension sample') || last.role === 'tool') && names.some(name => name.startsWith('mcp_synthetic-extension_'))
+      ? 'mcp_synthetic-extension_' : 'mcp_local_';
+    const name = prefix + (resource ? 'resource_note' : prompt ? 'prompt_reply' : 'echo');
+    if (!finished) assert.ok(names.includes(name), JSON.stringify(names));
+    const tool = { id: 'extension-call-' + modelCalls, type: 'function', function: { name, arguments: prompt ? '{"word":"fixture"}' : '{}' } };
+    const delta = finished ? { content: 'Installed extension reply' } : { tool_calls: [{ index: 0, ...tool }] };
+    response.setHeader('Content-Type', 'text/event-stream');
+    response.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: finished ? 'stop' : 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  assert.ok(address && typeof address === 'object');
+  const services = join(directory, 'services.json'), workspace = join(scope, 'workspace'), args = ['-IB', './local-mcp.py', privateFile];
+  await writeFile(services, JSON.stringify({
+    providers: [{ providerBase: 'http://127.0.0.1:' + address.port + '/v1', apiKey: 'SYNTHETIC_EXTENSION_PROVIDER' }], httpOrigins: [],
+    mcp: { local: { command: '/usr/bin/python3', args } }, agentPlugins: ['synthetic-extension'],
+  }), { mode: 0o600 });
+  let gateway: ReturnType<typeof launch> | undefined;
+  let socket: WebSocket | undefined;
+  try {
+    await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
+    const entry = join(installation, 'nanobot'), profile = join(scope, 'pilot.json');
+    await command(join(installation, 'python-env/bin/python'), ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', scope, '--services', services, '--model', 'installed-extension-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
+    const config = JSON.parse(await readFile(join(scope, 'config/config.json'), 'utf8'));
+    const script = await readFile(new URL('./mcp-extension-fixture.py', import.meta.url));
+    await writeFile(join(workspace, 'local-mcp.py'), script);
+    const packageRoot = join(workspace, 'plugins/synthetic-extension');
+    await mkdir(join(packageRoot, 'skills/synthetic-extension-skill'), { recursive: true });
+    await writeFile(join(packageRoot, 'server.py'), script);
+    await writeFile(join(packageRoot, 'plugin.json'), JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json', name: 'synthetic-extension',
+      extensions: { 'dev.nanobot': { displayName: 'Synthetic Extension' } },
+    }));
+    await writeFile(join(packageRoot, 'mcp.json'), JSON.stringify({
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+      mcpServers: { local: { type: 'stdio', command: 'python3', args: ['-IB', './server.py', privateFile] } },
+    }));
+    await writeFile(join(packageRoot, 'skills/synthetic-extension-skill/SKILL.md'), '---\nname: synthetic-extension-skill\nalways: true\ndescription: SYNTHETIC_EXTENSION_SKILL\n---\nSYNTHETIC_EXTENSION_SKILL\n');
+    gateway = launch(entry, profile, directory);
+    const ready = await gateway.ready, url = String(ready.url);
+    const auth = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + config.channels.websocket.tokenIssueSecret } })).json();
+    assert.ok(auth.terminal.webui.capabilities.includes('webui.plugins.execution.v1'));
+    const headers = { Authorization: 'Bearer ' + auth.api_token }, frames: ConfigObject[] = [];
+    const peer = socket = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + auth.token);
+    peer.on('message', bytes => frames.push(JSON.parse(bytes.toString())));
+    await once(peer, 'open');
+    async function until<T>(read: () => T | undefined | Promise<T | undefined>): Promise<T> {
+      for (let attempt = 0; attempt < 240; attempt++) {
+        const value = await read();
+        if (value !== undefined) return value;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.fail('The local extension exchange did not settle. ' + JSON.stringify(frames.slice(-10).map(({ event, request_id, turn_id, error, detail }) => ({ event, request_id, turn_id, error, detail }))) + gateway?.diagnostics());
+    }
+    let serial = 0;
+    async function mutate(action: string, payload: ConfigObject) {
+      const id = 'extension-fixture-' + ++serial;
+      peer.send(JSON.stringify({ type: 'webui_request', request_id: id, action: 'settings.mcp.' + action, payload }));
+      return until(() => frames.find(row => row.request_id === id));
+    }
+    async function row(name: string): Promise<ConfigObject | undefined> {
+      const payload = await (await fetch(url + '/api/settings/mcp-presets', { headers })).json();
+      return payload.presets.find((item: ConfigObject) => item.name === name);
+    }
+    async function connected(name: string) { await until(async () => (await row(name))?.runtime_status === 'connected' ? true : undefined); }
+    async function turn(id: string, content: string, name: string) {
+      peer.send(JSON.stringify({ type: 'message', chat_id: id, turn_id: id, content, mcp_presets: [{ name }], webui: true }));
+      assert.equal((await until(() => frames.find(item => item.turn_id === id && item.event === 'turn_end'))).outcome, 'completed');
+    }
+    const save = { name: 'local', transport: 'stdio', command: '/usr/bin/python3', args };
+    assert.equal((await mutate('custom', { ...save, args: [...args, 'not granted'] })).ok, false);
+    assert.equal((await mutate('custom', save)).ok, true);
+    await connected('local');
+    await turn('stdio-resource', 'read fixture', 'local');
+    await turn('stdio-prompt', 'fill fixture', 'local');
+    assert.equal((await mutate('tools', { name: 'local', enabled_tools: ['echo'] })).ok, true);
+    await turn('stdio-echo', 'only echo', 'local');
+
+    const plugin = 'plugin-synthetic-extension';
+    assert.equal((await row(plugin))?.enabled, false);
+    assert.equal((await mutate('enable', { name: 'plugin-ungranted' })).ok, false);
+    const enabled = await mutate('enable', { name: plugin });
+    assert.equal(enabled.ok, true, JSON.stringify(enabled.error));
+    await connected(plugin);
+    await turn('plugin-echo', 'extension sample', plugin);
+    const readSkills = async () => {
+      const response = await fetch(url + '/api/webui/skills', { headers });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    assert.match(JSON.stringify(await readSkills()), /synthetic-extension-skill/);
+    const workspaceId = createHash('sha256').update(workspace).digest('hex').slice(0, 12);
+    assert.equal(await readFile(join(scope, 'config/plugin-data', workspaceId, 'synthetic-extension/startup'), 'utf8'), 'isolated plugin');
+    await writeFile(join(packageRoot, 'server.py'), Buffer.concat([script, Buffer.from('\n# changed fingerprint\n')]));
+    const modified = await row(plugin);
+    assert.equal(modified?.enabled, false);
+    assert.equal(modified?.runtime_status, undefined);
+    assert.doesNotMatch(JSON.stringify(await readSkills()), /synthetic-extension-skill/);
+    assert.equal((await mutate('disable', { name: plugin })).ok, true);
+    assert.equal(modelCalls, 8);
+  } finally {
+    socket?.close();
+    if (gateway) await stop(gateway.child);
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+  t.diagnostic('Real sandboxed stdio tools, resources and prompts, live filtered commands, fingerprint-gated plugin MCP and skill, and refusal of an ungranted command vector');
+});

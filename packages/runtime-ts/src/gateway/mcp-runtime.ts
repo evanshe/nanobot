@@ -5,16 +5,19 @@ import type { MCPServerConfig } from '../config/types.ts';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import { OutboundNetworkPolicy } from '../security/network.ts';
-import { connectMcpTools, McpHttpTransport } from '../tools/mcp.ts';
-import type { McpListedTool } from '../tools/mcp.ts';
+import { connectMcpTools, McpHttpTransport, McpStdioTransport } from '../tools/mcp.ts';
+import type { McpListedTool, McpTransport } from '../tools/mcp.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import type { McpGrants } from './mcp-access.ts';
+import type { GatewayExtensionSandbox } from './extension-sandbox.ts';
 import { GatewayReadError } from './reads.ts';
 
+export type PluginMcpEndpoint = { plugin: string; settings: MCPServerConfig; root: string; data: string; activation: string };
 type OwnedServer = {
   config: MCPServerConfig;
+  plugin?: PluginMcpEndpoint;
   state: 'connecting' | 'connected' | 'failed';
-  transport: McpHttpTransport;
+  transport?: McpTransport;
   controller: AbortController;
   ready: Promise<void>;
   tools?: McpListedTool[];
@@ -22,18 +25,26 @@ type OwnedServer = {
 
 export class GatewayMcpRuntime {
   readonly #grants: McpGrants;
+  readonly #sandbox: GatewayExtensionSandbox;
+  #plugins: Record<string, PluginMcpEndpoint> = {};
   readonly #entries = new Map<string, OwnedServer>();
   #closed = false;
-  constructor(grants: McpGrants) { this.#grants = grants; }
+  constructor(grants: McpGrants, sandbox: GatewayExtensionSandbox) { this.#grants = grants; this.#sandbox = sandbox; }
   hasGrant(name: string): boolean { return Object.hasOwn(this.#grants, name); }
 
   get connecting(): boolean { return [...this.#entries.values()].some(entry => entry.state === 'connecting'); }
 
   #authorized(name: string, config: MCPServerConfig): boolean {
-    if (!this.hasGrant(name) || config.command || config.type && config.type !== 'streamableHttp' ||
-      config.auth || config.useProxy || Object.entries(config.headers).some(([key, value]) =>
+    if (!this.hasGrant(name) || config.auth || config.useProxy) return false;
+    const grant = this.#grants[name];
+    if (typeof grant !== 'string') {
+      return (!config.type || config.type === 'stdio') && !config.url && config.command === grant.command &&
+        config.cwd === grant.cwd && isDeepStrictEqual(config.args, grant.args) &&
+        Object.entries(config.env).every(([key, value]) => grant.envKeys.includes(key) && !value.includes('${'));
+    }
+    if (config.command || config.type && config.type !== 'streamableHttp' || Object.entries(config.headers).some(([key, value]) =>
         /^(host|connection|transfer-encoding|content-length|proxy-authorization|mcp-session-id|mcp-protocol-version)$/iu.test(key) || value.includes('${'))) return false;
-    try { return new URL(config.url).href === this.#grants[name]; } catch { return false; }
+    try { return new URL(config.url).href === grant; } catch { return false; }
   }
 
   validate(name: string, config: MCPServerConfig): void {
@@ -42,38 +53,58 @@ export class GatewayMcpRuntime {
     }
   }
 
-  #connect(name: string, config: MCPServerConfig): OwnedServer {
-    const url = this.#grants[name], controller = new AbortController();
-    const endpoint = new URL(url);
-    const policy = new OutboundNetworkPolicy(endpoint.protocol === 'http:' ? { allowedOrigins: [endpoint.origin] } : {});
-    const transport = new McpHttpTransport(url, { headers: config.headers, policy, allowLoopback: endpoint.protocol === 'http:', timeoutMs: config.toolTimeout * 1000 });
-    const entry: OwnedServer = { config: structuredClone(config), controller, transport, state: 'connecting', ready: Promise.resolve() };
-    entry.ready = connectMcpTools(name, transport, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]))
-      .then(tools => { entry.tools = tools; entry.state = 'connected'; }, () => { entry.state = 'failed'; });
+  async #openTransport(name: string, config: MCPServerConfig, plugin?: PluginMcpEndpoint): Promise<McpTransport> {
+    const timeoutMs = config.toolTimeout * 1000;
+    if (config.command) {
+      const process = await this.#sandbox.command(config.command, config.args, { cwd: config.cwd, env: config.env, readonlyPackage: plugin?.root, dataDirectory: plugin?.data });
+      return new McpStdioTransport(process.argv, { cwd: process.cwd, environment: process.environment, timeoutMs });
+    }
+    const url = this.#grants[name] as string, endpoint = new URL(url);
+    const allowLoopback = endpoint.protocol === 'http:';
+    const policy = new OutboundNetworkPolicy(allowLoopback ? { allowedOrigins: [endpoint.origin] } : {});
+    return new McpHttpTransport(url, { headers: config.headers, policy, allowLoopback, timeoutMs });
+  }
+
+  #connect(name: string, config: MCPServerConfig, plugin?: PluginMcpEndpoint): OwnedServer {
+    const controller = new AbortController();
+    const entry: OwnedServer = { config: structuredClone(config), plugin, controller, state: 'connecting', ready: Promise.resolve() };
+    entry.ready = (async () => {
+      try {
+        const transport = entry.transport = await this.#openTransport(name, config, plugin);
+        if (controller.signal.aborted) { await transport.close(); return; }
+        entry.tools = await connectMcpTools(name, transport, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]));
+        entry.state = 'connected';
+      } catch { entry.state = 'failed'; }
+    })();
     return entry;
   }
 
   async #dispose(entry: OwnedServer): Promise<void> {
     entry.controller.abort();
-    await Promise.allSettled([entry.ready, entry.transport.close()]);
+    await Promise.allSettled([entry.ready, entry.transport?.close()]);
   }
 
-  async apply(configs: Record<string, MCPServerConfig>, reconnect?: string): Promise<void> {
+  async apply(configs: Record<string, MCPServerConfig>, reconnect?: string, plugins?: Record<string, PluginMcpEndpoint>): Promise<void> {
     if (this.#closed) return;
+    if (plugins) this.#plugins = plugins;
+    const next = new Map<string, { settings: MCPServerConfig; plugin?: PluginMcpEndpoint }>();
+    for (const [name, plugin] of Object.entries(this.#plugins)) if (!Object.hasOwn(configs, name)) next.set(name, { settings: structuredClone(plugin.settings), plugin });
+    for (const [name, settings] of Object.entries(configs)) if (this.#authorized(name, settings)) next.set(name, { settings: structuredClone(settings) });
+    const closing: Promise<void>[] = [];
     for (const [name, entry] of this.#entries) {
-      const next = Object.hasOwn(configs, name) ? configs[name] : undefined;
-      if (next && this.#authorized(name, next) && name !== reconnect &&
-          isDeepStrictEqual({ ...entry.config, enabledTools: [] }, { ...next, enabledTools: [] })) {
-        entry.config = structuredClone(next);
+      const candidate = next.get(name);
+      if (candidate && name !== reconnect && entry.plugin?.activation === candidate.plugin?.activation &&
+          isDeepStrictEqual({ ...entry.config, enabledTools: [] }, { ...candidate.settings, enabledTools: [] })) {
+        entry.config = structuredClone(candidate.settings);
+        next.delete(name);
         continue;
       }
       this.#entries.delete(name);
-      await this.#dispose(entry);
+      closing.push(this.#dispose(entry));
     }
+    await Promise.all(closing);
     if (this.#closed) return;
-    for (const [name, config] of Object.entries(configs)) {
-      if (this.#authorized(name, config) && !this.#entries.has(name)) this.#entries.set(name, this.#connect(name, config));
-    }
+    for (const [name, { settings, plugin }] of next) this.#entries.set(name, this.#connect(name, settings, plugin));
   }
 
   async test(name: string, config: MCPServerConfig | undefined): Promise<ConfigObject> {
@@ -93,21 +124,29 @@ export class GatewayMcpRuntime {
     if (!Array.isArray(payload.presets)) return payload;
     return { ...payload, presets: payload.presets.map(row => {
       if (!object(row) || typeof row.name !== 'string') return row;
-      const entry = this.#entries.get(row.name);
-      if (!entry) return row;
-      const tools = entry.tools?.map(tool => tool.name).sort() ?? [];
-      return { ...row, runtime_status: entry.state, available: entry.state === 'connected', tool_names: tools, tool_count: tools.length };
+      const entries = this.#selectedEntries(row.name);
+      if (!entries.length) return row;
+      const tools = entries.flatMap(entry => entry.tools?.map(tool => tool.name) ?? []).sort();
+      const state = entries.some(entry => entry.state === 'connected') ? 'connected' :
+        entries.some(entry => entry.state === 'connecting') ? 'connecting' : 'failed';
+      return { ...row, runtime_status: state, available: state === 'connected', tool_names: tools, tool_count: tools.length };
     }) };
+  }
+
+  #selectedEntries(name: string): OwnedServer[] {
+    const explicit = this.#entries.get(name);
+    if (explicit && !explicit.plugin) return [explicit];
+    return [...this.#entries.values()].filter(entry => entry.plugin?.plugin === name);
   }
 
   mentions(value: Json | undefined): ConfigObject[] {
     if (!Array.isArray(value) || value.length > 8) throw new GatewayReadError(400, 'Invalid MCP mention list');
     const mentions = new Map<string, ConfigObject>();
     for (const row of value) {
-      if (!object(row) || typeof row.name !== 'string' || !this.hasGrant(row.name)) {
+      if (!object(row) || typeof row.name !== 'string' || !this.hasGrant(row.name) && !this.#selectedEntries(row.name).length) {
         throw new GatewayReadError(403, 'MCP mention is outside the selected profile grant');
       }
-      if (this.#entries.get(row.name)?.state !== 'connected') throw new GatewayReadError(409, 'MCP server is not connected');
+      if (!this.#selectedEntries(row.name).some(entry => entry.state === 'connected')) throw new GatewayReadError(409, 'MCP server is not connected');
       mentions.set(row.name, { name: row.name });
     }
     return [...mentions.values()];
@@ -115,7 +154,7 @@ export class GatewayMcpRuntime {
 
   context(mentions: Json | undefined): RuntimeContextBlock | undefined {
     if (!Array.isArray(mentions) || !mentions.length) return;
-    const names = mentions.filter(object).map(row => String(row.name)).filter(name => this.hasGrant(name));
+    const names = mentions.filter(object).map(row => String(row.name)).filter(name => this.#selectedEntries(name).length);
     if (names.length) return { source: 'mcp_presets', content: 'Selected MCP servers: ' + names.join(', ') };
   }
 
@@ -124,10 +163,10 @@ export class GatewayMcpRuntime {
     const keys = new Set(base.definitions.flatMap(row => object(row.function) ? [row.function.name] : []));
     const tools = [], ownedNames = new Set<string>();
     for (const [name, entry] of this.#entries) {
-      if (!entry.tools || selected && !selected.has(name)) continue;
+      if (!entry.tools || selected && !selected.has(entry.plugin?.plugin ?? name)) continue;
       const allowed = new Set(entry.config.enabledTools);
       for (const tool of entry.tools) {
-        if (keys.has(tool.name) || ownedNames.has(tool.name) || !allowed.has('*') && !allowed.has(tool.remoteName) && !allowed.has(tool.name)) continue;
+        if (keys.has(tool.name) || ownedNames.has(tool.name) || !allowed.has('*') && (tool.feature !== 'tool' || !allowed.has(tool.remoteName) && !allowed.has(tool.name))) continue;
         tools.push(tool);
         ownedNames.add(tool.name);
       }

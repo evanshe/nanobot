@@ -26,10 +26,12 @@ export class McpStdioTransport implements McpTransport {
   readonly #pending = new Map<string, { resolve: (result: ConfigObject) => void; reject: (error: unknown) => void }>();
   readonly #completion: Promise<unknown>;
   readonly #decoder = new StringDecoder('utf8');
+  readonly #timeoutMs: number;
   #stdin!: Writable;
   #buffer = '';
   #closed = false;
-  constructor(argv: readonly string[], options: { cwd: string; environment?: NodeJS.ProcessEnv; maxBytes?: number }) {
+  constructor(argv: readonly string[], options: { cwd: string; environment?: NodeJS.ProcessEnv; maxBytes?: number; timeoutMs?: number }) {
+    this.#timeoutMs = options.timeoutMs ?? 30000;
     // Environment is explicit, never the gateway's full secret-bearing environment.
     const env = options.environment ?? { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG };
     this.#completion = this.#owner.run(argv, { cwd: options.cwd, env, maxOutputBytes: options.maxBytes ?? 64 * 1024 * 1024, retainOutput: false, keepStdinOpen: true, onStart: stdin => { this.#stdin = stdin; }, onStdout: data => this.#receive(data) });
@@ -62,7 +64,7 @@ export class McpStdioTransport implements McpTransport {
     this.#stdin.write(JSON.stringify(message) + '\n');
   }
   request(method: string, params: ConfigObject, signal?: AbortSignal): Promise<ConfigObject> {
-    signal = AbortSignal.any([AbortSignal.timeout(30000), ...(signal ? [signal] : [])]);
+    signal = AbortSignal.any([AbortSignal.timeout(this.#timeoutMs), ...(signal ? [signal] : [])]);
     signal.throwIfAborted();
     if (this.#pending.size >= 1000) return Promise.reject(new Error('MCP pending request budget exceeded'));
     const id = randomUUID();
@@ -152,43 +154,105 @@ export class McpHttpTransport implements McpTransport {
     return this.#closing;
   }
 }
-export type McpListedTool = RuntimeTool & { remoteName: string };
+export type McpListedTool = RuntimeTool & { remoteName: string; feature: 'tool' | 'resource' | 'prompt' };
+
+async function mcpList(transport: McpTransport, method: string, field: string, signal?: AbortSignal): Promise<ConfigObject[]> {
+  const values: ConfigObject[] = [], cursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const result = await transport.request(method, cursor ? { cursor } : {}, signal);
+    const page = result[field];
+    if (!Array.isArray(page) || !page.every(record)) throw new Error('Invalid MCP discovery page');
+    values.push(...page);
+    if (result.nextCursor !== undefined && typeof result.nextCursor !== 'string') throw new Error('Invalid MCP cursor');
+    cursor = result.nextCursor as string | undefined;
+    if (cursor && cursors.has(cursor)) throw new Error('Repeated MCP cursor');
+    if (cursor) cursors.add(cursor);
+    if (values.length > 10000 || cursors.size > 100) throw new Error('MCP discovery exceeds budget');
+  } while (cursor);
+  return values;
+}
+
+function resourceTool(server: string, definition: ConfigObject, transport: McpTransport): McpListedTool {
+  const { name, uri, description } = definition;
+  if (typeof name !== 'string' || typeof uri !== 'string') throw new Error('Invalid MCP resource definition');
+  return { name: wrappedToolName(server, 'resource_' + name), remoteName: name, feature: 'resource',
+    description: '[MCP Resource] ' + String(description ?? name) + '\nURI: ' + uri,
+    parameters: { type: 'object', properties: {}, additionalProperties: false }, concurrencySafe: true,
+    async execute(_args, signal) {
+      const reply = await transport.request('resources/read', { uri }, signal);
+      if (!Array.isArray(reply.contents)) throw new Error('Invalid MCP resource result');
+      const text = reply.contents.filter(record).map(content => typeof content.text === 'string' ? content.text :
+        typeof content.blob === 'string' ? '[Binary resource: ' + content.blob.length + ' bytes]' : '');
+      return { status: 'ok', content: text.join('\n') || '(no output)' };
+    }, close: () => transport.close(),
+  };
+}
+
+function promptTool(server: string, definition: ConfigObject, transport: McpTransport): McpListedTool {
+  const { name, description } = definition;
+  if (typeof name !== 'string') throw new Error('Invalid MCP prompt definition');
+  const properties: ConfigObject = Object.create(null), required: string[] = [];
+  if (Array.isArray(definition.arguments)) for (const arg of definition.arguments) {
+    if (!record(arg) || typeof arg.name !== 'string' || Object.hasOwn(properties, arg.name)) throw new Error('Invalid MCP prompt argument');
+    properties[arg.name] = { type: 'string', ...(typeof arg.description === 'string' ? { description: arg.description } : {}) };
+    if (arg.required === true) required.push(arg.name);
+  }
+  return { name: wrappedToolName(server, 'prompt_' + name), remoteName: name, feature: 'prompt',
+    description: '[MCP Prompt] ' + String(description ?? name),
+    parameters: { type: 'object', properties, required, additionalProperties: false }, concurrencySafe: true,
+    async execute(args, signal) {
+      const reply = await transport.request('prompts/get', { name, arguments: args }, signal);
+      if (!Array.isArray(reply.messages)) throw new Error('Invalid MCP prompt result');
+      const text = reply.messages.filter(record).flatMap(message => (Array.isArray(message.content) ? message.content : [message.content])
+        .filter(record).flatMap(block => typeof block.text === 'string' && block.type === 'text' ? [block.text] : []));
+      return { status: 'ok', content: text.join('\n') || '(no output)' };
+    }, close: () => transport.close(),
+  };
+}
+
 export async function connectMcpTools(serverName: string, transport: McpTransport, signal?: AbortSignal): Promise<McpListedTool[]> {
   try {
     const initialized = await transport.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanobot-runtime-ts', version: '0.0.0' } }, signal);
     if (!['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'].includes(String(initialized.protocolVersion))) throw new Error('Unsupported MCP protocol version');
     await transport.notify('notifications/initialized', {}, signal);
-    const tools: McpListedTool[] = [], names = new Set<string>(), cursors = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const result = await transport.request('tools/list', cursor ? { cursor } : {}, signal);
-      if (!Array.isArray(result.tools)) throw new Error('Invalid MCP tools list');
-      for (const definition of result.tools) {
-        if (!record(definition) || typeof definition.name !== 'string' || !record(definition.inputSchema)) throw new Error('Invalid MCP tool definition');
-        if (definition.inputSchema.type !== 'object') throw new Error('MCP tool input schema must have object root');
-        const remoteName = definition.name, name = wrappedToolName(serverName, remoteName);
-        if (names.has(name)) throw new Error(`MCP tool name collision: ${name}`); names.add(name);
-        const replaySafe = record(definition.annotations) && (definition.annotations.readOnlyHint === true || definition.annotations.idempotentHint === true);
-        tools.push({ name, remoteName, description: typeof definition.description === 'string' ? definition.description : remoteName, parameters: structuredClone(definition.inputSchema),
-          async execute(args, operationSignal) {
-            let result: ConfigObject;
-            try { result = await transport.request('tools/call', { name: remoteName, arguments: args }, operationSignal); }
-            catch (error) {
-              operationSignal.throwIfAborted();
-              if (!replaySafe && error instanceof McpResponseLostError) return { status: 'error', content: '(MCP tool call outcome is unknown; lost its response. The operation may have completed and was not replayed after this failure. Check its outcome before retrying to avoid duplicate side effects.)' };
-              throw error;
-            }
-            if (!Array.isArray(result.content)) throw new Error('Invalid MCP tool result');
-            const content: Json = result.content.map(block => record(block) && block.type === 'text' && typeof block.text === 'string' ? block.text : block);
-            return { status: result.isError ? 'error' : 'ok', content: content.every(block => typeof block === 'string') ? content.join('\n') : content };
-          }, close: () => transport.close(),
-        });
-      }
-      if (result.nextCursor !== undefined && typeof result.nextCursor !== 'string') throw new Error('Invalid MCP cursor');
-      cursor = result.nextCursor as string | undefined;
-      if (cursor && cursors.has(cursor)) throw new Error('Repeated MCP cursor'); if (cursor) cursors.add(cursor);
-      if (tools.length > 10000 || cursors.size > 100) throw new Error('MCP discovery exceeds budget');
-    } while (cursor);
+    const tools: McpListedTool[] = [], names = new Set<string>();
+    const capabilities = record(initialized.capabilities) ? initialized.capabilities : {};
+    const extrasOnly = (record(capabilities.resources) || record(capabilities.prompts)) && !record(capabilities.tools);
+    const definitions = extrasOnly ? [] : await mcpList(transport, 'tools/list', 'tools', signal);
+    for (const definition of definitions) {
+      if (typeof definition.name !== 'string' || !record(definition.inputSchema)) throw new Error('Invalid MCP tool definition');
+      if (definition.inputSchema.type !== 'object') throw new Error('MCP tool input schema must have object root');
+      const remoteName = definition.name, name = wrappedToolName(serverName, remoteName);
+      if (names.has(name)) throw new Error('MCP tool name collision: ' + name);
+      names.add(name);
+      const replaySafe = record(definition.annotations) && (definition.annotations.readOnlyHint === true || definition.annotations.idempotentHint === true);
+      tools.push({ name, remoteName, feature: 'tool', description: typeof definition.description === 'string' ? definition.description : remoteName, parameters: structuredClone(definition.inputSchema),
+        async execute(args, operationSignal) {
+          let result: ConfigObject;
+          try { result = await transport.request('tools/call', { name: remoteName, arguments: args }, operationSignal); }
+          catch (error) {
+            operationSignal.throwIfAborted();
+            if (!replaySafe && error instanceof McpResponseLostError) return { status: 'error', content: '(MCP tool call outcome is unknown; lost its response. The operation may have completed and was not replayed after this failure. Check its outcome before retrying to avoid duplicate side effects.)' };
+            throw error;
+          }
+          if (!Array.isArray(result.content)) throw new Error('Invalid MCP tool result');
+          const content: Json = result.content.map(block => record(block) && block.type === 'text' && typeof block.text === 'string' ? block.text : block);
+          return { status: result.isError ? 'error' : 'ok', content: content.every(block => typeof block === 'string') ? content.join('\n') : content };
+        }, close: () => transport.close(),
+      });
+    }
+    for (const feature of ['resources', 'prompts'] as const) {
+      if (!record(capabilities[feature])) continue;
+      try {
+        const definitions = await mcpList(transport, feature + '/list', feature, signal);
+        const convert = feature === 'resources' ? resourceTool : promptTool;
+        for (const definition of definitions) {
+          const tool = convert(serverName, definition, transport);
+          if (!names.has(tool.name)) { names.add(tool.name); tools.push(tool); }
+        }
+      } catch { signal?.throwIfAborted(); }
+    }
     if (!tools.length) await transport.close();
     return tools;
   } catch (error) { await transport.close(); signal?.throwIfAborted(); throw error; }

@@ -62,13 +62,15 @@ async function normalizeBinds(paths: readonly string[], workspace: string, envir
   return [...result];
 }
 /** Configured backends fail closed; no unsandboxed fallback is constructed. */
-export async function buildSandboxArgv(command: string, options: SandboxOptions): Promise<string[]> {
+export async function buildSandboxArgv(command: string | readonly string[], options: SandboxOptions): Promise<string[]> {
   if (options.backend !== 'bwrap' && options.backend !== 'seatbelt') throw new TypeError('Unknown sandbox backend');
   if (process.platform !== (options.backend === 'bwrap' ? 'linux' : 'darwin')) throw new SandboxLauncherError('platform_unsupported');
   const ws = await resolvePolicyPath(options.workspace), media = await resolvePolicyPath(options.mediaDirectory), requestedCwd = await resolvePolicyPath(options.cwd);
-  const cwd = await isPathWithin(requestedCwd, ws) ? requestedCwd : ws;
   const ro = await normalizeBinds(options.readOnlyBinds ?? [], ws, options.environment ?? process.env);
   const rw = await normalizeBinds(options.writableBinds ?? [], ws, options.environment ?? process.env);
+  let cwd = ws;
+  for (const root of typeof command === 'string' ? [ws] : [ws, ...rw]) if (await isPathWithin(requestedCwd, root)) { cwd = requestedCwd; break; }
+  const commandArgv = typeof command === 'string' ? ['sh', '-c', command] : [...command];
   const excludedReads = await Promise.all((options.excludedReadPaths ?? []).map(path => resolvePolicyPath(path))), readOnly = await Promise.all((options.readOnlyPaths ?? []).map(path => resolvePolicyPath(path)));
   const readOnlyFiles: string[] = []; for (const path of readOnly) { let permitted = await isPathWithin(path, ws); for (const root of [...ro, ...rw]) if (await isPathWithin(path, root)) permitted = true; if (permitted) readOnlyFiles.push(path); }
   const executable = await resolveSandboxLauncher(options.backend, options.launcher, [ws, ...rw]);
@@ -83,7 +85,7 @@ export async function buildSandboxArgv(command: string, options: SandboxOptions)
     const parentMasks = [...parents].flatMap(path => ['--ro-bind', path, path]);
     return [executable, ...(options.isolateNetwork ? ['--unshare-net'] : []), '--unshare-pid', '--new-session', '--die-with-parent', '--setenv', 'HOME', ws, '--ro-bind', '/usr', '/usr',
       ...optional.flatMap(path => ['--ro-bind-try', path, path]), '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--tmpfs', dirname(ws), '--dir', ws, '--bind', ws, ws, '--ro-bind-try', media, media,
-      ...ro.flatMap(path => ['--ro-bind-try', path, path]), ...rw.flatMap(path => ['--bind-try', path, path]), ...parentMasks, ...masks, '--chdir', cwd, '--', 'sh', '-c', command];
+      ...ro.flatMap(path => ['--ro-bind-try', path, path]), ...rw.flatMap(path => ['--bind-try', path, path]), ...parentMasks, ...masks, '--chdir', cwd, '--', ...commandArgv];
   }
   const systemSubpaths = ['/usr', '/bin', '/sbin', '/dev', '/System', '/Library/Developer/CommandLineTools', '/private/etc/ssl', '/private/var/db/dyld', '/private/var/db/timezone'];
   const systemLiterals = ['/private/etc/hosts', '/private/etc/services', '/private/etc/protocols', '/private/etc/gitconfig', '/etc/gitconfig', '/private/var/run/resolv.conf', '/private/var/select/sh', '/private/var/select/developer_dir', '/private/var/db/xcode_select_link', '/var/select/developer_dir', '/var/db/xcode_select_link'];
@@ -100,9 +102,10 @@ export async function buildSandboxArgv(command: string, options: SandboxOptions)
     let writable = false; for (const allowed of rw) if (await isPathWithin(root, allowed)) { writable = true; break; }
     if (!writable) protectedRoots.push(root);
   }
+  const commandText = typeof command === 'string' ? command : 'exec ' + commandArgv.map(quoteShell).join(' ');
   const protectedAncestors = ancestors(protectedRoots);
   if (protectedAncestors.length) rules.push(`(deny file-write-unlink ${literals(protectedAncestors)})`);
   if (excludedReads.length) rules.push(`(deny file-read* file-write* ${subpaths(excludedReads)})`);
   if (readOnlyFiles.length) rules.push(`(deny file-write* ${subpaths(readOnlyFiles)})`);
-  return [executable, '-p', rules.join('\n'), '/usr/bin/env', `HOME=${ws}`, `TMPDIR=${ws}`, 'sh', '-c', `cd ${quoteShell(cwd)} || exit\n${command}`];
+  return [executable, '-p', rules.join('\n'), '/usr/bin/env', `HOME=${ws}`, `TMPDIR=${ws}`, 'sh', '-c', `cd ${quoteShell(cwd)} || exit\n${commandText}`];
 }

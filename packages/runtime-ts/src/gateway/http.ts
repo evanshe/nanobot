@@ -1,6 +1,6 @@
 import { subagentCapabilities } from './subagent-reads.ts';
 import type { GatewaySubagentReads } from './subagent-reads.ts';
-import { AUTOMATION_CHAT_CAPABILITY, AUTOMATION_EXECUTION_CAPABILITY, MCP_EXECUTION_CAPABILITY } from '../../../client-events/message-capabilities.mts';
+import { AUTOMATION_CHAT_CAPABILITY, AUTOMATION_EXECUTION_CAPABILITY, MCP_EXECUTION_CAPABILITY, PLUGIN_EXECUTION_CAPABILITY } from '../../../client-events/message-capabilities.mts';
 import { GatewayPilotAdmission } from './pilot-admission.ts';
 import type { GatewayWebUI } from './webui.ts';
 import { localGatewayResources } from './local-browser.ts';
@@ -50,7 +50,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   if (!Number.isFinite(ttl) || ttl <= 0) throw new RangeError('invalid credential lifetime');
   const credentials = new GatewayCredentials({ maximum: options.maximumTokens });
   // Development compositions remain incomplete; package version alone never grants core.
-  const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: options.pilot ? ['webui.core.v1', 'webui.attachments.binary.v1', 'webui.provider-protocols.v1', ...(options.subagents ? subagentCapabilities : []), ...(options.automations?.cronSupported ? [AUTOMATION_CHAT_CAPABILITY, AUTOMATION_EXECUTION_CAPABILITY] : []), ...(options.settings?.dreamSupported ? ['webui.dream.v1'] : []), ...(options.settings?.oauthSupported ? ['webui.provider-oauth.v1'] : []), ...(options.settings?.channelsSupported ? ['webui.channels.execution.v1'] : []), ...(options.settings?.mcpSupported ? [MCP_EXECUTION_CAPABILITY] : [])] : [] } };
+  const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: options.pilot ? ['webui.core.v1', 'webui.attachments.binary.v1', 'webui.provider-protocols.v1', ...(options.subagents ? subagentCapabilities : []), ...(options.automations?.cronSupported ? [AUTOMATION_CHAT_CAPABILITY, AUTOMATION_EXECUTION_CAPABILITY] : []), ...(options.settings?.dreamSupported ? ['webui.dream.v1'] : []), ...(options.settings?.oauthSupported ? ['webui.provider-oauth.v1'] : []), ...(options.settings?.channelsSupported ? ['webui.channels.execution.v1'] : []), ...(options.settings?.mcpSupported ? [MCP_EXECUTION_CAPABILITY] : []), ...(options.settings?.pluginsSupported ? [PLUGIN_EXECUTION_CAPABILITY] : [])] : [] } };
   await options.localResources?.bindGateway(credentials.gatewayId);
   let url = '', closing = false;
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {

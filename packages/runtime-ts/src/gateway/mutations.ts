@@ -1,6 +1,6 @@
 import type { GatewaySubagentReads } from './subagent-reads.ts';
 import type { GatewayLocalResources } from './local-resources.ts';
-import { AUTOMATION_EXECUTION_CAPABILITY, CHANNEL_EXECUTION_CAPABILITY, MCP_EXECUTION_CAPABILITY, mutationExecutionCapability } from '../../../client-events/message-capabilities.mts';
+import { AUTOMATION_EXECUTION_CAPABILITY, CHANNEL_EXECUTION_CAPABILITY, MCP_EXECUTION_CAPABILITY, PLUGIN_EXECUTION_CAPABILITY, mutationExecutionCapability } from '../../../client-events/message-capabilities.mts';
 import type { GatewaySkillInstall } from './skill-install.ts';
 import type { GatewayAutomations } from './automations.ts';
 import { createHash } from 'node:crypto';
@@ -64,6 +64,10 @@ export class GatewayMutations {
             const result = await this.#admission.withActivity(() => action.startsWith('settings.channel.connect.')
               ? this.#settings!.channelConnect(action.slice('settings.channel.connect.'.length), payload)
               : this.#settings!.channelAction(action.slice(action.lastIndexOf('.') + 1) as 'enable' | 'disable' | 'configure' | 'validate', payload));
+            return { event: 'webui_response', request_id: request, ok: true, result };
+          }
+          if (required === PLUGIN_EXECUTION_CAPABILITY && this.#settings?.pluginsSupported) {
+            const result = await this.#admission.withActivity(() => this.#settings!.pluginAction(payload, action.endsWith('.enable')));
             return { event: 'webui_response', request_id: request, ok: true, result };
           }
           if (required === MCP_EXECUTION_CAPABILITY && this.#settings?.mcpSupported &&

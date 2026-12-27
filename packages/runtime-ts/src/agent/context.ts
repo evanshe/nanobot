@@ -6,6 +6,7 @@ import { type, machine, homedir } from 'node:os';
 import nunjucks from 'nunjucks';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import { canonicalStoragePath } from '../session/location.ts';
+import type { SkillDocument } from './skills.ts';
 import { AgentSkillsSnapshot, readContextText, stripPythonWhitespace } from './skills.ts';
 import type { AgentSkillsOptions } from './skills.ts';
 
@@ -36,7 +37,7 @@ export type TranscriptInput = {
 export type ContextOptions = {
   projectWorkspace?: string; channel?: string; includeMemory?: boolean; hasCron?: boolean;
 };
-export type ContextBuilderOptions = Omit<AgentSkillsOptions, 'workspace' | 'builtinDirectory'> & { builtinSkillsDirectory?: string; runtimeIdentity?: string };
+export type ContextBuilderOptions = Omit<AgentSkillsOptions, 'workspace' | 'builtinDirectory'> & { builtinSkillsDirectory?: string; runtimeIdentity?: string; livePluginDocuments?: () => readonly SkillDocument[] };
 async function canonical(path: string): Promise<string> {
   if (path === '~' || path.startsWith('~/') || process.platform === 'win32' && path.startsWith('~\\')) path = join(homedir(), path.slice(2));
   return canonicalStoragePath(path);
@@ -59,7 +60,7 @@ export class ContextBuilder {
     const agent = await canonical(this.workspace), builtin = await canonical(this.#options.builtinSkillsDirectory ?? join(resourceRoot, 'skills'));
     return [join(agent, 'SOUL.md'), join(agent, 'USER.md'), join(agent, 'memory'), join(agent, 'skills/memory'), join(builtin, 'memory')];
   }
-  async #skills(workspace: string): Promise<AgentSkillsSnapshot> { return AgentSkillsSnapshot.load({ ...this.#options, workspace, builtinDirectory: await canonical(this.#options.builtinSkillsDirectory ?? join(resourceRoot, 'skills')) }); }
+  async #skills(workspace: string): Promise<AgentSkillsSnapshot> { return AgentSkillsSnapshot.load({ ...this.#options, pluginDocuments: this.#options.livePluginDocuments?.() ?? this.#options.pluginDocuments, workspace, builtinDirectory: await canonical(this.#options.builtinSkillsDirectory ?? join(resourceRoot, 'skills')) }); }
   #excluded(options: ContextOptions): Set<string> { return new Set([...(options.includeMemory === false ? ['memory'] : []), ...(options.hasCron === false ? ['cron'] : [])]); }
   async #isDefault(content: string, name: string): Promise<boolean> {
     const bundled = defaultTexts[name] ?? null; return bundled !== null && stripPythonWhitespace(content) === stripPythonWhitespace(bundled);
