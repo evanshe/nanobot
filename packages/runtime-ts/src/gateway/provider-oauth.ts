@@ -14,7 +14,7 @@ import { readScopedLocalBytes } from './settings-local-json.ts';
 import { unavailableSettingsOAuth } from './settings-provider-metadata.ts';
 import type { SettingsOAuthStatus, SettingsProviderSpec } from './settings-provider-metadata.ts';
 
-type Token = { access: string; refresh: string | null; expires: number; account_id: string | null };
+type Token = { access: string; refresh: string | null; expires: number; account_id: string | null; binding: string };
 type Flow = {
   id: string; state: string; verifier: string; expires: number; abort: AbortController;
   redirect?: string; tokenEndpoint?: string; identityEndpoint?: string; code?: string;
@@ -114,7 +114,7 @@ export class GatewayProviderOAuth {
     let raw: unknown;
     try { raw = JSON.parse(bytes.toString('utf8')); } catch { return account.token = null; }
     if (!object(raw) || !safeToken(raw.access) || typeof raw.expires !== 'number' || !Number.isSafeInteger(raw.expires)) return account.token = null;
-    return account.token = { access: safeToken(raw.access), refresh: safeToken(raw.refresh) || null, expires: raw.expires, account_id: safeAccount(raw.account_id) };
+    return account.token = { access: safeToken(raw.access), refresh: safeToken(raw.refresh) || null, expires: raw.expires, account_id: safeAccount(raw.account_id), binding: safeToken(raw.binding) || createHash('sha256').update(safeToken(raw.access)).digest('hex') };
   }
 
   async #write(account: Account, token: Token, active: () => void): Promise<void> {
@@ -293,6 +293,7 @@ export class GatewayProviderOAuth {
     return {
       access, refresh: safeToken(payload.refresh_token) || previous?.refresh || null,
       expires: Date.now() + positive(payload.expires_in, defaultTtl) * 1000,
+      binding: previous?.binding ?? opaque(),
       account_id: identity ?? (provider === 'openai_codex' ? accountFromJwt(payload.id_token) ?? accountFromJwt(payload.access_token) : null) ?? previous?.account_id ?? null,
     };
   }

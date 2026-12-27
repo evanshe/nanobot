@@ -4,7 +4,7 @@ import type { ConfigObject, Json } from '../config/decoder.ts';
 import rawCatalog from './settings-catalog.json' with { type: 'json' };
 import { providerModelKey } from '../provider/chat-compatibility.ts';
 import { GatewayReadError } from './reads.ts';
-export type SettingsResponses = { models: string[]; model_prefixes: string[]; route_reasoning: boolean; requires_direct_openai_base: boolean; supports_hosted_web_search: boolean; allows_chat_fallback: boolean; reasoning_replay: 'plaintext' | 'encrypted' | 'none'; endpoint_models: [string, string[]][] };
+export type SettingsResponses = { models: string[]; model_prefixes: string[]; route_reasoning: boolean; requires_direct_openai_base: boolean; supports_hosted_web_search: boolean; allows_chat_fallback: boolean; supports_native_compaction: boolean; reasoning_replay: 'plaintext' | 'encrypted' | 'none'; endpoint_models: [string, string[]][] };
 export type SettingsProviderSpec = {
   default_extra_headers: [string, string][];
   model_overrides: [string, ConfigObject][];

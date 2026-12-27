@@ -5,6 +5,9 @@ import { ChatTransportError, chatFailure, resolveChatIdleTimeoutMs } from './err
 import type { ChatErrorMetadata } from './errors.ts';
 import { ChatToolAccumulator, chatUsage, parseChatToolCalls, replayChatArguments } from './values.ts';
 import type { ChatToolCall, ChatToolDelta, ChatUsage } from './values.ts';
+import { ResponsesWebSocketPool } from './responses-websocket.ts';
+import { captureResponsesState, responsesContinuation } from './responses-state.ts';
+import type { ProviderConversationState, ResponsesCapture } from './responses-state.ts';
 import { consumeResponses, managedHostedSearch, parseResponses, responsesBody, unsupportedResponses } from './responses.ts';
 import { compatibleToolId, configureChatBody, prepareCompatibleMessage, providerModelKey } from './chat-compatibility.ts';
 import type { ChatCompatibility } from './chat-compatibility.ts';
@@ -15,14 +18,14 @@ import type { ConfigObject, Json } from '../config/decoder.ts';
 
 export type ChatRequest = {
   messages: readonly ConfigObject[]; model?: string; max_tokens?: number; temperature?: number;
-  reasoning_effort?: string; sessionKey?: string; tools?: readonly ConfigObject[]; tool_choice?: string | ConfigObject;
+  reasoning_effort?: string; sessionKey?: string; providerState?: ProviderConversationState; contextWindowTokens?: number; tools?: readonly ConfigObject[]; tool_choice?: string | ConfigObject;
 };
-export type ChatResponse = Partial<ChatErrorMetadata> & { request_count?: number; thinking_blocks?: ConfigObject[]; is_fallback?: boolean; primary_error_kind?: string; content: string | null; reasoning_content: string | null; finish_reason: string; tool_calls: ChatToolCall[]; usage: ChatUsage | null };
+export type ChatResponse = Partial<ChatErrorMetadata> & { request_count?: number; providerState?: ProviderConversationState; thinking_blocks?: ConfigObject[]; is_fallback?: boolean; primary_error_kind?: string; content: string | null; reasoning_content: string | null; finish_reason: string; tool_calls: ChatToolCall[]; usage: ChatUsage | null };
 export type ChatCallbacks = { onStreamRecover?: () => void | Promise<void>; onContentDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onThinkingDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onToolCallDelta?: (delta: ChatToolDelta, signal: AbortSignal) => void | Promise<void> };
 export type ChatProviderOptions = {
   apiBase: string; apiKey?: string; defaultModel?: string; extraHeaders?: Record<string, string>;
   extraBody?: ConfigObject; extraQuery?: Record<string, string>; idleTimeoutMs?: number; requestTimeoutMs?: number;
-  disableRedirects?: boolean; responses?: { fallbackToChat: boolean; reasoningReplay?: 'plaintext' | 'encrypted'; reasoningNone?: boolean };
+  disableRedirects?: boolean; responsesOwner?: string; nativeCompaction?: boolean; responses?: { fallbackToChat: boolean; reasoningReplay?: 'plaintext' | 'encrypted'; reasoningNone?: boolean };
   modelPrefix?: boolean | string[]; compatibility?: ChatCompatibility; azure?: boolean;
   oauth?: 'openai_codex' | 'github_copilot' | 'xai_grok'; automaticAccountApi?: boolean; codexFastMode?: boolean | 'ultrafast';
   openCodeAffinity?: boolean; native?: 'anthropic' | 'bedrock'; reasoningOwner?: string;
@@ -119,11 +122,14 @@ export class OpenAIChatProvider {
   readonly #controllers = new Set<AbortController>();
   readonly #pending = new Set<Promise<unknown>>();
   #closed = false;
+  #compactionDisabled = false;
+  readonly #websocket?: ResponsesWebSocketPool;
   readonly #responsesFailures = new Map<string, { count: number; at: number; probing: boolean }>();
 
   constructor(options: ChatProviderOptions) {
     for (const value of [options.idleTimeoutMs, options.requestTimeoutMs]) if (value !== undefined && (!Number.isFinite(value) || value <= 0)) throw new RangeError('Provider timeouts must be positive finite milliseconds');
     this.#options = structuredClone(options);
+    if (options.oauth === 'openai_codex') this.#websocket = new ResponsesWebSocketPool();
   }
   #track<T>(task: Promise<T>): Promise<T> {
     this.#pending.add(task); void task.finally(() => this.#pending.delete(task)).catch(() => {}); return task;
@@ -159,6 +165,7 @@ export class OpenAIChatProvider {
   }
   async close(): Promise<void> {
     this.#closed = true; for (const controller of this.#controllers) controller.abort(new DOMException('Chat provider closed', 'AbortError'));
+    this.#websocket?.close();
     await Promise.allSettled([...this.#pending]);
   }
   #model(request: ChatRequest): string {
@@ -191,10 +198,13 @@ export class OpenAIChatProvider {
     if (stream && request.tools?.length && this.#options.compatibility?.name === 'zhipu') body.tool_stream = true;
     return this.#post('chat/completions', body, signal, request.sessionKey);
   }
-  async #post(path: string, body: ConfigObject, signal: AbortSignal, sessionKey?: string): Promise<Response> {
+  #url(path: string): URL {
     const base = this.#options.apiBase.replace(/\/+$/u, '');
     const url = new URL(`${this.#options.native === 'anthropic' ? base.replace(/\/v1$/u, '') : base}/${path}`);
     for (const [key, value] of Object.entries(this.#options.extraQuery ?? {})) url.searchParams.set(key, value);
+    return url;
+  }
+  #headers(path: string, body: ConfigObject, sessionKey?: string): Headers {
     const headers = new Headers({ 'content-type': 'application/json', authorization: `Bearer ${this.#options.apiKey || 'no-key'}`, 'x-session-affinity': this.#affinity });
     if (this.#options.native === 'anthropic') {
       headers.delete('authorization');
@@ -216,6 +226,10 @@ export class OpenAIChatProvider {
     }
     if (this.#options.openCodeAffinity) headers.set('x-opencode-session', sessionKey ? createHash('sha256').update(sessionKey).digest('hex') : this.#affinity);
     for (const [name, value] of Object.entries(this.#options.extraHeaders ?? {})) headers.set(name, value);
+    return headers;
+  }
+  async #post(path: string, body: ConfigObject, signal: AbortSignal, sessionKey?: string): Promise<Response> {
+    const url = this.#url(path), headers = this.#headers(path, body, sessionKey);
     const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal, redirect: this.#options.disableRedirects || isLocalChatEndpoint(this.#options.apiBase) ? 'manual' : 'follow' });
     if (!response.ok) {
       const body = await response.text(); let payload: unknown; try { payload = JSON.parse(body); } catch { payload = null; }
@@ -355,24 +369,55 @@ export class OpenAIChatProvider {
     }
     managedHostedSearch(body, this.#options.compatibility?.name === 'openai');
     body.stream = stream;
-    const response = await this.#step(this.#post(this.#options.azure ? 'openai/v1/responses' : 'responses', body, controller.signal, request.sessionKey), controller, timeout);
-    if (!stream) {
-      const payload: unknown = await this.#step(response.json(), controller, timeout);
-      if (!object(payload)) throw new TypeError('Responses API response must be an object');
-      return parseResponses(payload);
+    const maxOutput = Math.max(1, request.max_tokens ?? 4096), context = request.contextWindowTokens;
+    if (this.#options.nativeCompaction && !this.#compactionDisabled && context && !body.context_management) {
+      body.context_management = [{ type: 'compaction', compact_threshold: Math.min(Math.max(1, Math.floor(context * 0.9)), Math.max(1, context - maxOutput)) }];
     }
-    if (!response.body) throw new ChatTransportError('Responses stream has no body', { kind: 'connection' });
-    const iterator = sseJson(response.body, true);
-    async function* events(next: () => Promise<IteratorResult<ConfigObject>>) {
-      while (true) { const result = await next(); if (result.done) return; yield result.value; }
+    const continuation = responsesContinuation(body, request.providerState, this.#options.responsesOwner, request.sessionKey);
+    if (continuation.replayed && model.toLowerCase().includes('gpt-5.6')) {
+      body.reasoning = { ...(object(body.reasoning) ? body.reasoning : {}), context: 'all_turns' };
     }
-    try {
-      return await consumeResponses(events(() => this.#step(iterator.next(), controller, timeout)), {
-        content: text => this.#emit(callbacks?.onContentDelta, text, controller),
-        reasoning: text => this.#emit(callbacks?.onThinkingDelta, text, controller),
-        tool: delta => this.#emit(callbacks?.onToolCallDelta, delta, controller),
-      });
-    } finally { await iterator.return(undefined); }
+    let started = false;
+    const handlers = {
+      content: (text: string) => this.#emit(callbacks?.onContentDelta, text, controller),
+      reasoning: (text: string) => this.#emit(callbacks?.onThinkingDelta, text, controller),
+      tool: (delta: ChatToolDelta) => this.#emit(callbacks?.onToolCallDelta, delta, controller),
+    };
+    const post = async () => {
+      const path = this.#options.azure ? 'openai/v1/responses' : 'responses';
+      if (request.sessionKey && this.#websocket) {
+        const connected = await this.#websocket.request(this.#url(path).href, this.#headers(path, body, request.sessionKey), request.sessionKey, body, handlers, controller.signal, timeout);
+        if (connected) return connected;
+      }
+      const response = await this.#step(this.#post(path, body, controller.signal, request.sessionKey), controller, timeout);
+      if (!stream) {
+        const payload: unknown = await this.#step(response.json(), controller, timeout);
+        if (!object(payload)) throw new TypeError('Responses API response must be an object');
+        return { result: parseResponses(payload), capture: { completed: payload, items: new Map() } satisfies ResponsesCapture };
+      }
+      if (!response.body) throw new ChatTransportError('Responses stream has no body', { kind: 'connection' });
+      const capture: ResponsesCapture = { items: new Map() }, iterator = sseJson(response.body, true);
+      async function* events(next: () => Promise<IteratorResult<ConfigObject>>) {
+        while (true) { const result = await next(); if (result.done) return; started = true; yield result.value; }
+      }
+      try {
+        const result = await consumeResponses(events(() => this.#step(iterator.next(), controller, timeout)), handlers, capture);
+        return { result, capture };
+      } finally { await iterator.return(undefined); }
+    };
+    let complete;
+    try { complete = await post(); }
+    catch (error) {
+      if (started || error instanceof ChatTransportError && error.shouldRetry === false || !body.context_management || !unsupportedResponses(error, ['context_management', 'compact_threshold', 'compaction'])) throw error;
+      this.#compactionDisabled = true;
+      delete body.context_management;
+      complete = await post();
+      complete.result.request_count = (complete.result.request_count ?? 1) + 1;
+      if (complete.result.usage) complete.result.usage.request_count++;
+    }
+    const state = captureResponsesState(complete.result, complete.capture, body, continuation.canonical, this.#options.responsesOwner, request.sessionKey);
+    if (state) complete.result.providerState = state;
+    return complete.result;
   }
   async #stream(request: ChatRequest, callbacks: ChatCallbacks, controller: AbortController): Promise<ChatResponse> {
     const idle = this.#options.idleTimeoutMs ?? resolveChatIdleTimeoutMs();

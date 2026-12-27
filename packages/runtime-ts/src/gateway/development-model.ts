@@ -159,7 +159,7 @@ function wirePlan(route: ResolvedRoute, approved: RouteBinding, connection: Prov
         fallbackToChat: protocol.responsesFallback === true, reasoningReplay: 'encrypted',
       } } : {}),
       ...(oauth !== 'github_copilot' ? { extraBody: connection.extraBody ? structuredClone(connection.extraBody) : undefined } : {}),
-      ...(oauth === 'openai_codex' ? { codexFastMode: fast ?? undefined } : {}),
+      ...(oauth === 'openai_codex' ? { codexFastMode: fast ?? undefined, nativeCompaction: true } : {}),
     };
     const key = createHash('sha256').update(JSON.stringify([route.name, model, options])).digest('hex');
     return { transport: approved.index, key, options, oauth };
@@ -211,8 +211,10 @@ function wirePlan(route: ResolvedRoute, approved: RouteBinding, connection: Prov
       extraQuery: connection.extraQuery ?? undefined,
     } : {}),
     ...(azure ? { azure: true } : {}),
+    nativeCompaction: azure || Boolean(spec.responses?.supports_native_compaction && (!spec.responses.requires_direct_openai_base || /^https:\/\/api\.openai\.com(?:\/|$)/u.test(approved.base))),
   };
   const key = createHash('sha256').update(JSON.stringify([route.name, approved.index, options])).digest('hex');
+  if (protocol.requestApi === 'responses') options.responsesOwner = key;
   return { transport: approved.index, key, options };
 }
 

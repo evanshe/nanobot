@@ -3,11 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import { object } from '../config/decoder.ts';
+import type { ProviderConversationState } from '../provider/responses-state.ts';
 export type SessionMessage = ConfigObject;
-export type ProviderConversationState = {
-  kind: string; provider: string; model: string; version: number;
-  payload: ConfigObject; pending_messages: SessionMessage[];
-};
+export type { ProviderConversationState } from '../provider/responses-state.ts';
 export type SessionPolicy = Readonly<{ persist: boolean; logContent: boolean; disabledTools: readonly string[] }>;
 export const DEFAULT_SESSION_POLICY: SessionPolicy = Object.freeze({ persist: true, logContent: true, disabledTools: Object.freeze([]) });
 export type SessionRecord = {

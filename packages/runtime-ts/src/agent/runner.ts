@@ -1,3 +1,4 @@
+import type { ProviderConversationState } from '../provider/responses-state.ts';
 import { AgentContextGovernor } from './governor.ts';
 import type { AgentContextGovernorOptions, AgentSummaryCheckpoint } from './governor.ts';
 import { pythonJson, normalizeAgentToolResult, estimateAgentPromptBytes, estimateAgentMessageBytes } from './requests.ts';
@@ -40,7 +41,7 @@ export type AgentCheckpoint = {
 export type AgentRunSpec = {
   initialMessages: readonly ConfigObject[]; model: AgentModel; modelName: string; tools: AgentTools;
   maxIterations: number; maxToolResultChars: number; maxTokens?: number; temperature?: number; reasoningEffort?: string;
-  contextWindowTokens?: number; sessionKey?: string; concurrentTools?: boolean; finalizeOnMaxIterations?: boolean;
+  contextWindowTokens?: number; sessionKey?: string; providerStateEnabled?: boolean; providerState?: ProviderConversationState | null; concurrentTools?: boolean; finalizeOnMaxIterations?: boolean;
   maxIterationsMessage?: string; events?: EventSink;
   onCheckpoint?: (checkpoint: AgentCheckpoint) => Promise<void>;
   injectionCallback?: (signal: AbortSignal) => Promise<readonly ConfigObject[]>;
@@ -53,7 +54,7 @@ export type AgentRunSpec = {
 export type AgentRunResult = {
   final_content: string | null; messages: ConfigObject[]; tools_used: string[]; usage: LLMUsage | null; round_usages: LLMUsage[];
   stop_reason: 'completed' | 'max_iterations' | 'empty_final_response' | 'error'; error: string | null;
-  tool_events: ConfigObject[]; had_injections: boolean; summary_checkpoint: AgentSummaryCheckpoint | null;
+  tool_events: ConfigObject[]; had_injections: boolean; summary_checkpoint: AgentSummaryCheckpoint | null; providerState?: ProviderConversationState;
 };
 export function agentToolCallMessage(call: ChatToolCall): ConfigObject {
   const result: ConfigObject = { id: call.id, type: 'function', function: { name: call.name, arguments: typeof call.arguments === 'string' ? call.arguments : pythonJson(call.arguments) } };
@@ -98,6 +99,7 @@ export class AgentRunner {
       if (!accepted.length) return false;
       messages.push(...structuredClone(accepted)); result.had_injections = true; return true;
     };
+    let providerState = spec.providerStateEnabled ? spec.providerState ?? null : null;
     const runId = randomUUID(), lengths: string[] = []; let sequence = 0, empty = 0, lastStreamedContent = '';
     const checkpoint = async (phase: AgentCheckpoint['phase'], iteration: number, message: ConfigObject | null, completed: ConfigObject[] = [], pending: ConfigObject[] = []) => {
       const batchSize = phase === 'model_input' ? 0 : 1 + completed.length;
@@ -112,14 +114,16 @@ export class AgentRunner {
       const emit = async (phase: 'started' | 'completed' | 'failed' | 'cancelled', requestUsage: LLMUsage | null = null) => events.emit({ kind: 'model_request', requestId, runId, sequence: ++sequence, phase, requestUsage, usage: result.usage, roundUsages: result.round_usages, contextWindowTokens: spec.contextWindowTokens, responseInputIds: phase === 'started' ? ids : [] });
       await events.emit({ kind: 'response_inputs', inputIds: ids }, signal); await emit('started');
       try {
-        const request: ChatRequest = { messages: prepared, model: spec.modelName, max_tokens: spec.maxTokens ?? 4096, temperature: spec.temperature ?? 0.7, ...(spec.sessionKey ? { sessionKey: spec.sessionKey } : {}), ...(spec.reasoningEffort === undefined ? {} : { reasoning_effort: spec.reasoningEffort }), ...(tools.length ? { tools } : {}) };
+        const request: ChatRequest = { messages: prepared, model: spec.modelName, max_tokens: spec.maxTokens ?? 4096, temperature: spec.temperature ?? 0.7, ...(spec.sessionKey ? { sessionKey: spec.sessionKey } : {}), ...(spec.providerStateEnabled ? { contextWindowTokens: spec.contextWindowTokens, ...(providerState ? { providerState } : {}) } : {}), ...(spec.reasoningEffort === undefined ? {} : { reasoning_effort: spec.reasoningEffort }), ...(tools.length ? { tools } : {}) };
         const response = await spec.model.chatStream(request, streaming ? {
           onStreamRecover: async () => { await events.emit({ kind: 'stream_end', content: lastStreamedContent, resuming: true, mergeNext: true }, signal); lastStreamedContent = ''; },
           onContentDelta: async content => { lastStreamedContent += content; await events.emit({ kind: 'stream_delta', content }, signal); },
           onThinkingDelta: async content => events.emit({ kind: 'progress', content, reasoning: true, reasoningDelta: true }, signal),
           onToolCallDelta: async delta => events.emit({ kind: 'progress', content: '', toolEvents: [{ ...delta }] }, signal),
         } : undefined, signal);
-        signal.throwIfAborted(); governor.accept(requestMessages.length, projection?.canonical ?? prepared, response, tools, !transient.length); result.summary_checkpoint = governor.summaryCheckpoint;
+        signal.throwIfAborted();
+        providerState = spec.providerStateEnabled && !transient.length && response.finish_reason !== 'error' ? response.providerState ?? null : null;
+        governor.accept(requestMessages.length, projection?.canonical ?? prepared, response, tools, !transient.length); result.summary_checkpoint = governor.summaryCheckpoint;
         let round: LLMUsage;
         if (response.usage && response.usage.total_tokens > 0) round = usage(response.usage);
         else {
@@ -227,6 +231,7 @@ export class AgentRunner {
       const resuming = iteration + 1 < spec.maxIterations && (await drainInjections() || (response.finish_reason !== 'error' && await drainInjections(true)));
       await events.emit({ kind: 'stream_end', content: result.final_content || '', ...(resuming ? { resuming: true } : {}) }, signal);
       if (resuming) { lengths.length = 0; result.error = null; result.stop_reason = 'completed'; continue; }
+      if (providerState && result.stop_reason === 'completed') result.providerState = providerState;
       return result;
     }
     result.stop_reason = 'max_iterations';

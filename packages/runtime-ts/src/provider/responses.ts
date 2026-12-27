@@ -1,5 +1,6 @@
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
+import type { ResponsesCapture } from './responses-state.ts';
 import type { ChatRequest, ChatResponse } from './chat.ts';
 import { ChatTransportError } from './errors.ts';
 import { chatUsage, parseChatToolCalls, replayChatArguments } from './values.ts';
@@ -168,7 +169,7 @@ function hostedSearchDelta(item: ConfigObject, event: ConfigObject): ChatToolDel
 
 type StreamCallbacks = { content(text: string): Promise<void>; reasoning(text: string): Promise<void>; tool(delta: ChatToolDelta): Promise<void> };
 
-export async function consumeResponses(events: AsyncIterable<ConfigObject>, callbacks: StreamCallbacks): Promise<ChatResponse> {
+export async function consumeResponses(events: AsyncIterable<ConfigObject>, callbacks: StreamCallbacks, capture?: ResponsesCapture): Promise<ChatResponse> {
   const toolItems = new Map<string, { item: ConfigObject; index: number; done: boolean }>();
   const ids = new Map<string, string>(), refusals = new Map<string, string>();
   let content = '', reasoning = '', refusalText = '', summaryKey = '';
@@ -226,6 +227,7 @@ export async function consumeResponses(events: AsyncIterable<ConfigObject>, call
         break;
       }
       case 'response.output_item.done':
+        if (capture && typeof event.output_index === 'number') capture.items.set(event.output_index, item);
         if (item.type === 'function_call' && id) {
           const previous = toolItems.get(id);
           toolItems.set(id, { item: { ...previous?.item, ...item, arguments: item.arguments ?? previous?.item.arguments ?? null }, index: previous?.index ?? toolItems.size, done: true });
@@ -236,6 +238,7 @@ export async function consumeResponses(events: AsyncIterable<ConfigObject>, call
       case 'response.completed':
       case 'response.incomplete': {
         const response = object(event.response) ? event.response : {};
+        if (capture && event.type === 'response.completed') capture.completed = response;
         const parsed = parseResponses({ status: event.type.endsWith('.incomplete') ? 'incomplete' : 'completed', ...response });
         const terminalRefusal = records(response.output).filter(output => output.type === 'message').flatMap(output => records(output.content)).filter(block => block.type === 'refusal').map(block => string(block.refusal)).join('');
         if (terminalRefusal.startsWith(refusalText)) await appendText(terminalRefusal.slice(refusalText.length));
@@ -252,14 +255,9 @@ export async function consumeResponses(events: AsyncIterable<ConfigObject>, call
   throw new ChatTransportError('Model stream ended before a terminal response event was received', { kind: 'connection' });
 }
 
-const feature = /^(?:responses?|responses? api|responses endpoint|max_output_tokens|instructions|previous_response_id|input_image)$/u;
-const featureText = 'responses endpoint|responses? api|responses|max_output_tokens|instructions|previous_response_id|input_image';
-const rejectedFeature = new RegExp(
-  `(?:unknown|unrecognized|unsupported)\\s+(?:parameter|field|request argument(?: supplied)?|input type|endpoint|api)\\s*[:=]?\\s*["'\`]?(?:${featureText})(?!\\w)` +
-  `|(?<!\\w)(?:${featureText})["'\`]?\\s+(?:is\\s+)?(?:not supported|unsupported|not implemented)\\b` +
-  `|does not support\\s+(?:the\\s+)?(?:${featureText})(?!\\w)`, 'iu');
+const responsesFeatures = ['responses', 'response api', 'responses api', 'responses endpoint', 'max_output_tokens', 'instructions', 'previous_response_id', 'input_image'];
 
-export function unsupportedResponses(error: unknown): boolean {
+export function unsupportedResponses(error: unknown, features: readonly string[] = responsesFeatures): boolean {
   if (!(error instanceof ChatTransportError) || ![400, 404, 422].includes(error.status ?? 0)) return false;
   const payload = error.payload;
   const details = payload && object(payload.error) ? payload.error : payload;
@@ -267,7 +265,12 @@ export function unsupportedResponses(error: unknown): boolean {
     const code = string(details.code);
     if (['invalid_value', 'unsupported_value'].includes(code)) return false;
     if (['unknown_parameter', 'unsupported_parameter', 'unrecognized_parameter'].includes(code) &&
-        feature.test(string(details.param).split(/[.[]/u, 1)[0])) return true;
+        features.includes(string(details.param).split(/[.[]/u, 1)[0])) return true;
   }
-  return rejectedFeature.test(details ? string(details.message) : error.message);
+  const feature = features.join('|');
+  const rejected = new RegExp(
+    `(?:unknown|unrecognized|unsupported)\\s+(?:parameter|field|request argument(?: supplied)?|input type|endpoint|api)\\s*[:=]?\\s*["'\`]?(?:${feature})(?!\\w)` +
+    `|(?<!\\w)(?:${feature})["'\`]?\\s+(?:is\\s+)?(?:not supported|unsupported|not implemented)\\b` +
+    `|does not support\\s+(?:the\\s+)?(?:${feature})(?!\\w)`, 'iu');
+  return rejected.test(details ? string(details.message) : error.message);
 }

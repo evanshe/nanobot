@@ -84,6 +84,7 @@ export class DevelopmentModelRuntime {
         const adapter = { ...options, apiKey: token.access, extraHeaders: headers };
         const catalogApi = provider === 'github_copilot' && options.automaticAccountApi && request.model ? oauth.copilotModelApi(request.model, options.responses ? 'responses' : 'chat_completions') : undefined;
         if (catalogApi) adapter.responses = catalogApi.api === 'responses' ? { fallbackToChat: catalogApi.fallbackToChat, reasoningReplay: 'encrypted' } : undefined;
+        if (adapter.responses) adapter.responsesOwner = createHash('sha256').update(key + ':' + token.binding).digest('hex');
         const id = key + ':' + generation + ':' + createHash('sha256').update(JSON.stringify([token.access, adapter.responses])).digest('hex');
         const output = await this.#invoke(id, adapter, request, wrapped, signal, lease);
         const response = output.finish_reason === 'error' && output.content
@@ -123,6 +124,6 @@ export class DevelopmentModelRuntime {
       this.#chains.set(chainId, chain);
       model = chain;
     }
-    return Object.freeze({ ...snapshot, model });
+    return Object.freeze({ ...snapshot, model, providerStateEnabled: wire.some(plan => plan.options?.responses || plan.options?.automaticAccountApi) });
   }
 }

@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { WebSocket } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, readlink, readdir, rm, writeFile, chmod } from 'node:fs/promises';
@@ -46,7 +46,7 @@ test('actual offline wheel installs an explicit private pilot with pinned local 
   const url = String(ready.url), config = JSON.parse(await readFile(join(directory, 'pilot/config/config.json'), 'utf8')), secret = config.channels.websocket.tokenIssueSecret;
   assert.equal((await fetch(url + '/webui/bootstrap')).status, 401);
   const bootstrap = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
-  assert.deepEqual(bootstrap.terminal.webui.capabilities, ['webui.core.v1', 'webui.attachments.binary.v1']);
+  assert.deepEqual(bootstrap.terminal.webui.capabilities, ['webui.core.v1', 'webui.attachments.binary.v1', 'webui.provider-protocols.v1']);
   const versionResponse = await fetch(url + '/api/settings/version-check?channel_status=1', { headers: { Authorization: 'Bearer ' + bootstrap.api_token } }); assert.equal(versionResponse.status, 200); assert.equal((await versionResponse.json()).releaseStatus.state, 'unavailable');
   assert.equal(await (await fetch(url + '/')).text(), await readFile(join(installation, 'python/nanobot/web/dist/index.html'), 'utf8'));
   const competing = spawn(join(installation, 'nanobot'), ['gateway', '--runtime', 'typescript', '--pilot-profile', profile], { env: { HOME: directory, PATH: '', LANG: 'C.UTF-8' } }); let conflict = ''; competing.stderr.on('data', bytes => { conflict += bytes; }); const [status] = await once(competing, 'close'); assert.notEqual(status, 0, conflict);
@@ -76,7 +76,9 @@ test('public installed production Chrome and TUI share one execution, recover di
   const installation = join(directory, 'installation'), source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
   for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
   let calls = 0, release: (() => void) | undefined;
-  const providerPaths: string[] = [], oauthFixture = new OAuthFixture();
+  const providerPaths: string[] = [], oauthFixture = new OAuthFixture(), codexWires: ConfigObject[] = [];
+  const codexSockets = new WebSocketServer({ noServer: true });
+  t.after(() => { for (const peer of codexSockets.clients) peer.terminate(); codexSockets.close(); });
   oauthFixture.output = 'synthetic public shared answer';
   const provider = createServer((request, response) => {
     void (async () => {
@@ -117,10 +119,28 @@ test('public installed production Chrome and TUI share one execution, recover di
       };
     })().catch(error => response.destroy(error));
   });
+  provider.on('upgrade', (request, networkSocket, head) => {
+    assert.equal(request.url, '/openai_codex/backend-api/codex/responses');
+    assert.equal(request.headers.authorization, 'Bearer SYN_ACCESS_openai_codex_1');
+    assert.equal(request.headers['openai-beta'], 'responses_websockets=2026-02-06');
+    codexSockets.handleUpgrade(request, networkSocket, head, peer => {
+      peer.on('message', data => {
+        const frame = JSON.parse(data.toString());
+        codexWires.push(frame);
+        const text = 'synthetic public shared answer';
+        assert.equal(frame.type, 'response.create');
+        assert.match(JSON.stringify(frame.input), /synthetic public browser input/u);
+        peer.send(JSON.stringify({ type: 'response.output_text.delta', delta: text }));
+        peer.send(JSON.stringify({ type: 'response.completed', response: {
+          status: 'completed', id: 'private-ws-id', output: [{ type: 'reasoning', encrypted_content: 'PRIVATE_SYNTHETIC_CODEX_STATE' }, { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }] }],
+        } }));
+      });
+    });
+  });
   provider.listen(0, '127.0.0.1'); await once(provider, 'listening'); t.after(() => { provider.closeAllConnections(); provider.close(); }); const address = provider.address(); assert.ok(address && typeof address !== 'string'); const providerPort = address.port;
   oauthFixture.origin = `http://127.0.0.1:${providerPort}`;
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, tools: { exec: { enable: true }, web: { enable: false } } }));
-  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
+  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
   await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
   const python = join(installation, 'python-env/bin/python'), profile = join(directory, 'pilot/pilot.json');
   await command(python, ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', join(directory, 'pilot'), '--services', services, '--model', 'synthetic-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
@@ -138,7 +158,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   const tui = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), { executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-first'), url, secret, version, chat: attached.chat, workspace: join(directory, 'pilot/workspace') }); t.after(() => tui.child.kill('SIGTERM')); assert.equal((await tui.next()).stage, 'tui-ready'); assert.equal(calls, 1);
   browser.child.stdin.write('{}\n'); assert.equal((await browser.next()).stage, 'disconnected'); release?.(); browser.child.stdin.write('{}\n'); assert.equal((await tui.next()).tui, true); await tui.done();
   assert.equal((await browser.next()).stage, 'restart'); assert.equal(calls, 1);
-  async function configureProvider(provider: 'anthropic' | 'bedrock' | 'xai_grok') {
+  async function configureProvider(provider: 'anthropic' | 'bedrock' | 'xai_grok' | 'openai_codex') {
     const auth = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
     const before = await (await fetch(url + '/api/settings', { headers: { Authorization: 'Bearer ' + auth.api_token } })).json();
     const peer = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + auth.token);
@@ -155,14 +175,21 @@ test('public installed production Chrome and TUI share one execution, recover di
       });
     }
     try {
-      if (provider === 'xai_grok') {
-        const started = await edit('installed:oauth-start', 'settings.provider.oauth_login', { provider, remote_browser: true });
+      if (provider === 'xai_grok' || provider === 'openai_codex') {
+        const started = await edit(`installed:oauth-start:${provider}`, 'settings.provider.oauth_login', { provider, remote_browser: true });
         assert.equal(started.ok, true, JSON.stringify(started.error));
         const flow = started.result as ConfigObject;
         assert.equal(flow.status, 'authorization_required');
         const authorization = new URL(String(flow.authorization_url));
         oauthFixture.challenges.set(provider, authorization.searchParams.get('code_challenge')!);
-        const connected = await edit('installed:oauth-complete', 'settings.provider.oauth_complete', { provider, flow_id: flow.flow_id, authorization_response: 'synthetic-code' });
+        let response = 'synthetic-code';
+        if (provider === 'openai_codex') {
+          const callback = new URL(authorization.searchParams.get('redirect_uri')!);
+          callback.searchParams.set('state', authorization.searchParams.get('state')!);
+          callback.searchParams.set('code', response);
+          response = callback.href;
+        }
+        const connected = await edit(`installed:oauth-complete:${provider}`, 'settings.provider.oauth_complete', { provider, flow_id: flow.flow_id, authorization_response: response });
         assert.equal(connected.ok, true, JSON.stringify(connected.error));
         assert.doesNotMatch(JSON.stringify(connected), /SYN_(?:ACCESS|REFRESH)/u);
       } else {
@@ -217,6 +244,17 @@ test('public installed production Chrome and TUI share one execution, recover di
   assert.equal(oauthFixture.models.length, 1);
   assert.equal(oauthFixture.models[0].auth, 'Bearer SYN_ACCESS_xai_grok_1');
   assert.equal(oauthFixture.refreshes.get('xai_grok'), 1);
+  await configureProvider('openai_codex');
+  const codexBrowser = browserDriver({ url: connection.url, secret: connection.secret, browserRoot: join(directory, 'codex-browser'), remote: true });
+  t.after(() => codexBrowser.child.exitCode === null && process.kill(-codexBrowser.child.pid!, 'SIGTERM'));
+  const codexResult = await codexBrowser.next();
+  assert.equal(codexResult.productionAssets, true);
+  await codexBrowser.done();
+  assert.equal(codexWires.length, 1);
+  assert.equal(oauthFixture.refreshes.get('openai_codex'), 1);
+  const codexHistory = await (await fetch(String(connection.url) + '/api/sessions/' + encodeURIComponent('websocket:' + String(codexResult.chat)) + '/webui-thread', { headers: { Authorization: 'Bearer ' + remoteBoot.api_token } })).json();
+  assert.match(JSON.stringify(codexHistory), /synthetic public shared answer/u);
+  assert.doesNotMatch(JSON.stringify(codexHistory), /PRIVATE_SYNTHETIC_CODEX_STATE/u);
   remote.child.stdin.end('{}\n'); await remote.done(); await stop(backend.child);
   await rm(directory, { recursive: true, force: true });
   t.diagnostic('Real installed public production Chrome and compiled TUI, two clients/one execution, missed-stream recovery, real Node restart and old credential/identity rejection; real unprivileged synthetic SSH/profile/data proxy with local installed executable assets and both clients, remote credential-manager refusal, no internal WebUI bridge');
