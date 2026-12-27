@@ -1,5 +1,5 @@
 import type { GatewayLocalResources } from './local-resources.ts';
-import { mutationExecutionCapability } from '../../../client-events/message-capabilities.mts';
+import { AUTOMATION_EXECUTION_CAPABILITY, mutationExecutionCapability } from '../../../client-events/message-capabilities.mts';
 import type { GatewaySkillInstall } from './skill-install.ts';
 import type { GatewayAutomations } from './automations.ts';
 import { createHash } from 'node:crypto';
@@ -58,11 +58,11 @@ export class GatewayMutations {
             const result = await this.#admission.withActivity(() => this.#settings!.providerOAuth(operation, payload, authority.localBrowser === true));
             return { event: 'webui_response', request_id: request, ok: true, result };
           }
-          if (required && !(required === 'webui.dream.v1' && this.#settings?.dreamSupported)) throw new GatewayReadError(501, `unsupported capability: ${required}`);
+          if (required && !(required === 'webui.dream.v1' && this.#settings?.dreamSupported || required === AUTOMATION_EXECUTION_CAPABILITY && this.#automations?.cronSupported)) throw new GatewayReadError(501, `unsupported capability: ${required}`);
           const rename = action === 'settings.model_configuration.update' && (Object.hasOwn(payload, 'new_name') || Object.hasOwn(payload, 'newName')) && stripPythonWhitespace(settingsModelScalar(payload.new_name ?? payload.newName, 'new_name')) !== stripPythonWhitespace(settingsModelScalar(payload.name ?? null, 'name'));
           if (rename) { if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable'); try { return await this.#admission.withPausedIfIdle(() => false, async () => ({ event: 'webui_response', request_id: request, ok: true, result: await this.#settings!.updateModel(payload) })); } catch (error) { if (error instanceof RuntimeBusyError) throw new GatewayReadError(409, error.message); throw error; } }
           return await this.#admission.withActivity(async () => {
-          if (action.startsWith('automation.')) { if (!this.#automations) throw new GatewayReadError(503, 'automation service unavailable'); return { event: 'webui_response', request_id: request, ok: true, result: await this.#automations.mutate(action.slice('automation.'.length), payload) }; }
+          if (action.startsWith('automation.')) { if (!this.#automations) throw new GatewayReadError(503, 'automation service unavailable'); return { event: 'webui_response', request_id: request, ok: true, result: await this.#automations.mutate(action.slice('automation.'.length), payload, request) }; }
           if (action === 'background.update' || action === 'background.delete') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: action === 'background.update' ? await this.#settings.updateBackground(authority.peer, payload) : await this.#settings.deleteBackground(payload) };

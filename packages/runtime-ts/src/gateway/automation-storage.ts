@@ -2,7 +2,7 @@ import { automationJson, parseAutomationJson } from './automation-json.ts';
 import { constants } from 'node:fs';
 import { mkdir, open, readdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { atomicPrivateWrite, withNamespaceLock } from '../session/files.ts';
+import { atomicPrivateWrite, fsyncDirectory, withNamespaceLock } from '../session/files.ts';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import { GatewayReadError } from './reads.ts';
@@ -19,7 +19,8 @@ export class AutomationStorage {
   }
   async readObject(path: string, maximum?: number): Promise<ConfigObject | null> { const text = await this.readText(path, maximum); if (text === null) return null; const value: unknown = parseAutomationJson(text); if (!object(value)) throw new Error('automation state must be an object'); return value; }
   async files(root: string): Promise<string[]> { await this.#authorize(join(root, '.identity')); let names: string[]; try { names = await readdir(root); } catch (error) { if (missing(error)) return []; throw error; } if (names.length > 10000) throw new GatewayReadError(413, 'automation directory exceeds supported scan limit'); return names.filter(name => name.endsWith('.json')).map(name => join(root, name)); }
-  async #write(path: string, value: ConfigObject): Promise<void> { const content = automationJson(value) + '\n'; if (Buffer.byteLength(content) > 8 * 1024 * 1024) throw new GatewayReadError(413, 'automation state exceeds supported limit'); await this.#authorize(path); await mkdir(dirname(path), { recursive: true, mode: 0o700 }); await this.#authorize(path); await atomicPrivateWrite(path, content); }
+  async write(path: string, value: ConfigObject, maximum = 8 * 1024 * 1024): Promise<void> { const content = automationJson(value) + '\n'; if (Buffer.byteLength(content) > maximum) throw new GatewayReadError(413, 'automation state exceeds supported limit'); await this.#authorize(path); await mkdir(dirname(path), { recursive: true, mode: 0o700 }); await this.#authorize(path); await atomicPrivateWrite(path, content); }
+  async remove(path: string): Promise<void> { await this.#authorize(path); try { await unlink(path); await fsyncDirectory(dirname(path)); } catch (error) { if (!missing(error)) throw error; } }
   async #jobs(): Promise<AutomationJob[]> {
     try {
       const store = await this.readObject(join(this.cronRoot, 'jobs.json')); if (store && !Array.isArray(store.jobs)) throw new Error('invalid automation store'); const jobs = new Map((store?.jobs as ConfigObject[] ?? []).map(raw => { const job = decodeAutomationJob(raw); return [job.id, job] as const; }));
@@ -32,7 +33,7 @@ export class AutomationStorage {
   transaction<T>(operation: (jobs: AutomationJob[], triggers: AutomationTrigger[], save: (kind: 'cron' | 'trigger') => Promise<void>) => Promise<T>): Promise<T> {
     const task = this.#tail.catch(() => {}).then(async () => {
       const cronLock = this.cronRoot + '.lock', triggerLock = join(this.triggerRoot, '.lock'); await this.#authorize(cronLock); await this.#authorize(triggerLock); await mkdir(dirname(cronLock), { recursive: true, mode: 0o700 }); await mkdir(dirname(triggerLock), { recursive: true, mode: 0o700 }); await this.#authorize(cronLock); await this.#authorize(triggerLock);
-      return withNamespaceLock(cronLock, () => withNamespaceLock(triggerLock, async () => { const jobs = await this.#jobs(), triggers = await this.#triggers(); return operation(jobs, triggers, async kind => { if (kind === 'trigger') await this.#write(join(this.triggerRoot, 'triggers.json'), { version: 1, triggers: triggers.map(encodeAutomationTrigger) }); else { await this.#write(join(this.cronRoot, 'jobs.json'), { version: 1, jobs: jobs.map(encodeAutomationJob) }); const path = join(this.cronRoot, 'action.jsonl'); if (await this.readText(path) !== null) { await this.#authorize(path); await atomicPrivateWrite(path, ''); } } }); }));
+      return withNamespaceLock(cronLock, () => withNamespaceLock(triggerLock, async () => { const jobs = await this.#jobs(), triggers = await this.#triggers(); return operation(jobs, triggers, async kind => { if (kind === 'trigger') await this.write(join(this.triggerRoot, 'triggers.json'), { version: 1, triggers: triggers.map(encodeAutomationTrigger) }); else { await this.write(join(this.cronRoot, 'jobs.json'), { version: 1, jobs: jobs.map(encodeAutomationJob) }); const path = join(this.cronRoot, 'action.jsonl'); if (await this.readText(path) !== null) { await this.#authorize(path); await atomicPrivateWrite(path, ''); } } }); }));
     }); this.#tail = task; return task;
   }
   async deleteTriggerDeliveries(id: string): Promise<void> { for (const directory of ['inbox', 'processing', 'failed']) for (const path of await this.files(join(this.triggerRoot, directory))) { let record: ConfigObject | null; try { record = await this.readObject(path, 2 * 1024 * 1024); } catch (error) { if (error instanceof GatewayReadError && error.status === 403) throw error; continue; } const delivery = object(record?.delivery) ? record.delivery : record; if (delivery && (delivery.triggerId ?? delivery.trigger_id) === id) { await this.#authorize(path); await unlink(path); } } }

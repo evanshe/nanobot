@@ -77,7 +77,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-stage5-public-'));
   const installation = join(directory, 'installation'), source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
   for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
-  let calls = 0, dreamCalls = 0, release: (() => void) | undefined;
+  let calls = 0, dreamCalls = 0, cronCalls = 0, release: (() => void) | undefined;
   const providerPaths: string[] = [], oauthFixture = new OAuthFixture(), codexWires: ConfigObject[] = [];
   const codexSockets = new WebSocketServer({ noServer: true });
   t.after(() => { for (const peer of codexSockets.clients) peer.terminate(); codexSockets.close(); });
@@ -97,6 +97,20 @@ test('public installed production Chrome and TUI share one execution, recover di
         const delta = action ? { tool_calls: [{ index: 0, id: 'public-dream-' + dreamCalls, function: { name: action.name, arguments: JSON.stringify(action.args) } }] } : { content: 'synthetic Dream complete' };
         response.writeHead(200, { 'Content-Type': 'text/event-stream' });
         response.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: action ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+        return;
+      }
+      const last = (parsed.messages as ConfigObject[] | undefined)?.at(-1);
+      const content = String(last?.content ?? '');
+      const creatingCron = content.includes('Create an installed synthetic reminder');
+      const runningCron = content.includes('The scheduled time has arrived.') && content.includes('Installed synthetic task');
+      if (creatingCron || runningCron || last?.tool_call_id === 'publiccron1') {
+        if (creatingCron) assert.match(content, /Automations creation interface/u);
+        if (runningCron) cronCalls++;
+        const delta = creatingCron ? { tool_calls: [{ index: 0, id: 'publiccron1', function: { name: 'cron', arguments: JSON.stringify({
+          action: 'add', name: 'Installed fixture reminder', message: 'Installed synthetic task', cron_expr: '5 9 * * MON', tz: 'America/Vancouver',
+        }) } }] } : { content: runningCron ? 'Installed scheduled result' : 'Installed fixture created' };
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: creatingCron ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
         return;
       }
       assert.match(JSON.stringify(parsed.messages), /synthetic public browser input/);
@@ -155,7 +169,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   const proxy = await providerProxyFixture(oauthFixture.origin);
   t.after(() => proxy.close());
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, tools: { exec: { enable: true }, web: { enable: false } } }));
-  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], dream: true, providerProxy: proxy.url, oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
+  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], dream: true, cron: true, providerProxy: proxy.url, oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
   await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
   const python = join(installation, 'python-env/bin/python'), profile = join(directory, 'pilot/pilot.json');
   await command(python, ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', join(directory, 'pilot'), '--services', services, '--model', 'synthetic-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
@@ -165,6 +179,8 @@ test('public installed production Chrome and TUI share one execution, recover di
   const bootstrap = await (await fetch(url + '/webui/bootstrap', { headers: { 'X-Nanobot-Auth': secret } })).json();
   assert.ok(bootstrap.terminal.webui.capabilities.includes('webui.provider-oauth.v1'));
   assert.ok(bootstrap.terminal.webui.capabilities.includes('webui.dream.v1'));
+  assert.ok(bootstrap.terminal.webui.capabilities.includes('webui.automation-chat.v1'));
+  assert.ok(bootstrap.terminal.webui.capabilities.includes('webui.automation-execution.v1'));
   await assert.rejects(readFile(join(directory, 'pilot/config/auth/xai.json')), { code: 'ENOENT' });
   const forged = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + bootstrap.token + '&terminal_protocol=1&terminal_instance=wrong'); await assert.rejects(once(forged, 'open')); forged.on('error', () => {});
   const fresh = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json(), socket = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + fresh.token); const frames: ConfigObject[] = []; socket.on('message', bytes => frames.push(JSON.parse(bytes.toString()))); await once(socket, 'open');
@@ -348,6 +364,37 @@ test('public installed production Chrome and TUI share one execution, recover di
   assert.match(await dreamCommand('/dream-restore ' + revision, 'installed:dream-restore'), /Restored Dream memory/u);
   assert.equal(await readFile(notes, 'utf8'), 'synthetic manual Dream note');
   assert.equal(await readFile(cursor, 'utf8'), '2');
+  const cronBrowser = browserDriver({ url, secret, browserRoot: join(directory, 'cron-browser'), cronSettings: true });
+  t.after(() => cronBrowser.child.exitCode === null && process.kill(-cronBrowser.child.pid!, 'SIGTERM'));
+  const cronResult = await cronBrowser.next();
+  assert.equal(cronResult.cronCreated, true);
+  assert.equal(cronResult.cronRunRequested, true);
+  await cronBrowser.done();
+  const cronDeadline = Date.now() + 8000;
+  const authHeaders = { Authorization: 'Bearer ' + dreamAuth.api_token };
+  let audited: ConfigObject | undefined;
+  while (!audited) {
+    const payload = await (await fetch(url + '/api/webui/automations', { headers: authHeaders })).json();
+    audited = (payload.jobs as ConfigObject[]).find(job => job.id === cronResult.job && (job.state as ConfigObject).last_status === 'ok');
+    assert.ok(Date.now() < cronDeadline);
+    if (!audited) await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.equal(cronCalls, 1);
+  assert.equal((audited.schedule as ConfigObject).tz, 'America/Vancouver');
+  const resultQuery = new URLSearchParams({ id: String(audited.id), run_at_ms: String((audited.state as ConfigObject).last_run_at_ms) });
+  assert.deepEqual(await (await fetch(url + '/api/webui/automations/result?' + resultQuery, { headers: authHeaders })).json(), { response: 'Installed scheduled result' });
+  const cronThread = await (await fetch(url + '/api/sessions/' + encodeURIComponent('websocket:' + String(cronResult.chat)) + '/webui-thread', { headers: authHeaders })).json();
+  assert.match(JSON.stringify(cronThread), /Installed scheduled result/);
+  assert.match(JSON.stringify(cronThread), /"kind":"cron"/);
+  const cronTui = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), {
+    executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-cron'), url, secret, version,
+    chat: cronResult.chat, workspace, expected: 'Installed scheduled result',
+  });
+  t.after(() => cronTui.child.kill('SIGTERM'));
+  assert.equal((await cronTui.next()).stage, 'tui-ready');
+  assert.equal((await cronTui.next()).tui, true);
+  await cronTui.done();
+  assert.equal(cronCalls, 1);
   await stop(backend.child);
   await rm(directory, { recursive: true, force: true });
   t.diagnostic('Real installed public production Chrome and compiled TUI, two clients/one execution, missed-stream recovery, real Node restart and old credential/identity rejection; real unprivileged synthetic SSH/profile/data proxy with local installed executable assets and both clients, remote credential-manager refusal, no internal WebUI bridge');

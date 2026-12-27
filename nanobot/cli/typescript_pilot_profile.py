@@ -36,6 +36,7 @@ class PilotServices(TypedDict):
     oauthProviders: NotRequired[list[OAuthBinding]]
     providerProxy: NotRequired[str]
     dream: NotRequired[bool]
+    cron: NotRequired[bool]
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
@@ -44,7 +45,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -108,6 +109,10 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         if not isinstance(data["dream"], bool):
             raise ValueError("Dream authority must be an explicit boolean")
         result["dream"] = data["dream"]
+    if "cron" in data:
+        if not isinstance(data["cron"], bool):
+            raise ValueError("Cron authority must be an explicit boolean")
+        result["cron"] = data["cron"]
     return result
 
 
@@ -174,6 +179,41 @@ def _snapshot(source: Path, target: Path, records: dict[str, tuple[int, int, int
                 copied.write(chunk)
         target.chmod(0o600)
         records[str(source)] = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, digest.hexdigest())
+
+
+def _disable_copied_cron(root: Path) -> None:
+    execution = root / "cron" / "execution"
+    if execution.is_dir():
+        shutil.rmtree(execution)
+
+    def disable(raw: object) -> None:
+        if not isinstance(raw, dict):
+            return
+        job = cast(dict[str, object], raw)
+        job["enabled"] = False
+        state = job.get("state")
+        if isinstance(state, dict):
+            job_state = cast(dict[str, object], state)
+            job_state["nextRunAtMs"] = None
+            job_state.pop("next_run_at_ms", None)
+
+    jobs = root / "cron" / "jobs.json"
+    if jobs.exists():
+        raw: dict[str, object] = json.loads(jobs.read_text())
+        rows = raw.get("jobs")
+        if isinstance(rows, list):
+            for row in cast(list[object], rows):
+                disable(row)
+        _private_json(jobs, raw)
+
+    actions = root / "cron" / "action.jsonl"
+    if actions.exists():
+        rows = [cast(dict[str, object], json.loads(line)) for line in actions.read_text().splitlines() if line.strip()]
+        for row in rows:
+            if row.get("action") in {"add", "update"}:
+                disable(row.get("params"))
+        actions.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+
 
 
 def _verify_snapshot(records: dict[str, tuple[int, int, int, int, str]]) -> None:
@@ -327,7 +367,9 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
         if "providerProxy" in services:
             projected["network"] = {"proxy": services["providerProxy"]}
         _private_json(temporary["configRoot"] / "config.json", projected)
-        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["cron", "triggers", "delivery", "channels", "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"])]}
+        if services.get("cron"):
+            _disable_copied_cron(temporary["configRoot"])
+        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["triggers", "delivery", "channels", "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"])]}
         if projection_notes:
             manifest["projection_notes"] = projection_notes
         _private_json(staging / "pilot.json", manifest)

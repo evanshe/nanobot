@@ -52,6 +52,9 @@ try:
         wait_for("Dreaming...")
         print(json.dumps({"stage": "tui-ready"}), flush=True)
         wait_for("Dream completed")
+    elif args.get("expected"):
+        wait_for(args["expected"])
+        print(json.dumps({"stage": "tui-ready"}), flush=True)
     else:
         wait_for("synthetic public shared ans")
         print(json.dumps({"stage": "tui-ready"}), flush=True)

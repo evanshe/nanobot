@@ -23,6 +23,8 @@ class ContextTemplateLoader extends nunjucks.Loader {
 const templates = new nunjucks.Environment(new ContextTemplateLoader(), { autoescape: false, trimBlocks: true, lstripBlocks: true });
 const render = (name: string, values: Record<string, unknown>): string => templates.render(name, values);
 export function archiveCheckpointPrompt(archiveCount: number): string { return stripPythonWhitespace(render('agent/consolidator_archive.md', { archive_count: archiveCount })); }
+export function cronReminderPrompt(message: string): string { return stripPythonWhitespace(render('agent/cron_reminder.md', { message })); }
+export function automationCreationContext(): RuntimeContextBlock { return { source: 'webui_automation_creation', content: stripPythonWhitespace(render('agent/automation_creation.md', {})) }; }
 export type RuntimeContextBlock = Readonly<{ source: string; content: string }>;
 export type TranscriptInput = {
   history: readonly ConfigObject[]; currentMessage: string | null; currentRole?: string; media?: readonly string[];

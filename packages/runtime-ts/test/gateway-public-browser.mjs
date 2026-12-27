@@ -41,6 +41,32 @@ try {
     await call('Page.reload'); await until(() => evaluate(`(${switcher})?.getAttribute('aria-checked') === 'true'`));
     assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
     console.log(JSON.stringify({ dreamToggle: true, restoredAfterReload: true, restartRequired: true }));
+  } else if (args.cronSettings) {
+    await evaluate(`location.hash = '/settings?section=automations'`);
+    const composer = `document.querySelector('[aria-label="Describe an automation"]')`;
+    await until(() => evaluate(`!!(${composer})`));
+    await evaluate(`(${composer}).focus()`);
+    await call('Input.insertText', { text: 'Create an installed synthetic reminder' });
+    for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    const request = await until(() => outgoing.find(frame => frame.intent === 'create_automation'));
+    await until(() => incoming.some(frame => frame.event === 'turn_end' && frame.turn_id === request.turn_id));
+    await evaluate(`location.hash = '/settings?section=automations'`);
+    const button = (selector, label) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find(node=>node.textContent.trim()===${JSON.stringify(label)})`;
+    const tasks = button('button', 'Tasks');
+    await until(() => evaluate(`!!(${tasks})`));
+    await evaluate(`(${tasks}).click()`);
+    const row = `[...document.querySelectorAll('section[aria-label="Tasks"] button')].find(node=>node.textContent.includes('Installed fixture reminder'))`;
+    await until(() => evaluate(`!!(${row})`));
+    await evaluate(`(${row}).click()`);
+    const run = button('[role="dialog"] button', 'Run now');
+    await until(() => evaluate(`!!(${run}) && !(${run}).disabled`));
+    await evaluate(`(${run}).click()`);
+    const action = await until(() => outgoing.find(frame => frame.action === 'automation.run'));
+    const saved = await until(() => incoming.find(frame => frame.request_id === action.request_id));
+    assert.equal(saved.ok, true, JSON.stringify(saved.error));
+    assert.equal(saved.result.jobs.find(job => job.id === action.payload.id).state.pending, true);
+    assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
+    console.log(JSON.stringify({ cronCreated: true, cronRunRequested: true, chat: request.chat_id, job: action.payload.id }));
   } else {
   assert.equal(await evaluate(`!!document.querySelector('[aria-label="Reasoning effort"]')`), false);
   await evaluate(`document.querySelector('[aria-label="Message input"]').focus()`);

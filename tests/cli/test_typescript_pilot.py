@@ -126,3 +126,30 @@ def test_dream_profile_keeps_schedule_and_only_bound_model_override(
         "enabled": False, "intervalH": 7, "cron": "12 3 * * *", "modelOverride": retained,
     }
     assert json.loads(path.read_text())["agents"]["defaults"]["dream"]["enabled"] is True
+
+
+def test_cron_grant_copies_metadata_without_arming_source_jobs(tmp_path: Path) -> None:
+    source, services = fixture(tmp_path)
+    registry = json.loads(services.read_text())
+    services.write_text(json.dumps({**registry, "cron": True}))
+    cron = Path(source["configRoot"]) / "cron"
+    cron.mkdir()
+    job = {"id": "synthetic", "name": "Copied reminder", "enabled": True, "schedule": {"kind": "every", "everyMs": 60_000}, "state": {"nextRunAtMs": 200_000}}
+    original = json.dumps({"version": 1, "jobs": [job]})
+    (cron / "jobs.json").write_text(original)
+    action = {"action": "update", "params": {**job, "state": {"next_run_at_ms": 200_001}}}
+    (cron / "action.jsonl").write_text(json.dumps(action) + "\n")
+    profile = create(tmp_path, source, services)
+    owner = json.loads(profile.read_text())
+    assert owner["services"]["cron"] is True
+    assert "cron" not in owner["external_owners_disabled"]
+    assert {"triggers", "delivery", "channels", "write_recovery"}.issubset(owner["external_owners_disabled"])
+    copied = profile.parent / "config" / "cron"
+    saved_job = json.loads((copied / "jobs.json").read_text())["jobs"][0]
+    saved_action = json.loads((copied / "action.jsonl").read_text())["params"]
+    for item in (saved_job, saved_action):
+        assert item["enabled"] is False
+        assert item["state"] == {"nextRunAtMs": None}
+        assert item["schedule"] == job["schedule"]
+    assert (cron / "jobs.json").read_text() == original
+    assert json.loads((cron / "action.jsonl").read_text()) == action

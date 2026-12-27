@@ -23,9 +23,10 @@ import { persistAgentMessages } from './persistence.ts';
 import { WorkspaceScopeResolver, buildWorkspaceScope, currentWorkspaceScope, withWorkspaceScope } from '../security/workspace.ts';
 import type { WorkspaceScope } from '../security/workspace.ts';
 export type AgentRuntime = Readonly<{ runtimeId: string; modelName: string; model: AgentModel; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset?: string | null; providerStateEnabled?: boolean }>;
-export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean; onInputAdmitted?: () => void };
+export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean; onInputAdmitted?: () => void; automationHistory?: string };
 export type AgentLoopOptions = {
   bus: MessageBus<AgentRuntime>; state: SessionState; context: ContextBuilder; dataDirectory: string; tools: AgentTools;
+  toolsForTurn?: (session: SessionRecord, message: InboundMessage, base: AgentTools) => AgentTools;
   runtimeForSession: (session: SessionRecord, message: InboundMessage) => Promise<AgentRuntime>;
   maxIterations?: number; maxToolResultChars?: number; retry?: AgentRetryOptions;
   workspaceScopes?: WorkspaceScopeResolver;
@@ -201,7 +202,7 @@ export class AgentLoop {
     const task = this.#serial(key, controller => { entry.started = true; return entry.rejectedScope || entry.injected && entry.durable ? Promise.resolve(null) : this.#turn(message, { ...captured, signal: controller.signal }); }, options.signal, async controller => {
       const inbox = this.#inboxes.get(key) ?? []; inbox.push(entry); this.#inboxes.set(key, inbox);
       entry.ready = (async () => {
-        if (options.ephemeral) return;
+        if (options.ephemeral || options.automationHistory !== undefined) return;
         const accepted = await this.#options.state.acceptFollowup(key, message);
         if (accepted.id) message.metadata._recovery_followup_id = accepted.id;
         if (accepted.generation) this.#acceptedGenerations.set(controller, accepted.generation);
@@ -247,7 +248,7 @@ export class AgentLoop {
       if (message.isUserInput) this.#workspaceScopes.persistMessageScope(draft, message);
       const runTurn = () => withWorkspaceScope(scope, async () => {
       const runtime = Object.freeze({ ...await this.#options.runtimeForSession(structuredClone(draft), message) }); signal.throwIfAborted();
-      const baseTools = this.#options.tools, disabled = new Set(draft.policy.disabledTools);
+      const baseTools = this.#options.toolsForTurn?.(draft, message, this.#options.tools) ?? this.#options.tools, disabled = new Set(draft.policy.disabledTools);
       const tools: AgentTools = { definitions: structuredClone(baseTools.definitions.filter(item => object(item.function) && !disabled.has(String(item.function.name)))), validate: baseTools.validate.bind(baseTools), execute: (name, args, toolSignal, activity) => baseTools.execute(name, args, toolSignal, ephemeral ? undefined : activity), concurrencySafe: baseTools.concurrencySafe?.bind(baseTools) };
       const project = scope.projectPath;
       const contextOptions: ContextOptions = { projectWorkspace: project, channel: message.channel, includeMemory: !ephemeral, hasCron: tools.definitions.some(item => object(item.function) && item.function.name === 'cron') };
@@ -258,7 +259,10 @@ export class AgentLoop {
       const current = transcript.at(-1)!, early = !options.resume && Boolean(message.content.trim() || message.media.length || blocks.length);
       if (typeof message.metadata._recovery_followup_id === 'string') current._recovery_followup_id = message.metadata._recovery_followup_id;
       if (options.resume) { current._hidden_history = { kind: 'internal_continuation' }; draft.metadata.pending_user_turn = true; }
-      if (early) { await persistAgentMessages(draft, [current], { dataDirectory }); draft.metadata.pending_user_turn = true; }
+      if (early) {
+        await persistAgentMessages(draft, [options.automationHistory === undefined ? current : { ...current, content: options.automationHistory }], { dataDirectory });
+        if (options.automationHistory === undefined) draft.metadata.pending_user_turn = true;
+      }
       if (!options.resume) draft.metadata.request_origin = { message_id: typeof message.metadata.message_id === 'string' ? message.metadata.message_id : null, turn_id: turnId };
       await state.prepareInput(draft); signal.throwIfAborted();
       if (options.publishAcceptance !== false) await this.#publisher.userInputAccepted(message, key);
@@ -266,7 +270,7 @@ export class AgentLoop {
       const events = new EventSink(async (event, eventSignal) => { eventSignal?.throwIfAborted(); if (routable(event, message, options.enableStreaming === true)) await bus.publishEvent(event, message.channel, message.chatId, message.metadata); });
       const injectedEntries = new Map<string, InboxEntry>();
       const inject = async (): Promise<ConfigObject[]> => {
-        if (options.ephemeral || message.content.trimStart().startsWith('/')) return [];
+        if (options.ephemeral || options.automationHistory !== undefined || message.content.trimStart().startsWith('/')) return [];
         const snapshot: InboxEntry[] = [];
         for (const entry of this.#inboxes.get(key) ?? []) {
           if (entry.started || entry.injected) continue;
@@ -303,7 +307,7 @@ export class AgentLoop {
         for (const id of preceding.consumedFollowupIds) { const entry = injectedEntries.get(id); if (entry) entry.durable = true; }
       };
       const retry = { ...this.#options.retry, events: runnerEvents }, model = runtime.model instanceof FallbackAgentModel ? runtime.model.withRetry({ ...retry, onFallbackSelected: async (model, signal) => { await runnerEvents.emit({ kind: 'turn_model_updated', model, modelPreset: runtime.modelPreset, fallback: true }, signal); } }) : new RetryingAgentModel(runtime.model, retry);
-      const result = await new AgentRunner().run({ initialMessages: transcript, model, modelName: runtime.modelName, tools, maxIterations: this.#options.maxIterations ?? 40, maxToolResultChars: this.#options.maxToolResultChars ?? 65536, maxTokens: runtime.maxTokens, temperature: runtime.temperature, reasoningEffort: runtime.reasoningEffort, contextWindowTokens: runtime.contextWindowTokens, sessionKey: key, providerStateEnabled: runtime.providerStateEnabled, providerState: draft.providerState, events: runnerEvents, onCheckpoint: checkpoint, injectionCallback: inject, acceptedHistoryBoundary: 1 + history.length, activeSummary: object(draft.metadata._last_summary) && typeof draft.metadata._last_summary.text === 'string' ? draft.metadata._last_summary.text : null, consolidateHistory: this.#options.consolidateHistory, buildSummaryTranscript: async summary => [{ role: 'system', content: await context.buildSystemPrompt(contextOptions, { text: summary, last_active: localTimestamp() }) }] }, signal);
+      const result = await new AgentRunner().run({ initialMessages: transcript, model, modelName: runtime.modelName, tools, maxIterations: this.#options.maxIterations ?? 40, maxToolResultChars: this.#options.maxToolResultChars ?? 65536, maxTokens: runtime.maxTokens, temperature: runtime.temperature, reasoningEffort: runtime.reasoningEffort, contextWindowTokens: runtime.contextWindowTokens, sessionKey: key, providerStateEnabled: runtime.providerStateEnabled, providerState: draft.providerState, events: runnerEvents, onCheckpoint: options.automationHistory === undefined ? checkpoint : undefined, injectionCallback: inject, acceptedHistoryBoundary: 1 + history.length, activeSummary: object(draft.metadata._last_summary) && typeof draft.metadata._last_summary.text === 'string' ? draft.metadata._last_summary.text : null, consolidateHistory: this.#options.consolidateHistory, buildSummaryTranscript: async summary => [{ role: 'system', content: await context.buildSystemPrompt(contextOptions, { text: summary, last_active: localTimestamp() }) }] }, signal);
       const latency = Math.max(0, Math.trunc(performance.now() - started)), skip = options.resume ? transcript.length : transcript.length - (early ? 0 : 1);
       const boundaries = await persistAgentMessages(draft, result.messages.slice(skip), { dataDirectory, latencyMs: latency, storeImages: !ephemeral });
       if (!ephemeral && result.usage) draft.metadata._last_usage = usageRecord(result.usage);
