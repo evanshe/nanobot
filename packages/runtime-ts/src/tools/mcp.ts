@@ -86,13 +86,15 @@ export class McpHttpTransport implements McpTransport {
   readonly #client: ScopedHttpClient;
   readonly #url: string;
   readonly #headers: Readonly<Record<string, string>>;
+  readonly #timeoutMs?: number;
+  readonly #allowLoopback: boolean;
   readonly #policy: OutboundNetworkPolicy;
   #closed = false;
   #closing: Promise<void> | undefined;
   #session: string | undefined;
   #protocol: string | undefined;
-  constructor(url: string, options: { policy?: OutboundNetworkPolicy; headers?: Readonly<Record<string, string>> } = {}) {
-    this.#url = url; this.#policy = options.policy ?? new OutboundNetworkPolicy(); this.#client = new ScopedHttpClient(this.#policy); this.#headers = { ...options.headers };
+  constructor(url: string, options: { policy?: OutboundNetworkPolicy; headers?: Readonly<Record<string, string>>; timeoutMs?: number; allowLoopback?: boolean } = {}) {
+    this.#url = url; this.#policy = options.policy ?? new OutboundNetworkPolicy(); this.#client = new ScopedHttpClient(this.#policy); this.#headers = { ...options.headers }; this.#timeoutMs = options.timeoutMs; this.#allowLoopback = options.allowLoopback === true;
   }
   async #send(method: string, params: ConfigObject, id?: string, signal?: AbortSignal): Promise<ConfigObject> {
     if (this.#closed) throw new Error('MCP transport is closed');
@@ -103,7 +105,7 @@ export class McpHttpTransport implements McpTransport {
     let dataLines: string[] = [];
     let response: HttpGetResult;
     try { response = await this.#client.request(this.#url, {
-      method: 'POST', headers, signal, body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, params }),
+      method: 'POST', headers, signal, allowLoopback: this.#allowLoopback, timeoutMs: this.#timeoutMs, body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, params }),
       stopWhen: chunk => {
         let text = decoder.write(chunk);
         if (firstText && text) { firstText = false; text = text.replace(/^\uFEFF/, ''); }
@@ -143,19 +145,20 @@ export class McpHttpTransport implements McpTransport {
     this.#closing = (async () => {
       if (!this.#session) return;
       const cleanup = new ScopedHttpClient(this.#policy);
-      try { await cleanup.request(this.#url, { method: 'DELETE', headers: { ...this.#headers, 'mcp-session-id': this.#session, ...(this.#protocol ? { 'mcp-protocol-version': this.#protocol } : {}) }, maxBytes: 4096, timeoutMs: 2000 }); }
+      try { await cleanup.request(this.#url, { method: 'DELETE', allowLoopback: this.#allowLoopback, headers: { ...this.#headers, 'mcp-session-id': this.#session, ...(this.#protocol ? { 'mcp-protocol-version': this.#protocol } : {}) }, maxBytes: 4096, timeoutMs: 2000 }); }
       catch { /* Remote session deletion is best effort after local ownership settles. */ }
       finally { cleanup.close(); }
     })();
     return this.#closing;
   }
 }
-export async function connectMcpTools(serverName: string, transport: McpTransport, signal?: AbortSignal): Promise<RuntimeTool[]> {
+export type McpListedTool = RuntimeTool & { remoteName: string };
+export async function connectMcpTools(serverName: string, transport: McpTransport, signal?: AbortSignal): Promise<McpListedTool[]> {
   try {
     const initialized = await transport.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'nanobot-runtime-ts', version: '0.0.0' } }, signal);
     if (!['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'].includes(String(initialized.protocolVersion))) throw new Error('Unsupported MCP protocol version');
     await transport.notify('notifications/initialized', {}, signal);
-    const tools: RuntimeTool[] = [], names = new Set<string>(), cursors = new Set<string>();
+    const tools: McpListedTool[] = [], names = new Set<string>(), cursors = new Set<string>();
     let cursor: string | undefined;
     do {
       const result = await transport.request('tools/list', cursor ? { cursor } : {}, signal);
@@ -166,7 +169,7 @@ export async function connectMcpTools(serverName: string, transport: McpTranspor
         const remoteName = definition.name, name = wrappedToolName(serverName, remoteName);
         if (names.has(name)) throw new Error(`MCP tool name collision: ${name}`); names.add(name);
         const replaySafe = record(definition.annotations) && (definition.annotations.readOnlyHint === true || definition.annotations.idempotentHint === true);
-        tools.push({ name, description: typeof definition.description === 'string' ? definition.description : remoteName, parameters: structuredClone(definition.inputSchema),
+        tools.push({ name, remoteName, description: typeof definition.description === 'string' ? definition.description : remoteName, parameters: structuredClone(definition.inputSchema),
           async execute(args, operationSignal) {
             let result: ConfigObject;
             try { result = await transport.request('tools/call', { name: remoteName, arguments: args }, operationSignal); }

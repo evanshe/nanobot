@@ -269,3 +269,27 @@ def test_rejects_ambiguous_or_out_of_scope_channel_grants(tmp_path, name, grant,
     services.write_text(json.dumps(data))
     with pytest.raises(ValueError, match=reason):
         read_services(services, synthetic=synthetic)
+
+
+def test_mcp_grants_are_explicit_and_never_imported_from_the_source(tmp_path):
+    source, services = fixture(tmp_path)
+    config_path = Path(source["configRoot"]) / "config.json"
+    config = json.loads(config_path.read_text())
+    config["tools"] = {"mcpServers": {"old": {"url": "http://127.0.0.1:9999/mcp", "headers": {"Authorization": "EXCLUDED_MCP_TOKEN"}}}}
+    config_path.write_text(json.dumps(config))
+    data = json.loads(services.read_text())
+    for endpoint in ("https://synthetic.invalid/mcp", "http://127.0.0.1/mcp", "http://127.0.0.1:12345/mcp?private=credential"):
+        data["mcp"] = {"fixture": endpoint}
+        services.write_text(json.dumps(data))
+        with pytest.raises(ValueError, match="MCP|Services"):
+            read_services(services, synthetic=True)
+    endpoint = "http://127.0.0.1:12345/mcp"
+    data["mcp"] = {"fixture": endpoint}
+    services.write_text(json.dumps(data))
+    profile = create(tmp_path, source, services)
+    manifest = json.loads(profile.read_text())
+    assert manifest["services"]["mcp"] == {"fixture": endpoint}
+    assert "mcp" not in manifest["external_owners_disabled"]
+    pilot_config = (profile.parent / "config" / "config.json").read_text()
+    assert "EXCLUDED_MCP_TOKEN" not in pilot_config
+    assert json.loads(pilot_config)["tools"]["mcpServers"] == {}

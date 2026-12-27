@@ -47,6 +47,7 @@ class PilotServices(TypedDict):
     channelProxy: NotRequired[str]
     channelConnect: NotRequired[list[str]]
     channelDelivery: NotRequired[bool]
+    mcp: NotRequired[dict[str, str]]
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
@@ -55,7 +56,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect", "channelDelivery"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect", "channelDelivery", "mcp"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -185,6 +186,22 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
                 raise ValueError("Channel sign-in requires an explicit platform grant")
             selected.append(name)
         result["channelConnect"] = selected
+    if "mcp" in data:
+        endpoints = data["mcp"]
+        if not isinstance(endpoints, dict) or len(cast(dict[str, object], endpoints)) > 64:
+            raise ValueError("Invalid explicit MCP grants")
+        mcp: dict[str, str] = {}
+        for name, endpoint in cast(dict[str, object], endpoints).items():
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name) or not isinstance(endpoint, str) or len(endpoint) > 2048 or "${" in endpoint:
+                raise ValueError("Invalid explicit MCP grant")
+            _service_url(endpoint)
+            url = urlsplit(endpoint)
+            if (synthetic or url.scheme == "http") and not (
+                url.scheme == "http" and url.hostname in {"127.0.0.1", "::1"} and url.port not in {None, 80}
+            ):
+                raise ValueError("MCP requires an explicit loopback HTTP endpoint")
+            mcp[name] = endpoint
+        result["mcp"] = mcp
     if "channelDelivery" in data:
         delivery = data["channelDelivery"]
         if not isinstance(delivery, bool) or delivery and (not result.get("cron") or not result.get("channels")):
@@ -614,7 +631,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
                 note = f"{isolated} copied subagent task(s) remain isolated because their original parent conversation generation could not be verified."
                 projection_notes.append(note)
                 warnings.warn(note, stacklevel=2)
-        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["delivery", *([] if services.get("channels") else ["channels"]), "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"]), *([] if services.get("triggers") else ["triggers"]), *([] if services.get("subagents") else ["subagents"])]}
+        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["delivery", *([] if services.get("channels") else ["channels"]), "tracing", "plugins", *([] if services.get("mcp") else ["mcp"]), "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"]), *([] if services.get("triggers") else ["triggers"]), *([] if services.get("subagents") else ["subagents"])]}
         if projection_notes:
             manifest["projection_notes"] = projection_notes
         _private_json(staging / "pilot.json", manifest)

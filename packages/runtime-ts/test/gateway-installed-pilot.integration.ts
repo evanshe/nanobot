@@ -774,3 +774,143 @@ test('installed external channel runs OneBot through the selected TypeScript gat
   }
   t.diagnostic('Actual installed CLI and same-version settings mutations, loopback OneBot delivery and staged policy, guarded endpoints, owned synthetic Weixin QR sign-in persisted across restart, bound Cron delivery, and production Chrome controls');
 });
+
+test('installed MCP runtime uses a granted HTTP connection in real WebUI turns and settings', { timeout: 180000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-installed-mcp-'));
+  const installation = join(directory, 'installation');
+  const source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
+  for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
+  await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } } }));
+  let initializations = 0, deletions = 0, invocations = 0, deniedRequests = 0, modelCalls = 0;
+  const server = createServer(async (request, response) => {
+    if (request.url === '/denied') { deniedRequests++; response.writeHead(500).end(); return; }
+    if (request.url === '/mcp' && request.method === 'DELETE') {
+      assert.match(String(request.headers['mcp-session-id']), /^fixture-/);
+      deletions++; response.writeHead(204).end(); return;
+    }
+    let raw = '';
+    for await (const chunk of request) raw += chunk;
+    const input = JSON.parse(raw);
+    if (request.url === '/mcp') {
+      response.setHeader('Content-Type', 'application/json');
+      let result;
+      if (input.method === 'initialize') {
+        response.setHeader('Mcp-Session-Id', 'fixture-' + ++initializations);
+        result = { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } };
+      } else {
+        assert.match(String(request.headers['mcp-session-id']), /^fixture-/);
+        if (input.method === 'notifications/initialized') { response.writeHead(202).end(); return; }
+        const echoSchema = { type: 'object', required: ['key'], properties: { key: { type: 'string' } }, additionalProperties: false };
+        if (input.method === 'tools/list') result = { tools: [{ name: 'echo', inputSchema: echoSchema }, { name: 'excluded', inputSchema: echoSchema }] };
+        else {
+          assert.equal(input.method, 'tools/call');
+          assert.deepEqual(input.params, { name: 'echo', arguments: { key: 'fixture-key' } });
+          invocations++;
+          result = { content: [{ type: 'text', text: 'Local tool receipt ' + input.params.arguments.key }] };
+        }
+      }
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: input.id, result }));
+      return;
+    }
+    assert.equal(request.url, '/v1/chat/completions');
+    const mcpNames = (input.tools as { function: { name: string } }[]).map(row => row.function.name).filter(name => name.startsWith('mcp_'));
+    assert.deepEqual(mcpNames, ['mcp_fixture_echo']);
+    modelCalls++;
+    const last = input.messages.at(-1), receipt = last.role === 'tool';
+    if (receipt) assert.match(String(last.content), /Local tool receipt fixture-key/);
+    else assert.match(JSON.stringify(input.messages), /Selected MCP servers: fixture/);
+    const tool = { id: 'mcp-call-' + modelCalls, type: 'function', function: { name: 'mcp_fixture_echo', arguments: '{"key":"fixture-key"}' } };
+    const message = receipt ? { content: 'Installed MCP reply' } : { tool_calls: [tool] };
+    const reason = receipt ? 'stop' : 'tool_calls';
+    if (input.stream) {
+      const delta = receipt ? message : { tool_calls: [{ index: 0, ...tool }] };
+      response.setHeader('Content-Type', 'text/event-stream');
+      response.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: reason }] }) + '\n\ndata: [DONE]\n\n');
+    } else {
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', ...message }, finish_reason: reason }] }));
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const origin = 'http://127.0.0.1:' + address.port, services = join(directory, 'services.json');
+  await writeFile(services, JSON.stringify({ providers: [{ providerBase: origin + '/v1', apiKey: 'SYNTHETIC_MCP_PROVIDER' }], httpOrigins: [], mcp: { fixture: origin + '/mcp' } }), { mode: 0o600 });
+  let gateway: ReturnType<typeof launch> | undefined;
+  let peer: WebSocket | undefined;
+  try {
+    await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
+    const entry = join(installation, 'nanobot'), profile = join(directory, 'pilot/pilot.json');
+    await command(join(installation, 'python-env/bin/python'), ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', join(directory, 'pilot'), '--services', services, '--model', 'installed-mcp-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
+    const config = JSON.parse(await readFile(join(directory, 'pilot/config/config.json'), 'utf8'));
+    const secret = config.channels.websocket.tokenIssueSecret;
+    const tape: ConfigObject[] = [];
+    const until = async <T>(read: () => T | undefined | Promise<T | undefined>): Promise<T> => {
+      for (let attempt = 0; attempt < 240; attempt++) {
+        const value = await read();
+        if (value !== undefined) return value;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.fail('The installed MCP fixture did not settle. ' + JSON.stringify({ events: tape.slice(-10).map(({ event, request_id, turn_id, error, detail, outcome }) => ({ event, request_id, turn_id, error, detail, outcome })), initializations, modelCalls, invocations }) + gateway?.diagnostics());
+    };
+    async function connect() {
+      gateway = launch(entry, profile, directory);
+      const ready = await gateway.ready, url = String(ready.url);
+      const auth = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
+      assert.ok(auth.terminal.webui.capabilities.includes('webui.mcp.execution.v1'));
+      const socket = peer = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + auth.token);
+      socket.on('message', bytes => tape.push(JSON.parse(bytes.toString())));
+      await once(socket, 'open');
+      return { url, socket, headers: { Authorization: 'Bearer ' + auth.api_token } };
+    }
+    let gatewayClient = await connect(), serial = 0;
+    const mutate = async (action: string, payload: ConfigObject) => {
+      const id = 'mcp-fixture-' + ++serial;
+      gatewayClient.socket.send(JSON.stringify({ type: 'webui_request', request_id: id, action: 'settings.mcp.' + action, payload }));
+      return until(() => tape.find(row => row.request_id === id));
+    };
+    const row = async (name: string) => {
+      const payload = await (await fetch(gatewayClient.url + '/api/settings/mcp-presets', { headers: gatewayClient.headers })).json();
+      return payload.presets.find((value: ConfigObject) => value.name === name);
+    };
+    const save = { name: 'fixture', transport: 'streamableHttp', url: origin + '/mcp', enabled_tools: ['echo'] };
+    assert.equal((await mutate('custom', { ...save, url: origin + '/denied' })).ok, false);
+    assert.equal((await mutate('custom', save)).ok, true);
+    await until(async () => (await row('fixture'))?.runtime_status === 'connected' ? true : undefined);
+    const tested = await mutate('test', { name: 'fixture' });
+    assert.equal(tested.ok, true);
+    assert.deepEqual((tested.result as { last_action: { tool_names: string[] } }).last_action.tool_names, ['mcp_fixture_echo', 'mcp_fixture_excluded']);
+    const prior = initializations;
+    assert.equal((await mutate('reconnect', { name: 'fixture' })).ok, true);
+    await until(async () => initializations > prior && (await row('fixture'))?.runtime_status === 'connected' ? true : undefined);
+    gatewayClient.socket.send(JSON.stringify({ type: 'message', chat_id: 'fixture', turn_id: 'bad-mcp', content: 'Refused selection', mcp_presets: [{ name: 'missing' }], webui: true }));
+    assert.match(String((await until(() => tape.find(item => item.turn_id === 'bad-mcp' && item.event === 'error'))).detail), /outside the selected profile grant/);
+    assert.equal(modelCalls, 0);
+    async function turn(id: string) {
+      gatewayClient.socket.send(JSON.stringify({ type: 'message', chat_id: 'fixture', turn_id: id, content: 'Use the fixture MCP tool', mcp_presets: [{ name: 'fixture' }], webui: true }));
+      assert.equal((await until(() => tape.find(item => item.turn_id === id && item.event === 'turn_end'))).outcome, 'completed');
+    }
+    await turn('mcp-first');
+    const thread = await (await fetch(gatewayClient.url + '/api/sessions/' + encodeURIComponent('websocket:fixture') + '/webui-thread', { headers: gatewayClient.headers })).json();
+    assert.deepEqual(thread.events.find((row: ConfigObject) => row.turn_id === 'mcp-first' && row.event === 'user_message').mcp_presets, [{ name: 'fixture' }]);
+    assert.equal(invocations, 1);
+    gatewayClient.socket.close();
+    await stop(gateway!.child);
+    gatewayClient = await connect();
+    await until(async () => (await row('fixture'))?.runtime_status === 'connected' ? true : undefined);
+    await turn('mcp-after-restart');
+    assert.equal(invocations, 2);
+    assert.equal((await mutate('remove', { name: 'fixture' })).ok, true);
+    assert.equal(await row('fixture'), undefined);
+    assert.equal(deniedRequests, 0);
+    assert.ok(deletions >= 4);
+  } finally {
+    peer?.close();
+    if (gateway) await stop(gateway.child);
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+  t.diagnostic('Selected CLI, authorized real Streamable HTTP discovery and invocation, persisted tool scope and mention, restart, endpoint refusal, live test and reconnect, remote session cleanup');
+});

@@ -168,3 +168,11 @@ The external Cron tool lists and changes jobs only in its current session genera
 - **P1** A non-synthetic Weixin worker with an empty bot token and no saved account can start its adapter’s automatic QR sign-in and persist the resulting credentials without a `channelConnect` grant. Leave that channel disabled in the pilot until an explicitly provisioned account is available.
 - **P1** The NapCat adapter can follow a cross-origin WebSocket redirect with its original Authorization header, including when the configured URL was loopback. Leave NapCat disabled in the pilot if the configured server or an intermediary can redirect that handshake.
 - **P2** The settings path addresses a flat Feishu section as the default instance, while the adapter can run it under an explicit non-default `instanceId`. Management operations for that layout can return 404. Use the explicit `instances` list for named instances managed by the TypeScript gateway.
+
+## 6.6 CLI, MCP, plugins and extensions
+
+### Direct MCP connections
+
+The pilot service manifest accepts an explicit `mcp` map from server name to a Streamable HTTP endpoint. A synthetic profile uses explicit loopback HTTP ports. Other profiles can use HTTPS endpoints. Copied profiles still exclude existing MCP credentials, processes and connection state.
+
+The TypeScript gateway connects to configurations matching these grants, discovers tools, filters the tools exposed to the model and closes owned sessions on removal or shutdown. The authenticated settings surface can inspect, test and reconnect these servers. Tools and connection state update live. WebUI and TUI chat messages can select a connected MCP server by name, and the persistent chat records that selection. These direct connections use the gateway’s pinned HTTP transport and refuse endpoint replacement and request redirects.
