@@ -62,7 +62,7 @@ import type { AgentRuntime } from '../agent/loop.ts';
 import { OpenAIChatProvider } from '../provider/chat.ts';
 import { openSessionStore } from '../session/open.ts';
 import { canonicalStoragePath } from '../session/location.ts';
-import { WorkspaceScopeResolver } from '../security/workspace.ts';
+import { WorkspaceScopeResolver, currentWorkspaceScope } from '../security/workspace.ts';
 import { GatewayAttachments } from './attachments.ts';
 import { GatewayMedia } from './media.ts';
 import { GatewaySidebarState } from './sidebar.ts';
@@ -139,6 +139,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   const oauth = oauthProviders.length ? new GatewayProviderOAuth(roots.configRoot, oauthProviders, path => paths.storage(path), providerProxy) : undefined;
   const configuration = new GatewayConfiguration(configPath, configOptions, path => paths.storage(path)), modelBinding = Object.freeze({ providerBase: endpoint.href.replace(/\/$/, ''), apiKey: options.apiKey ?? '', responses: Boolean(options.pilot) || options.responses === true, registered: Boolean(options.pilot) || options.registeredProviders === true, oauthProviders, providerProxy, ...(additionalBindings ? { additionalBindings } : {}) }); developmentModelChainSnapshot(config, modelBinding);
   const cliRuntime = cliGrants && Object.keys(cliGrants).length && installation ? new GatewayCliAppsRuntime(cliGrants, configuration, extensionSandbox, paths, installation) : undefined;
+  const extensionScope = () => (currentWorkspaceScope()?.projectPath ?? roots.workspaceRoot) === roots.workspaceRoot;
   const pluginSkills = () => [...agentPlugins?.skills() ?? [], ...cliRuntime?.skills() ?? []];
   if (options.scopedHttpTools && config.data.tools.web.enable && (config.data.tools.web.fetch.useJinaReader || config.data.tools.web.useProxy && config.data.network.proxy)) throw new GatewayIsolationError('scoped direct HTTP requires deferred Jina and proxy routes to be disabled');
   const scopedShell = options.scopedExecTools && config.data.tools.exec.enable ? await createGatewayScopedShell(config, roots, isolation.source, paths, !!options.pilot) : null; await saveConfig(config);
@@ -146,7 +147,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   const store = await openSessionStore({ workspace: roots.workspaceRoot, sessionsRoot: roots.stateRoot, generationExclusions: ['_ts_gateway_media'] }).catch(async error => { await usageLedger.close(); throw error; }), bus = new MessageBus<AgentRuntime>(), provider = new OpenAIChatProvider({ apiBase: endpoint.href.replace(/\/$/, ''), apiKey: options.apiKey, defaultModel: options.model, disableRedirects: Boolean(options.pilot), idleTimeoutMs: options.pilot ? 120000 : 5000, requestTimeoutMs: options.pilot ? 120000 : 10000 });
   const additionalProviders = (additionalBindings ?? []).map(binding => new OpenAIChatProvider({ apiBase: binding.providerBase, apiKey: binding.apiKey, defaultModel: options.model, disableRedirects: Boolean(options.pilot), idleTimeoutMs: options.pilot ? 120000 : 5000, requestTimeoutMs: options.pilot ? 120000 : 10000 }));
   const modelRuntime = new DevelopmentModelRuntime(modelBinding, provider, additionalProviders, usageLedger, oauth);
-  const defaults = { defaultWorkspace: roots.workspaceRoot, defaultRestrictToWorkspace: config.data.tools.restrictToWorkspace, environment: {}, authorizeProject: (path: string) => paths.project(path) }, context = new ContextBuilder(roots.workspaceRoot, { environment: {}, disabled: config.data.agents.defaults.disabledSkills, authorizeRead, livePluginDocuments: pluginSkills });
+  const defaults = { defaultWorkspace: roots.workspaceRoot, defaultRestrictToWorkspace: config.data.tools.restrictToWorkspace, environment: {}, authorizeProject: (path: string) => paths.project(path) }, context = new ContextBuilder(roots.workspaceRoot, { environment: {}, disabled: config.data.agents.defaults.disabledSkills, authorizeRead, livePluginDocuments: () => extensionScope() ? pluginSkills() : [] });
   const builtinSkillsDirectory = fileURLToPath(new URL('../../resources/skills/', import.meta.url));
   const isBuiltinPath = (path: string) => path === builtinSkillsDirectory.replace(/\/$/u, '') || path.startsWith(builtinSkillsDirectory);
   const authorizeBuiltinRead = async (path: string) => { await paths.project(roots.workspaceRoot); if (!isBuiltinPath(path) || await canonicalStoragePath(path) !== path || ((await lstat(path)).isFile() && (await lstat(path)).nlink > 1)) throw new GatewayIsolationError('builtin resource is outside the installed resource grant'); };
@@ -170,13 +171,14 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
           ? withCronTool(base, automations, session.key, session.generation, config.data.agents.defaults.timezone, { channel: message.channel, chatId: message.chatId, metadata: message.metadata })
           : base;
       }
-      const mcp = mcpRuntime?.toolsForTurn(base, message.metadata.mcp_presets) ?? base;
-      const available = cliRuntime?.toolsForTurn(mcp, message.metadata.cli_apps) ?? mcp;
+      const extensions = scope.projectPath === roots.workspaceRoot;
+      const mcp = extensions ? mcpRuntime?.toolsForTurn(base, message.metadata.mcp_presets) ?? base : base;
+      const available = extensions ? cliRuntime?.toolsForTurn(mcp, message.metadata.cli_apps) ?? mcp : mcp;
       const cron = automations?.cronSupported && session.policy.persist
         ? withCronTool(available, automations, session.key, session.generation, config.data.agents.defaults.timezone) : available;
       return subagents ? withSubagentTool(cron, base, subagents, session, message, runtime, scope) : cron;
     },
-    runtimeContext: async message => { const mcp = message.channel === 'websocket' ? mcpRuntime?.context(message.metadata.mcp_presets) : undefined, cli = message.channel === 'websocket' ? cliRuntime?.context(message.metadata.cli_apps) : undefined; const raw = message.metadata._runtime_context_blocks, quotes = Array.isArray(raw) ? raw.flatMap(block => object(block) && ['webui_quote', 'webui_automation_creation'].includes(String(block.source)) && typeof block.content === 'string' ? [{ source: String(block.source), content: block.content }] : []) : [], mentions = sessionMentionsRuntimeContext(message.metadata.session_mentions); return [...quotes, ...mentions ? [mentions] : [], ...mcp ? [mcp] : [], ...cli ? [cli] : []]; }, runtimeForSession: async (session, message) => configuration.run(async current => {
+    runtimeContext: async message => { const extensions = message.channel === 'websocket' && extensionScope(); const mcp = extensions ? mcpRuntime?.context(message.metadata.mcp_presets) : undefined, cli = extensions ? cliRuntime?.context(message.metadata.cli_apps) : undefined; const raw = message.metadata._runtime_context_blocks, quotes = Array.isArray(raw) ? raw.flatMap(block => object(block) && ['webui_quote', 'webui_automation_creation'].includes(String(block.source)) && typeof block.content === 'string' ? [{ source: String(block.source), content: block.content }] : []) : [], mentions = sessionMentionsRuntimeContext(message.metadata.session_mentions); return [...quotes, ...mentions ? [mentions] : [], ...mcp ? [mcp] : [], ...cli ? [cli] : []]; }, runtimeForSession: async (session, message) => configuration.run(async current => {
       await agentPlugins?.refresh(current);
       await cliRuntime?.refresh(current);
       return modelRuntime.resolve(current, { metadata: session.metadata, hasMedia: message.media.length > 0, environment: configuration.environment });

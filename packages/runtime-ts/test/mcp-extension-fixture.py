@@ -3,6 +3,8 @@
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 
@@ -12,6 +14,13 @@ def main() -> None:
     data_path = os.getenv("PLUGIN_DATA")
     if data_path:
         (Path(data_path) / "startup").write_text("isolated plugin")
+    if not data_path:
+        def stop_on_marker() -> None:
+            while not Path("stop-fixture").is_file():
+                time.sleep(0.05)
+            os._exit(0)
+
+        threading.Thread(target=stop_on_marker, daemon=True).start()
     for line in sys.stdin:
         frame = json.loads(line)
         method = frame["method"]

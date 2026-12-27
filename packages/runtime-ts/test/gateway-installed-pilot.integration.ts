@@ -969,6 +969,10 @@ for (const mode of ['HTTP', 'proxied SSE', 'OAuth HTTP']) test(`installed MCP ru
     const save = { name: 'fixture', transport: legacy ? 'sse' : 'streamableHttp', url: origin + mcpPath, enabled_tools: ['echo'], use_proxy: legacy, ...(oauth ? { auth: 'oauth' } : {}) };
     assert.equal((await mutate('custom', { ...save, url: origin + '/denied' })).ok, false);
     assert.equal((await mutate('custom', save)).ok, true);
+    for (const enabledTools of ['echo', ['echo', false], null]) {
+      const bad = await mutate('import', { config: { mcpServers: { fixture: { type: save.transport, url: save.url, enabledTools } } } });
+      assert.equal((bad.error as ConfigObject).status, 400);
+    }
     if (oauth) {
       assert.equal((await mutate('oauth_start', { name: 'missing' })).ok, false);
       const begin = await mutate('oauth_start', { name: 'fixture' });
@@ -996,6 +1000,14 @@ for (const mode of ['HTTP', 'proxied SSE', 'OAuth HTTP']) test(`installed MCP ru
       const credentials = join(directory, 'pilot/config/auth/mcp.json');
       assert.equal((await stat(credentials)).mode & 0o777, 0o600);
       assert.equal(JSON.parse(await readFile(credentials, 'utf8')).servers.fixture.tokens.access_token, 'fixture-mcp-access');
+      const { GatewayMcpOAuth } = await import('../src/gateway/mcp-oauth.ts');
+      const probe = new GatewayMcpOAuth(join(directory, 'pilot/config'), async () => {});
+      try {
+        for (const grant of [{ issuer: origin, scope: 'fixture:other' }, { issuer: origin, scope: 'fixture:read', clientId: 'other' }]) {
+          await assert.rejects(probe.authorization('fixture', origin + mcpPath, grant), /authorization is required/u);
+        }
+        assert.equal(refreshes, 0);
+      } finally { await probe.close(); }
     }
     await until(async () => (await row('fixture'))?.runtime_status === 'connected' ? true : undefined);
     const tested = await mutate('test', { name: 'fixture' });
@@ -1038,6 +1050,13 @@ for (const mode of ['HTTP', 'proxied SSE', 'OAuth HTTP']) test(`installed MCP ru
       assert.deepEqual(persisted.events.find((event: ConfigObject) => event.event === 'user_message').mcp_presets, [{ name: 'fixture' }]);
       assert.equal(invocations, 3);
     }
+    if (legacy) {
+      for (const stream of streams.values()) stream.end();
+      await until(async () => (await row('fixture'))?.runtime_status === 'failed' ? true : undefined);
+      assert.deepEqual((await row('fixture'))?.tool_names, []);
+      gatewayClient.socket.send(JSON.stringify({ type: 'message', chat_id: 'fixture', turn_id: 'closed-mcp', content: 'Refused closed MCP', mcp_presets: [{ name: 'fixture' }], webui: true }));
+      assert.match(String((await until(() => tape.find(item => item.turn_id === 'closed-mcp' && item.event === 'error'))).detail), /not connected/u);
+    }
     assert.equal((await mutate('remove', { name: 'fixture' })).ok, true);
     assert.equal(await row('fixture'), undefined);
     assert.equal(deniedRequests, 0);
@@ -1072,17 +1091,28 @@ test('installed stdio MCP and Agent Plugins execute inside the selected workspac
   const privateFile = join(source.configRoot, 'private-fixture');
   await writeFile(privateFile, 'must not be readable in the sandbox');
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } } }));
-  let modelCalls = 0;
+  let modelCalls = 0, release!: () => void, holdReached!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const reached = new Promise<void>(resolve => { holdReached = resolve; });
   const provider = createServer(async (request, response) => {
     assert.equal(request.url, '/v1/chat/completions');
     let body = '';
     for await (const chunk of request) body += chunk;
     const input = JSON.parse(body);
-    const names = (input.tools as { function: { name: string } }[]).map(row => row.function.name).filter(name => name.startsWith('mcp_'));
+    const names = ((input.tools ?? []) as { function: { name: string } }[]).map(row => row.function.name).filter(name => name.startsWith('mcp_'));
     const last = input.messages.at(-1), rendered = JSON.stringify(last), finished = last.role === 'tool';
     const plugin = JSON.stringify(input.messages[0]).includes('SYNTHETIC_EXTENSION_SKILL');
     const resource = rendered.includes('read fixture'), prompt = rendered.includes('fill fixture');
     modelCalls++;
+    if (!finished && rendered.includes('without profile extensions')) {
+      assert.deepEqual(names, []);
+      assert.equal(plugin, false);
+      response.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Restricted workspace receipt' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+      return;
+    }
+    if (!finished && rendered.includes('hold owner receipt')) { holdReached(); await hold; }
+    if (!finished && resource) assert.deepEqual(names, ['mcp_local_resource_note']);
+    if (!finished && prompt) assert.deepEqual(names, ['mcp_local_prompt_reply']);
     if (finished) assert.match(String(last.content), /Local (?:stdio tool|resource|prompt) receipt/);
     if (!finished && /extension sample/.test(rendered)) assert.equal(plugin, true);
     if (!finished && /only echo/.test(rendered)) assert.deepEqual(names, ['mcp_local_echo']);
@@ -1160,7 +1190,9 @@ test('installed stdio MCP and Agent Plugins execute inside the selected workspac
     assert.equal((await mutate('custom', { ...save, args: [...args, 'not granted'] })).ok, false);
     assert.equal((await mutate('custom', save)).ok, true);
     await connected('local');
+    assert.equal((await mutate('tools', { name: 'local', enabled_tools: ['mcp_local_resource_note'] })).ok, true);
     await turn('stdio-resource', 'read fixture', 'local');
+    assert.equal((await mutate('tools', { name: 'local', enabled_tools: ['mcp_local_prompt_reply'] })).ok, true);
     await turn('stdio-prompt', 'fill fixture', 'local');
     assert.equal((await mutate('tools', { name: 'local', enabled_tools: ['echo'] })).ok, true);
     await turn('stdio-echo', 'only echo', 'local');
@@ -1180,14 +1212,38 @@ test('installed stdio MCP and Agent Plugins execute inside the selected workspac
     assert.match(JSON.stringify(await readSkills()), /synthetic-extension-skill/);
     const workspaceId = createHash('sha256').update(workspace).digest('hex').slice(0, 12);
     assert.equal(await readFile(join(scope, 'config/plugin-data', workspaceId, 'synthetic-extension/startup'), 'utf8'), 'isolated plugin');
-    await writeFile(join(packageRoot, 'server.py'), Buffer.concat([script, Buffer.from('\n# changed fingerprint\n')]));
+    const project = join(workspace, 'restricted');
+    await mkdir(project);
+    const workspace_scope = { project_path: project, access_mode: 'restricted' };
+    peer.send(JSON.stringify({ type: 'message', chat_id: 'child-project', turn_id: 'refuse-project-extension', content: 'Outside the extension project', mcp_presets: [{ name: plugin }], workspace_scope, webui: true }));
+    assert.match(String((await until(() => frames.find(item => item.turn_id === 'refuse-project-extension' && item.event === 'error'))).detail), /require the selected profile workspace/u);
+    peer.send(JSON.stringify({ type: 'message', chat_id: 'child-project', turn_id: 'ordinary-project', content: 'Reply without profile extensions', workspace_scope, webui: true }));
+    assert.equal((await until(() => frames.find(item => item.turn_id === 'ordinary-project' && item.event === 'turn_end'))).outcome, 'completed');
+
+    peer.send(JSON.stringify({ type: 'message', chat_id: 'queued-extensions', turn_id: 'first-owner', content: 'hold owner receipt', mcp_presets: [{ name: 'local' }], webui: true }));
+    await reached;
+    peer.send(JSON.stringify({ type: 'message', chat_id: 'queued-extensions', turn_id: 'next-owner', content: 'extension sample separate turn', mcp_presets: [{ name: plugin }], webui: true }));
+    try {
+      await until(() => frames.find(item => item.turn_id === 'next-owner' && item.event === 'message_accepted'));
+    } finally { release(); }
+    for (const id of ['first-owner', 'next-owner']) assert.equal((await until(() => frames.find(item => item.turn_id === id && item.event === 'turn_end'))).outcome, 'completed');
+
+    await writeFile(join(packageRoot, 'oversized-fixture'), Buffer.alloc(8 * 1024 * 1024));
+    await turn('stdio-after-invalid', 'only echo', 'local');
     const modified = await row(plugin);
     assert.equal(modified?.enabled, false);
     assert.equal(modified?.runtime_status, undefined);
     assert.doesNotMatch(JSON.stringify(await readSkills()), /synthetic-extension-skill/);
     assert.equal((await mutate('disable', { name: plugin })).ok, true);
-    assert.equal(modelCalls, 8);
+    await writeFile(join(workspace, 'stop-fixture'), '');
+    await until(async () => (await row('local'))?.runtime_status === 'failed' ? true : undefined);
+    const calls = modelCalls;
+    peer.send(JSON.stringify({ type: 'message', chat_id: 'closed-local', turn_id: 'refuse-closed-local', content: 'MCP process has exited', mcp_presets: [{ name: 'local' }], webui: true }));
+    assert.match(String((await until(() => frames.find(item => item.turn_id === 'refuse-closed-local' && item.event === 'error'))).detail), /not connected/u);
+    assert.equal(modelCalls, calls);
+    assert.equal(modelCalls, 15);
   } finally {
+    release();
     socket?.close();
     if (gateway) await stop(gateway.child);
     provider.closeAllConnections();
@@ -1448,8 +1504,11 @@ test('installed CLI supports local wheel strategies and preserves optional featu
         socket.send(JSON.stringify({ type: 'message', chat_id: name, turn_id: name, content: 'Execute the granted package strategy', cli_apps: [{ name }], webui: true }));
         assert.equal((await until(frame => frame.event === 'turn_end' && frame.turn_id === name)).outcome, 'completed');
       }
+      const userFile = join(workspace, 'plugins/cli-app-local-brew/author-notes.md');
+      if (name === 'local-brew') await writeFile(userFile, 'Keep workspace author notes.');
       const result = await mutation('settings.cli_app.uninstall', name);
       assert.equal(result.ok, true, JSON.stringify(result));
+      if (name === 'local-brew') assert.equal(await readFile(userFile, 'utf8'), 'Keep workspace author notes.');
     }
     const remaining = await (await fetch(url + '/api/settings/cli-apps?installed_only=1', { headers })).json();
     assert.equal(remaining.installed_count, 0);

@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import { mkdir, unlink } from 'node:fs/promises';
 import type { SkillDocument } from '../agent/skills.ts';
 import type { Configuration } from '../config/index.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import { atomicPrivateWrite } from '../session/files.ts';
-import { discoverWorkspacePlugins } from './settings-mcp-local.ts';
+import { discoverWorkspacePlugins, pluginPackageUnavailable } from './settings-mcp-local.ts';
 import type { McpReadAuthority } from './settings-mcp-local.ts';
 import type { GatewayMcpRuntime, PluginMcpEndpoint } from './mcp-runtime.ts';
 import { GatewayReadError } from './reads.ts';
@@ -23,7 +25,8 @@ export class GatewayAgentPlugins {
 
   async refresh(config: Configuration): Promise<void> {
     const configured = config.data.tools.mcpServers;
-    const plugins = await discoverWorkspacePlugins(config, new Set(Object.keys(configured)), this.#authority);
+    const plugins = await discoverWorkspacePlugins(config, new Set(Object.keys(configured)), this.#authority)
+      .catch(error => { if (!pluginPackageUnavailable(error)) throw error; return []; });
     const live: Record<string, PluginMcpEndpoint> = Object.create(null);
     this.#skills = [];
     for (const plugin of plugins) {
@@ -37,12 +40,24 @@ export class GatewayAgentPlugins {
     await this.#mcp.apply(configured, undefined, live);
   }
 
+  async #disable(marker: string): Promise<void> {
+    await this.#authority.storage?.(marker);
+    await unlink(marker).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; });
+  }
+
   async setEnabled(config: Configuration, name: string, enable: boolean): Promise<ConfigObject> {
     const id = name.startsWith('plugin-') ? name.slice('plugin-'.length) : '';
     if (!this.#grants.includes(id)) throw new GatewayReadError(403, 'Agent Plugin is outside the selected profile grant');
-    const packages = await discoverWorkspacePlugins(config, new Set(Object.keys(config.data.tools.mcpServers)), this.#authority, [id]);
+    const packages = await discoverWorkspacePlugins(config, new Set(Object.keys(config.data.tools.mcpServers)), this.#authority, [id])
+      .catch(error => { if (enable || !pluginPackageUnavailable(error)) throw error; return []; });
     const plugin = packages.find(plugin => plugin.row.name === name);
-    if (!plugin) throw new GatewayReadError(404, 'Agent Plugin is unavailable');
+    if (!plugin) {
+      if (enable || id.startsWith('cli-app-')) throw new GatewayReadError(404, 'Agent Plugin is unavailable');
+      const workspaceId = createHash('sha256').update(config.workspacePath).digest('hex').slice(0, 12);
+      await this.#disable(join(config.runtimeDataDir, 'plugin-data', workspaceId, id, 'enabled'));
+      await this.refresh(config);
+      return { ok: true, message: 'Agent Plugin disabled.' };
+    }
     if (plugin.row.managed_by_cli) throw new GatewayReadError(403, 'This plugin belongs to its CLI app manager');
     await this.#authority.storage?.(plugin.marker);
     if (enable) {
@@ -51,7 +66,7 @@ export class GatewayAgentPlugins {
       await this.#authority.storage?.(plugin.marker);
       await atomicPrivateWrite(plugin.marker, plugin.activation);
     } else {
-      await unlink(plugin.marker).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; });
+      await this.#disable(plugin.marker);
     }
     await this.refresh(config);
     return { ok: true, message: String(plugin.row.display_name) + (enable ? ' enabled.' : ' disabled.') };

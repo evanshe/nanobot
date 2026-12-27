@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { access, lstat, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentTools, AgentToolResult } from '../agent/runner.ts';
 import type { RuntimeContextBlock } from '../agent/context.ts';
@@ -19,9 +19,9 @@ import type { GatewayExtensionSandbox } from './extension-sandbox.ts';
 import type { GatewayPathAuthority } from './path-authority.ts';
 import type { CliGrant, CliGrantRegistry } from './cli-access.ts';
 import type { GatewayInstallation } from './installation.ts';
-import { readInstanceJson } from './settings-local-json.ts';
+import { readInstanceBytes, readInstanceJson } from './settings-local-json.ts';
 import { settingsCliApps } from './settings-cli.ts';
-import { discoverWorkspacePlugins } from './settings-mcp-local.ts';
+import { discoverWorkspacePlugins, packageFingerprint, pluginPackageUnavailable } from './settings-mcp-local.ts';
 import { GatewayReadError } from './reads.ts';
 
 type CliAction = 'install' | 'update' | 'uninstall' | 'test';
@@ -98,7 +98,8 @@ export class GatewayCliAppsRuntime {
       skills.push(this.#document(this.#locations(config, name), name, this.#grants[name]));
     }
     this.#installed = installed;
-    const plugins = skills.length ? await discoverWorkspacePlugins(config, new Set(), this.#pluginAuthority()) : [];
+    const plugins = skills.length ? await discoverWorkspacePlugins(config, new Set(), this.#pluginAuthority())
+      .catch(error => { if (!pluginPackageUnavailable(error)) throw error; return []; }) : [];
     const owners = new Set(skills.map(skill => 'plugin-' + skill.name));
     this.#skills = plugins.filter(plugin => owners.has(String(plugin.row.name)) && plugin.row.enabled === true).flatMap(plugin => plugin.skills);
   }
@@ -199,7 +200,7 @@ export class GatewayCliAppsRuntime {
     return { read: (path: string) => this.#paths.read(path), storage: (path: string) => this.#paths.storage(path) };
   }
 
-  async #writeSkill(config: Configuration, location: AppPaths, name: string, grant: CliGrant): Promise<void> {
+  async #writeSkill(config: Configuration, location: AppPaths, name: string, grant: CliGrant): Promise<string> {
     const exists = await lstat(location.plugin).then(() => true, error => {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
       throw error;
@@ -223,10 +224,32 @@ export class GatewayCliAppsRuntime {
       await this.#paths.storage(location.activation);
       await mkdir(dirname(location.activation), { recursive: true, mode: 0o700 });
       await atomicPrivateWrite(location.activation, plugin.activation);
+      return plugin.activation;
     } catch (error) {
       await rm(location.plugin, { recursive: true, force: true });
       throw error;
     }
+  }
+
+  async #pluginReceipt(config: Configuration, location: AppPaths, record: ConfigObject): Promise<string | undefined> {
+    await this.#paths.storage(location.activation);
+    const marker = record.plugin_activation ?? (await readInstanceBytes(config, relative(config.runtimeDataDir, location.activation).split(sep)))?.toString();
+    if (typeof marker !== 'string') return;
+    try {
+      const claim: unknown = JSON.parse(marker);
+      if (object(claim) && claim.root === location.plugin && typeof claim.fingerprint === 'string' && /^[a-f0-9]{64}$/u.test(claim.fingerprint)) return claim.fingerprint;
+    } catch { /* Older or changed markers do not attest to directory contents. */ }
+  }
+
+  async #ownedPlugin(config: Configuration, path: string, fingerprint: string | undefined): Promise<boolean> {
+    if (!fingerprint) return false;
+    try {
+      await this.#paths.write(path);
+      const identity = await lstat(path);
+      if (!identity.isDirectory() || identity.isSymbolicLink() || await canonicalStoragePath(path) !== path) return false;
+      const snapshot = await packageFingerprint(config, ['plugins', basename(path)], this.#pluginAuthority());
+      return snapshot.fingerprint === fingerprint;
+    } catch (error) { if (!pluginPackageUnavailable(error)) throw error; return false; }
   }
 
   async #retire(location: AppPaths, record: ConfigObject | undefined): Promise<void> {
@@ -251,12 +274,19 @@ export class GatewayCliAppsRuntime {
       }
       if (action === 'uninstall') {
         if (!installed) throw new GatewayReadError(404, 'CLI app is not installed');
-        await this.#paths.write(location.skill);
-        if (await canonicalStoragePath(location.plugin) !== location.plugin) throw new GatewayReadError(403, 'Managed CLI app plugin directory has an aliased path');
+        const fingerprint = await this.#pluginReceipt(config, location, installed);
         const disabled = location.plugin + '.removed-' + randomUUID();
-        let moved = false;
-        try { await rename(location.plugin, disabled); moved = true; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        let moved = false, kept = false;
+        if (await this.#ownedPlugin(config, location.plugin, fingerprint)) {
+          await this.#paths.write(disabled);
+          await rename(location.plugin, disabled);
+          moved = true;
+        } else {
+          kept = await lstat(location.plugin).then(() => true, error => {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            return false;
+          });
+        }
         try {
           delete records[name];
           await this.#save(config, records);
@@ -264,9 +294,13 @@ export class GatewayCliAppsRuntime {
           if (moved) await rename(disabled, location.plugin);
           throw error;
         }
+        if (moved) {
+          if (await this.#ownedPlugin(config, disabled, fingerprint)) await rm(disabled, { recursive: true, force: true });
+          else kept = true;
+        }
         await this.#paths.storage(location.activation);
-        await Promise.all([this.#retire(location, installed), rm(location.activation, { force: true }), moved ? rm(disabled, { recursive: true, force: true }) : undefined]);
-        return { ok: true, message: 'CLI app uninstalled.', installed: false };
+        await Promise.all([this.#retire(location, installed), rm(location.activation, { force: true })]);
+        return { ok: true, message: kept ? 'CLI app uninstalled. Modified workspace plugin files were retained.' : 'CLI app uninstalled.', installed: false };
       }
       if (action === 'update' && !installed) throw new GatewayReadError(404, 'CLI app is not installed');
       if (action === 'install' && installed) return { ok: true, message: 'CLI app is already installed.', installed: true };
@@ -288,7 +322,10 @@ export class GatewayCliAppsRuntime {
           const result = await this.#run(config, name, record, ['--help'], signal, undefined, 15);
           if (result.code !== 0) throw new GatewayReadError(502, 'CLI app did not respond to its installation check');
         }
-        if (!installed) { await this.#writeSkill(config, location, name, grant); newSkill = true; }
+        if (!installed) {
+          record.plugin_activation = await this.#writeSkill(config, location, name, grant);
+          newSkill = true;
+        } else if (typeof installed.plugin_activation === 'string') record.plugin_activation = installed.plugin_activation;
         Object.defineProperty(records, name, { value: record, enumerable: true, configurable: true, writable: true });
         await this.#save(config, records);
       } catch (error) {
@@ -356,6 +393,7 @@ export class GatewayCliAppsRuntime {
         if (args.json === true && !argv.includes('--json')) argv.unshift('--json');
         const scope = await currentToolWorkspace(config.workspacePath, { sandboxRestrictsWorkspace: true });
         const project = scope.projectPath ?? config.workspacePath;
+        if (project !== config.workspacePath) throw new GatewayReadError(403, 'CLI apps require the selected profile workspace');
         const working = typeof args.working_dir === 'string' ? resolve(project, args.working_dir) : project;
         if (!inside(project, working)) throw new GatewayReadError(403, 'CLI app working directory is outside the current project');
         const result = await this.#run(config, name, record, argv, signal, working, typeof args.timeout === 'number' ? args.timeout : undefined);

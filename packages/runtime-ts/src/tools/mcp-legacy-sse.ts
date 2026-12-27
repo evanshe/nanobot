@@ -19,6 +19,7 @@ export class McpLegacySseTransport implements McpTransport {
   readonly #client: ScopedHttpClient;
   readonly #controller = new AbortController();
   readonly #pending = new Map<string, { resolve: (value: ConfigObject) => void; reject: (reason: unknown) => void }>();
+  get ended(): AbortSignal { return this.#controller.signal; }
   #stream?: Promise<void>;
   #postEndpoint?: Promise<URL>;
 

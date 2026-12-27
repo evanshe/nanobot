@@ -111,7 +111,11 @@ export class GatewayMcpRuntime {
       try {
         const transport = entry.transport = await this.#openTransport(name, config, plugin);
         if (controller.signal.aborted) { await transport.close(); return; }
-        entry.tools = await connectMcpTools(name, transport, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]));
+        const ended = () => { entry.state = 'failed'; entry.tools = undefined; };
+        transport.ended?.addEventListener('abort', ended, { once: true });
+        const tools = await connectMcpTools(name, transport, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]));
+        if (transport.ended?.aborted || controller.signal.aborted) { ended(); return; }
+        entry.tools = tools;
         entry.state = 'connected';
       } catch { entry.state = 'failed'; }
     })();
@@ -206,7 +210,7 @@ export class GatewayMcpRuntime {
       if (!entry.tools || selected && !selected.has(entry.plugin?.plugin ?? name)) continue;
       const allowed = new Set(entry.config.enabledTools);
       for (const tool of entry.tools) {
-        if (keys.has(tool.name) || ownedNames.has(tool.name) || !allowed.has('*') && (tool.feature !== 'tool' || !allowed.has(tool.remoteName) && !allowed.has(tool.name))) continue;
+        if (keys.has(tool.name) || ownedNames.has(tool.name) || !allowed.has('*') && !allowed.has(tool.name) && (tool.feature !== 'tool' || !allowed.has(tool.remoteName))) continue;
         tools.push(tool);
         ownedNames.add(tool.name);
       }

@@ -18,12 +18,15 @@ export class McpResponseLostError extends Error {
 }
 const record = (value: unknown): value is ConfigObject => value !== null && typeof value === 'object' && !Array.isArray(value);
 export interface McpTransport {
+  readonly ended?: AbortSignal;
   request(method: string, params: ConfigObject, signal?: AbortSignal): Promise<ConfigObject>;
   notify(method: string, params: ConfigObject, signal?: AbortSignal): Promise<void>;
   close(): Promise<void>;
 }
 export class McpStdioTransport implements McpTransport {
   readonly #owner = new ProcessSupervisor();
+  readonly #lifetime = new AbortController();
+  get ended(): AbortSignal { return this.#lifetime.signal; }
   readonly #pending = new Map<string, { resolve: (result: ConfigObject) => void; reject: (error: unknown) => void }>();
   readonly #completion: Promise<unknown>;
   readonly #decoder = new StringDecoder('utf8');
@@ -38,7 +41,7 @@ export class McpStdioTransport implements McpTransport {
     this.#completion = this.#owner.run(argv, { cwd: options.cwd, env, maxOutputBytes: options.maxBytes ?? 64 * 1024 * 1024, retainOutput: false, keepStdinOpen: true, onStart: stdin => { this.#stdin = stdin; }, onStdout: data => this.#receive(data) });
     void this.#completion.then(() => this.#fail(new Error('MCP process exited')), error => this.#fail(error));
   }
-  #fail(error: unknown): void { this.#closed = true; for (const pending of this.#pending.values()) pending.reject(new McpResponseLostError(error)); this.#pending.clear(); }
+  #fail(error: unknown): void { this.#closed = true; this.#lifetime.abort(error); for (const pending of this.#pending.values()) pending.reject(new McpResponseLostError(error)); this.#pending.clear(); }
   #receive(data: Buffer): void {
     this.#buffer += this.#decoder.write(data);
     if (Buffer.byteLength(this.#buffer) > 8 * 1024 * 1024) throw new Error('MCP message exceeds byte budget');

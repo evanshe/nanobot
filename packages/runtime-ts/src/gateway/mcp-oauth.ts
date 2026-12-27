@@ -14,13 +14,14 @@ export const mcpOAuthCallbackPath = '/auth/mcp/callback';
 export type McpOAuthGrant = Readonly<{ issuer: string; clientId?: string; scope?: string }>;
 type Flow = {
   name: string; resource: string; redirect: string; issuer: string; tokenEndpoint: string; clientId: string; verifier: string;
-  id: string; state: string; expires: number; url: string; status: 'authorization_required' | 'connecting' | 'connected' | 'authorized' | 'failed' | 'cancelled';
+  grantFingerprint: string; id: string; state: string; expires: number; url: string; status: 'authorization_required' | 'connecting' | 'connected' | 'authorized' | 'failed' | 'cancelled';
   agent?: (url: URL) => Agent; controller: AbortController; committing?: boolean;
 };
 type CredentialStore = { version: number; servers: ConfigObject; generations: ConfigObject };
 const secret = () => randomBytes(32).toString('base64url');
 const fingerprint = (value: string) => createHash('sha256').update(value.trim()).digest('hex');
 const tokenString = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 16_384 && /^[\x21-\x7e]+$/u.test(value);
+const grantFingerprint = (grant: McpOAuthGrant) => fingerprint(JSON.stringify([new URL(grant.issuer).href, grant.clientId ?? null, grant.scope ?? null]));
 const invalidCallback = () => new GatewayReadError(400, 'Invalid or expired MCP OAuth callback');
 
 function oauthEndpoint(value: unknown, issuer: URL): string {
@@ -160,7 +161,7 @@ export class GatewayMcpOAuth {
       const state = secret(), verifier = secret(), id = secret();
       url.search = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: redirect, state,
         code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', resource, ...(grant.scope ? { scope: grant.scope } : {}) }).toString();
-      const flow: Flow = { name, resource, redirect, issuer: issuer.href, tokenEndpoint, clientId, verifier, state, id,
+      const flow: Flow = { name, resource, redirect, grantFingerprint: grantFingerprint(grant), issuer: issuer.href, tokenEndpoint, clientId, verifier, state, id,
         expires: Date.now() + 300_000, url: url.href, status: 'authorization_required', agent, controller };
       if (this.#closed) throw new Error('MCP OAuth is closed');
       this.#flows.set(id, flow);
@@ -190,7 +191,7 @@ export class GatewayMcpOAuth {
         const next = tokens(result);
         signal.throwIfAborted();
         flow.committing = true;
-        store.servers[flow.name] = { server_fingerprint: fingerprint(flow.resource), issuer: flow.issuer,
+        store.servers[flow.name] = { server_fingerprint: fingerprint(flow.resource), grant_fingerprint: flow.grantFingerprint, issuer: flow.issuer,
           token_endpoint: flow.tokenEndpoint, client_id: flow.clientId, tokens: next };
         await this.#write(store);
       });
@@ -205,7 +206,7 @@ export class GatewayMcpOAuth {
       signal?.throwIfAborted();
       const store = await this.#read();
       const entry = Object.hasOwn(store.servers, name) ? store.servers[name] : undefined;
-      if (!object(entry) || entry.server_fingerprint !== fingerprint(resource) || entry.issuer !== new URL(grant.issuer).href ||
+      if (!object(entry) || entry.server_fingerprint !== fingerprint(resource) || entry.grant_fingerprint !== grantFingerprint(grant) || entry.issuer !== new URL(grant.issuer).href ||
           !tokenString(entry.client_id) || !object(entry.tokens) || !tokenString(entry.tokens.access_token)) {
         throw new Error('MCP OAuth authorization is required');
       }
