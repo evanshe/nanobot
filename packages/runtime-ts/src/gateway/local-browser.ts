@@ -19,6 +19,7 @@ export function localGatewayResources(request: Pick<IncomingMessage, 'rawHeaders
     if (name === 'origin') origins.push(request.rawHeaders[index + 1]);
   }
   if (hosts.length !== 1 || origins.length > 1) return false;
+  try { if (request.socket.localPort !== undefined && new URL('http://' + hosts[0]).port !== String(request.socket.localPort)) return false; } catch { return false; }
   if (!origins.length) return true;
   try { return new URL(origins[0]).origin === new URL('http://' + hosts[0]).origin; } catch { return false; }
 }

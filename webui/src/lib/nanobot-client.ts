@@ -789,13 +789,13 @@ export class NanobotClient {
 
   updateCapabilities(capabilities: readonly string[]): void { this.executionCapabilities = new Set(capabilities); }
   supportsCapability(capability: string): boolean { return this.socket?.readyState === WS_OPEN && this.executionCapabilities.has(capability); }
-  private missingMessageCapability(options?: Parameters<NanobotClient["sendMessage"]>[3]): string | undefined { return messageCapabilities(options ?? {}).find(capability => !this.supportsCapability(capability)); }
+  private missingMessageCapability(options?: Parameters<NanobotClient["sendMessage"]>[3], chatId?: string): string | undefined { const selected = options && (options.userShell || chatId && this.temporaryChatIds.has(chatId)) ? { ...options, modelOptions: undefined } : options; return messageCapabilities(selected ?? {}).find(capability => !this.supportsCapability(capability)); }
 
   async sendAttachments(
     chatId: string, content: string, media: OutboundMedia[],
     options?: Parameters<NanobotClient["sendMessage"]>[3],
   ): Promise<void> {
-    const missing = this.missingMessageCapability(options); if (missing) throw new Error(`unsupported capability: ${missing}`);
+    const missing = this.missingMessageCapability(options, chatId); if (missing) throw new Error(`unsupported capability: ${missing}`);
     const socket = this.socket;
     const capability = this.upload;
     const turnId = options?.turnId ?? crypto.randomUUID();
@@ -859,7 +859,7 @@ export class NanobotClient {
       startsNewRun?: boolean;
     },
   ): boolean {
-    if (this.missingMessageCapability(options)) return false;
+    if (this.missingMessageCapability(options, chatId)) return false;
     if (options?.userShell && this.socket?.readyState !== WS_OPEN) return false;
     const temporary = this.temporaryChatIds.has(chatId);
     if (!temporary) this.knownChats.add(chatId);

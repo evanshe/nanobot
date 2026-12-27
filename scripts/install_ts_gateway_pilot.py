@@ -40,6 +40,10 @@ def install(destination: Path, node: Path) -> Path:
     for required in (ROOT / "nanobot/web/dist/index.html", ROOT / "tui/dist/nanobot-tui-linux-x64", ROOT / "packages/runtime-ts/native/build/Release/session_fs.node"):
         if not required.is_file():
             raise ValueError(f"Build the actual same-checkout artifact first: {required}")
+    tui_artifact = ROOT / "tui/dist/nanobot-tui-linux-x64"
+    tui_build = json.loads(tui_artifact.with_suffix(".size.json").read_text())
+    if tui_build.get("bunVersion") != "1.3.13" or tui_build.get("sha256") != digest(tui_artifact):
+        raise ValueError("Rebuild the same-checkout TUI with pinned Bun 1.3.13")
     destination.mkdir(mode=0o700, parents=True)
     try:
         private_env = destination / "python-env"

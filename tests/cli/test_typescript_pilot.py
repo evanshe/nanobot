@@ -34,6 +34,11 @@ def test_private_copy_uses_wal_and_remaps_without_source_credentials(tmp_path: P
     state = Path(source["stateRoot"])
     workspace = Path(source["workspaceRoot"])
     (workspace / "note.txt").write_text("synthetic note")
+    project_json = b'{// project JSONC is an executable workspace asset, not managed state\n"path":"untouched"}\n'
+    (workspace / "tsconfig.json").write_bytes(project_json)
+    with sqlite3.connect(workspace / "project.db") as project:
+        project.execute("CREATE TABLE project(id TEXT PRIMARY KEY) WITHOUT ROWID")
+        project.execute("INSERT INTO project VALUES(?)", (str(workspace),))
     database = sqlite3.connect(state / "fixture.sqlite3")
     try:
         database.execute("PRAGMA journal_mode=WAL")
@@ -55,6 +60,9 @@ def test_private_copy_uses_wal_and_remaps_without_source_credentials(tmp_path: P
         assert path == str(profile.parent / "workspace/note.txt")
         assert json.loads(record) == {"path": str(profile.parent / "workspace")}
         assert literal == "123"
+        assert (profile.parent / "workspace/tsconfig.json").read_bytes() == project_json
+        with sqlite3.connect(profile.parent / "workspace/project.db") as project:
+            assert project.execute("SELECT id FROM project").fetchone()[0] == str(workspace)
         assert raw["external_owners_disabled"]
         assert {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for root in source.values() for path in Path(root).rglob("*") if path.is_file()} == before
         assert profile.stat().st_mode & 0o777 == 0o600

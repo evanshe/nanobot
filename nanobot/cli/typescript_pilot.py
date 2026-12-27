@@ -3,8 +3,7 @@ from __future__ import annotations
 
 import json
 import os
-import signal
-import subprocess
+import tempfile
 from pathlib import Path
 
 
@@ -32,22 +31,14 @@ def run_private_pilot(profile: Path, *, port: int | None = None) -> None:
     command = [str(root / "node"), "--disable-warning=ExperimentalWarning", str(root / "packages/runtime-ts/src/gateway/pilot.ts"), str(profile)]
     if port is not None:
         command.append(str(port))
-    with data_access(tuple(Path(target[name]) for name in ("configRoot", "stateRoot", "workspaceRoot")), updating=True):
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, env=environment, cwd=private_home)
-        def forward(number: int, _frame: object) -> None:
-            if process.poll() is None:
-                process.send_signal(number)
-        previous = {number: signal.signal(number, forward) for number in (signal.SIGTERM, signal.SIGINT)}
-        try:
-            assert process.stdin is not None
-            process.stdin.write((json.dumps(observed) + "\n").encode())
-            process.stdin.close()
-            status = process.wait()
-        finally:
-            for number, handler in previous.items():
-                signal.signal(number, handler)
-            if process.poll() is None:
-                process.terminate()
-                process.wait(timeout=15)
-        if status:
-            raise SystemExit(status)
+    with data_access(tuple(Path(target[name]) for name in ("configRoot", "stateRoot", "workspaceRoot")), updating=True) as lease:
+        # Replace this dedicated launcher rather than leaving a writable Node
+        # child behind a parent-owned lease. SIGKILL and ordinary signals now
+        # release the runtime and its own OS descriptors together.
+        with tempfile.TemporaryFile(dir=private_home) as observation:
+            observation.write((json.dumps(observed) + "\n").encode())
+            observation.seek(0)
+            os.dup2(observation.fileno(), 0)
+            os.chdir(private_home)
+            with lease.inherit_for_exec():
+                os.execve(command[0], command, environment)

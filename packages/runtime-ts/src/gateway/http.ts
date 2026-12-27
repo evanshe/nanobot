@@ -1,3 +1,5 @@
+import { GatewayPilotAdmission } from './pilot-admission.ts';
+import type { GatewayWebUI } from './webui.ts';
 import { localGatewayResources } from './local-browser.ts';
 import type { GatewayLocalResources } from './local-resources.ts';
 import type { GatewayLocalClientAssets } from './local-client-assets.ts';
@@ -21,7 +23,7 @@ import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import type { GatewayChat } from './chat.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { localResources?: GatewayLocalResources; localAssets?: GatewayLocalClientAssets; marketplace?: GatewaySkillsMarketplace; automations?: GatewayAutomations; transcription?: GatewayTranscription; maximumMessageBytes?: number; secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
+export type GatewayHttpOptions = { pilot?: GatewayPilotAdmission; webui?: GatewayWebUI; localResources?: GatewayLocalResources; localAssets?: GatewayLocalClientAssets; marketplace?: GatewaySkillsMarketplace; automations?: GatewayAutomations; transcription?: GatewayTranscription; maximumMessageBytes?: number; secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -36,15 +38,16 @@ export function jsonResponse(response: ServerResponse, status: number, payload: 
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   response.end(JSON.stringify(payload));
 }
-/** Development listener only: explicit secret, loopback bind, no executable assets or pilot activation. */
+/** Loopback transport; only verified installed pilot ownership grants public core. */
 export async function startGatewayHttp(options: GatewayHttpOptions): Promise<GatewayHttp> {
+  if (options.pilot !== undefined && (!(options.pilot instanceof GatewayPilotAdmission) || !options.webui || options.localAssets !== options.pilot.assets)) throw new TypeError('verified installed pilot owners required');
   if (!options.secret.trim()) throw new TypeError('gateway requires an explicit bootstrap secret');
   if (!options.version || options.version.length > 80 || /[^\x20-\x7e]/.test(options.version)) throw new TypeError('invalid gateway version');
   const ttl = options.tokenTtlSeconds ?? 600;
   if (!Number.isFinite(ttl) || ttl <= 0) throw new RangeError('invalid credential lifetime');
   const credentials = new GatewayCredentials({ maximum: options.maximumTokens });
-  // The incomplete adapter intentionally cannot declare core, even for a matching package version.
-  const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: [] } };
+  // Development compositions remain incomplete; package version alone never grants core.
+  const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: options.pilot ? ['webui.core.v1', 'webui.attachments.binary.v1'] : [] } };
   await options.localResources?.bindGateway(credentials.gatewayId);
   let url = '', closing = false;
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
@@ -80,7 +83,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
       if (!options.media) throw new GatewayReadError(503, 'media owner unavailable');
       await options.media.serve(media[1], media[2], response); return;
     }
-    if (parsed.pathname === '/health') { jsonResponse(response, 503, { status: 'degraded', ready: false, process: 'alive' }); return; }
+    if (parsed.pathname === '/health') { jsonResponse(response, options.pilot ? 200 : 503, { status: options.pilot ? 'ok' : 'degraded', ready: !!options.pilot, process: 'alive' }); return; }
     if (parsed.pathname === '/webui/bootstrap' || parsed.pathname === '/webui/terminal' || parsed.pathname === '/auth/token') {
       if (!secretMatches(bearer(request), options.secret) && !secretMatches(singleHeader(request, 'x-nanobot-auth'), options.secret)) { jsonResponse(response, 401, { error: 'Unauthorized' }); return; }
       if (parsed.pathname === '/webui/terminal') { jsonResponse(response, 200, identity); return; }
@@ -89,7 +92,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
       if (response.destroyed) return;
       const issued = credentials.issue(ttl, bootstrap ? 'webui' : 'client', bootstrap);
       if (!issued) { jsonResponse(response, 429, { error: 'too many outstanding tokens' }); return; }
-      jsonResponse(response, 200, bootstrap ? { ...issued, terminal: identity, ws_path: '/ws', ws_url: url.replace('http:', 'ws:') + '/ws', model_name: modelName, runtime_surface: 'typescript-development', runtime_capabilities: [] } : issued);
+      jsonResponse(response, 200, bootstrap ? { ...issued, terminal: identity, ws_path: '/ws', ws_url: url.replace('http:', 'ws:') + '/ws', model_name: modelName, runtime_surface: options.pilot ? 'browser' : 'typescript-development', runtime_capabilities: { can_restart_engine: false, can_open_logs: false, can_export_diagnostics: false } } : issued);
       return;
     }
     if (parsed.pathname.startsWith('/api/')) {
@@ -195,7 +198,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
     }
     jsonResponse(response, 404, { error: 'API route not found' });
   }
-  const sockets = bindGatewaySockets(server, credentials, identity, options.chat, options.attachments, options.transcription, options.maximumMessageBytes);
+  const sockets = bindGatewaySockets(server, credentials, identity, options.chat, options.attachments, options.transcription, options.maximumMessageBytes, options.pilot ? options.webui : undefined);
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port ?? 0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('gateway listener has no TCP address'); }

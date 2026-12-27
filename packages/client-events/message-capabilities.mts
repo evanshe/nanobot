@@ -3,8 +3,9 @@ export const USER_SHELL_CAPABILITY = "webui.user-shell.v1";
 export const CLI_EXECUTION_CAPABILITY = "webui.cli-apps.execution.v1";
 export const MCP_EXECUTION_CAPABILITY = "webui.mcp.execution.v1";
 export const AUTOMATION_CHAT_CAPABILITY = "webui.automation-chat.v1";
-export function messageCapabilities(value: { userShell?: unknown; cliApps?: unknown; mcpPresets?: unknown; intent?: unknown }): string[] {
+export function messageCapabilities(value: { userShell?: unknown; cliApps?: unknown; mcpPresets?: unknown; intent?: unknown; modelOptions?: unknown }): string[] {
   const requirements: string[] = [];
+  if (value.modelOptions !== undefined) requirements.push("webui.model-options.v1");
   if (value.userShell !== undefined && value.userShell !== false) requirements.push(USER_SHELL_CAPABILITY);
   if (value.cliApps !== undefined && (!Array.isArray(value.cliApps) || value.cliApps.length)) requirements.push(CLI_EXECUTION_CAPABILITY);
   if (value.mcpPresets !== undefined && (!Array.isArray(value.mcpPresets) || value.mcpPresets.length)) requirements.push(MCP_EXECUTION_CAPABILITY);

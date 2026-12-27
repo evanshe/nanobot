@@ -78,6 +78,7 @@ describe("NanobotClient", () => {
   ])("transmits the whole model option selection without dropping false or null: %j", (modelOptions) => {
     const client = new NanobotClient({ url: "ws://test", reconnect: false,
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket });
+    client.updateCapabilities(["webui.model-options.v1"]);
     client.connect();
     const socket = lastSocket();
     socket.fakeOpen();
@@ -85,6 +86,20 @@ describe("NanobotClient", () => {
     expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ type: "message", model_options: modelOptions });
     client.sendMessage("chat", "keep saved options");
     expect(JSON.parse(socket.sent.at(-1)!)).not.toHaveProperty("model_options");
+    client.close();
+  });
+
+  it("refuses unsupported model options before sending ordinary text or uploads", async () => {
+    const client = new NanobotClient({ url: "ws://test", reconnect: false,
+      socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket });
+    client.connect();
+    const socket = lastSocket();
+    socket.fakeOpen();
+    const modelOptions = { reasoning_effort: "high", codex_fast_mode: null };
+    const before = socket.sent.length;
+    expect(client.sendMessage("chat", "blocked options", undefined, { modelOptions })).toBe(false);
+    await expect(client.sendAttachments("chat", "blocked upload", [], { modelOptions })).rejects.toThrow("webui.model-options.v1");
+    expect(socket.sent.length).toBe(before);
     client.close();
   });
 

@@ -1,0 +1,50 @@
+/** Actual installed production application over the public listener or real SSH proxy. */
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+const lines = createInterface({ input: process.stdin });
+const iterator = lines[Symbol.asyncIterator]();
+const args = JSON.parse((await iterator.next()).value);
+const chromium = spawn('/usr/bin/chromium', ['--headless', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${args.browserRoot}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+let errors = ''; chromium.stderr.on('data', bytes => { errors += bytes; });
+let socket, diagnose;
+try {
+  const until = async check => { const deadline = Date.now() + 45000; while (Date.now() < deadline) { const value = await check(); if (value) return value; await new Promise(resolve => setTimeout(resolve, 25)); } throw new Error('public browser timeout: ' + errors.slice(-800)); };
+  const port = await until(async () => { try { return (await readFile(join(args.browserRoot, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; } catch {} });
+  const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json(); socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl); await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  let serial = 0; const pending = new Map(), incoming = [], outgoing = [], assets = [], denied = [], responses = [];
+  const call = (method, params = {}) => new Promise((resolve, reject) => { const id = ++serial, timer = setTimeout(() => reject(new Error(method + ' timeout')), 10000); pending.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject }); socket.send(JSON.stringify({ id, method, params })); });
+  socket.onmessage = message => { const event = JSON.parse(message.data); if (event.id) { const request = pending.get(event.id); if (request) { pending.delete(event.id); event.error ? request.reject(new Error(JSON.stringify(event.error))) : request.resolve(event.result); } }
+    if (event.method === 'Fetch.requestPaused') { const url = event.params.request.url, allowed = url.startsWith(args.url + '/') || url.startsWith('data:image/'); if (!allowed) denied.push(url); void call(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest', { requestId: event.params.requestId, ...(allowed ? {} : { errorReason: 'BlockedByClient' }) }).catch(() => {}); }
+    if (event.method === 'Network.responseReceived') { responses.push(event.params.response.url); if (['Script', 'Stylesheet'].includes(event.params.type)) assets.push(event.params.response.url); }
+    for (const [name, target] of [['Network.webSocketFrameReceived', incoming], ['Network.webSocketFrameSent', outgoing]]) if (event.method === name) { try { target.push(JSON.parse(event.params.response.payloadData)); } catch {} }
+  };
+  diagnose = async () => ({ page: (await call('Runtime.evaluate', { expression: 'document.body.innerText', returnByValue: true })).result.value, incoming: incoming.map(frame => ({ event: frame.event, detail: frame.detail, error: frame.error })), outgoing: outgoing.map(frame => ({ type: frame.type, action: frame.action })) });
+  const evaluate = async expression => (await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value;
+  await call('Page.enable'); await call('Network.enable'); await call('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
+  await call('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__publicSockets=[];window.WebSocket=class extends WebSocket{constructor(...args){super(...args);window.__publicSockets.push(this)}};' });
+  await call('Page.navigate', { url: args.url + '/#/?bootstrapSecret=' + encodeURIComponent(args.secret) });
+  await until(() => incoming.some(frame => frame.event === 'ready'));
+  await until(() => evaluate(`!!document.querySelector('[aria-label="Message input"]')`));
+  assert.equal(await evaluate(`!!document.querySelector('[aria-label="Reasoning effort"]')`), false);
+  await evaluate(`document.querySelector('[aria-label="Message input"]').focus()`);
+  await call('Input.insertText', { text: 'synthetic public browser input' });
+  for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await until(() => incoming.some(frame => frame.event === 'message_accepted'));
+  const receipt = incoming.find(frame => frame.event === 'message_accepted'), chat = receipt.chat_id;
+  assert.ok(chat); assert.ok(!outgoing.some(frame => frame.model_options));
+  if (!args.remote) {
+    await until(() => evaluate(`document.body.innerText.includes('synthetic public shared ans')`));
+    console.log(JSON.stringify({ stage: 'attach-tui', chat })); await iterator.next();
+    await evaluate('window.__publicSockets.forEach(socket=>socket.close(1012,"synthetic disconnect"))');
+    console.log(JSON.stringify({ stage: 'disconnected', chat })); await iterator.next();
+  }
+  await until(() => evaluate(`document.body.innerText.includes('synthetic public shared answer')`));
+  await call('Page.reload'); await until(() => evaluate(`document.body.innerText.includes('synthetic public shared answer')`));
+  if (!args.remote) { console.log(JSON.stringify({ stage: 'restart', chat })); await iterator.next(); await until(() => incoming.filter(frame => frame.event === 'ready').length >= 3); await call('Page.reload'); await until(() => evaluate(`document.body.innerText.includes('synthetic public shared answer')`)); }
+  assert.ok(assets.length); assert.ok(assets.every(url => url.startsWith(args.url + '/'))); assert.ok(responses.every(url => !/^https?:/.test(url) || url.startsWith(args.url + '/')));
+  console.log(JSON.stringify({ browser: true, productionAssets: true, chat, missedStreamRecovered: !args.remote, reloaded: true, restarted: !args.remote, localAssets: assets.length, blockedExternalRequests: denied.length }));
+} catch (error) { if (diagnose) console.error(JSON.stringify(await diagnose().catch(() => ({})))); if (socket?.readyState === WebSocket.OPEN) { const id = 999999; socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: 'document.body.innerText', returnByValue: true } })); } console.error(error); process.exitCode = 1; }
+finally { socket?.close(); chromium.kill('SIGKILL'); lines.close(); }

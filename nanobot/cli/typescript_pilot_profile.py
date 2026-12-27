@@ -133,6 +133,9 @@ def _verify_snapshot(records: dict[str, tuple[int, int, int, int, str]]) -> None
 
 def _rewrite_copied_data(root: Path, mapping: list[tuple[Path, Path]]) -> None:
     for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if relative.parts[0] == "workspace" and (len(relative.parts) < 2 or relative.parts[1] not in {".nanobot", "memory", "sessions", "cron", "triggers"}) and path.name != ".workspace":
+            continue
         if not path.is_file() or path.name.endswith(("-wal", "-shm")):
             continue
         if path.suffix in {".sqlite", ".sqlite3", ".db"}:

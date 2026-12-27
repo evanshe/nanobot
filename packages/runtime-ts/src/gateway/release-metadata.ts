@@ -16,7 +16,7 @@ import { integer, releaseArtifact, releaseCatalogue, releaseFilenames, releaseJs
 import type { ReleaseArtifact, ReleaseCatalogue, ReleasePointer } from './release-models.ts';
 import { compareReleaseVersions, prereleaseVersion, pythonVersionMatches, releaseVersion } from './release-version.ts';
 import contract from './release-contract.json' with { type: 'json' };
-export type GatewayReleaseMetadataOptions = { channelRoot: string; testOrigin?: string };
+export type GatewayReleaseMetadataOptions = { allowedOrigins?: readonly string[]; channelRoot: string; testOrigin?: string };
 export function validateReleaseMetadataOptions(options: GatewayReleaseMetadataOptions): void { if (typeof options.channelRoot !== 'string' || !isAbsolute(options.channelRoot)) throw new TypeError('an explicit read-only installation channel root is required'); if (options.testOrigin !== undefined) { const url = new URL(options.testOrigin); if (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || url.pathname !== '/' || url.username || url.password || url.search || url.hash) throw new TypeError('release metadata fixtures require an explicit loopback origin'); } }
 type Selection = { schema_version: 1; channel: 'stable' | 'preview'; revision: number };
 type Cache = { catalogue: ReleaseCatalogue; etag: string | null };
@@ -28,7 +28,7 @@ function approvedUrl(raw: string, hosts: readonly string[] = contract.metadata_h
 export class GatewayReleaseMetadata {
   readonly #configuration: GatewayConfiguration; readonly #installation: GatewayInstallation; readonly #channelRoot: string; readonly #testOrigin?: string; readonly #http: ScopedHttpClient; readonly #active = new Set<Promise<ConfigObject>>(); readonly #closing = new AbortController(); #closed = false; #channelIdentity?: string;
   constructor(configuration: GatewayConfiguration, installation: GatewayInstallation, options: GatewayReleaseMetadataOptions, allowedCidrs: readonly string[] = []) {
-    this.#http = new ScopedHttpClient(new OutboundNetworkPolicy({ allowedCidrs }));
+    this.#http = new ScopedHttpClient(new OutboundNetworkPolicy({ allowedCidrs, allowedOrigins: options.allowedOrigins }));
     validateReleaseMetadataOptions(options); if (options.testOrigin !== undefined) this.#testOrigin = new URL(options.testOrigin).origin;
     this.#configuration = configuration; this.#installation = installation; this.#channelRoot = options.channelRoot;
   }

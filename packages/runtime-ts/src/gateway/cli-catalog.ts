@@ -11,12 +11,12 @@ import { settingsCliApps } from './settings-cli.ts';
 import { readInstanceJson } from './settings-local-json.ts';
 import metadata from './settings-cli-brands.json' with { type: 'json' };
 
-export type GatewayCliCatalogOptions = { sources: readonly string[] };
+export type GatewayCliCatalogOptions = { allowedOrigins?: readonly string[]; sources: readonly string[] };
 const defaults = metadata.catalog_sources.map(source => source[1] as string);
 /** Source URLs are installation-owned; request/query/config values never select an HTTP destination. */
 class CatalogPolicy extends OutboundNetworkPolicy {
   readonly #origins: ReadonlySet<string>;
-  constructor(urls: readonly string[]) { super(); this.#origins = new Set(urls.map(raw => new URL(raw).origin)); }
+  constructor(urls: readonly string[], allowedOrigins?: readonly string[]) { super({ allowedOrigins }); this.#origins = new Set(urls.map(raw => new URL(raw).origin)); }
   override resolveTarget(input: string, options: { allowLoopback?: boolean; signal?: AbortSignal } = {}) {
     const url = new URL(input);
     if (!this.#origins.has(url.origin) || url.username || url.password || url.hash) throw new Error('CLI catalogue redirect exceeds its approved metadata origins');
@@ -30,7 +30,7 @@ export class GatewayCliCatalog {
   constructor(configuration: GatewayConfiguration, options: GatewayCliCatalogOptions & { installation?: GatewayInstallation }) {
     if (options.sources.length !== defaults.length) throw new TypeError('all three CLI metadata sources are required');
     const sources = options.sources.map((raw, index) => { const url = new URL(raw); if (raw !== defaults[index] && (url.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password || url.search || url.hash)) throw new TypeError('CLI metadata requires its installed URL or an explicit loopback fixture'); return url.href; });
-    this.#installation = options.installation; this.#configuration = configuration; this.#sources = Object.freeze(sources); this.#http = new ScopedHttpClient(new CatalogPolicy(sources));
+    this.#installation = options.installation; this.#configuration = configuration; this.#sources = Object.freeze(sources); this.#http = new ScopedHttpClient(new CatalogPolicy(sources, options.allowedOrigins));
   }
   read(query: URLSearchParams): Promise<ConfigObject> {
     if (this.#closed) throw new Error('CLI catalogue is closed'); const captured = new URLSearchParams(query);

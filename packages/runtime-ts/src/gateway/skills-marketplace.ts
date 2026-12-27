@@ -7,7 +7,7 @@ import { marketplaceJson, marketplaceHistory } from './marketplace-json.ts';
 import { marketplaceProvider, marketplaceRow, marketplaceSource, marketplaceSkill, skillhubRow } from './marketplace-models.ts';
 import type { MarketplaceOrigins } from './marketplace-models.ts';
 import contract from './skills-marketplace-contract.json' with { type: 'json' };
-export type GatewayMarketplaceOptions = { testOrigin?: string; allowedCidrs?: readonly string[]; origins: () => Promise<MarketplaceOrigins>; npxAvailable: () => Promise<boolean>; clock?: () => number };
+export type GatewayMarketplaceOptions = { allowedOrigins?: readonly string[]; testOrigin?: string; allowedCidrs?: readonly string[]; origins: () => Promise<MarketplaceOrigins>; npxAvailable: () => Promise<boolean>; clock?: () => number };
 /** Instance-owned read catalogue and trends; metadata never starts a package command. */
 export class GatewaySkillsMarketplace {
   readonly transport: MarketplaceTransport; readonly #origins: GatewayMarketplaceOptions['origins']; readonly #npx: GatewayMarketplaceOptions['npxAvailable']; readonly #now: () => number; #weekly = new Map<string, number[]>(); #expires = 0; #weeklyTask?: Promise<Map<string, number[]>>;

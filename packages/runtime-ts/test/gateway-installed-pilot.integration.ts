@@ -3,9 +3,11 @@ import test from 'node:test';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { WebSocket } from 'ws';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile, chmod } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readlink, readdir, rm, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,13 +17,13 @@ async function command(executable: string, args: string[], environment?: NodeJS.
   const child = spawn(executable, args, { cwd: checkout, env: environment }); let output = '', errors = '';
   child.stdout.on('data', bytes => { output += bytes; }); child.stderr.on('data', bytes => { errors += bytes; }); const [status] = await once(child, 'close'); assert.equal(status, 0, output + errors); return output;
 }
-function launch(entry: string, profile: string, directory: string): { child: ChildProcessWithoutNullStreams; ready: Promise<ConfigObject>; diagnostics(): string } {
-  const child = spawn(entry, ['gateway', '--runtime', 'typescript', '--pilot-profile', profile, '--foreground'], { cwd: directory, env: { HOME: directory, PATH: '', LANG: 'C.UTF-8' } }); let output = '', errors = '';
+function launch(entry: string, profile: string, directory: string, port?: number): { child: ChildProcessWithoutNullStreams; ready: Promise<ConfigObject>; diagnostics(): string } {
+  const child = spawn(entry, ['gateway', '--runtime', 'typescript', '--pilot-profile', profile, '--foreground', ...(port ? ['--port', String(port)] : [])], { cwd: directory, env: { HOME: directory, PATH: '', LANG: 'C.UTF-8' } }); let output = '', errors = '';
   child.stderr.on('data', bytes => { errors += bytes; });
   const ready = new Promise<ConfigObject>((resolve, reject) => { const timeout = setTimeout(() => reject(new Error('installed readiness timeout: ' + output + errors)), 45000); child.stdout.on('data', bytes => { output += bytes; for (const line of output.split('\n')) { try { const value = JSON.parse(line); if (value.ready === true) { clearTimeout(timeout); resolve(value); return; } } catch {} } }); child.once('close', status => { clearTimeout(timeout); reject(new Error('installed gateway exited before readiness: ' + status + '\n' + output + errors)); }); });
   return { child, ready, diagnostics: () => output + errors };
 }
-async function stop(child: ChildProcessWithoutNullStreams): Promise<void> { if (child.exitCode !== null) return; const closed = once(child, 'close'); child.kill('SIGTERM'); const timer = setTimeout(() => child.kill('SIGKILL'), 15000); try { const [status] = await closed; assert.equal(status, 0); } finally { clearTimeout(timer); } }
+async function stop(child: ChildProcessWithoutNullStreams): Promise<void> { if (child.exitCode !== null || child.signalCode !== null) return; const closed = once(child, 'close'); child.kill('SIGTERM'); const timer = setTimeout(() => child.kill('SIGKILL'), 15000); try { const [status] = await closed; assert.equal(status, 0); } finally { clearTimeout(timer); } }
 
 test('actual offline wheel installs an explicit private pilot with pinned local assets, independent identity, lease and tamper refusal', { timeout: 180000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-stage5-installed-')); t.after(() => rm(directory, { recursive: true, force: true }));
@@ -37,16 +39,73 @@ test('actual offline wheel installs an explicit private pilot with pinned local 
   assert.ok(manifest.wheel.endsWith('.whl')); assert.equal(manifest.tui.sha256, createHash('sha256').update(await readFile(join(installation, 'nanobot-tui'))).digest('hex'));
   assert.match(await command(python, ['-IB', '-c', 'import nanobot,importlib.metadata;print(nanobot.__file__);print(importlib.metadata.version("nanobot-ai"))'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' }), new RegExp(installation + '/python/nanobot'));
   const first = launch(join(installation, 'nanobot'), profile, directory); t.after(() => stop(first.child)); const ready = await first.ready;
+  assert.equal(await readlink(`/proc/${first.child.pid}/exe`), join(installation, 'node'));
+  const descriptors = await Promise.all((await readdir(`/proc/${first.child.pid}/fd`)).map(name => readlink(`/proc/${first.child.pid}/fd/${name}`).catch(() => ''))); assert.ok(descriptors.some(path => path.includes('/.nanobot/updates/data-locks/')));
   const url = String(ready.url), config = JSON.parse(await readFile(join(directory, 'pilot/config/config.json'), 'utf8')), secret = config.channels.websocket.tokenIssueSecret;
   assert.equal((await fetch(url + '/webui/bootstrap')).status, 401);
   const bootstrap = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
-  assert.deepEqual(bootstrap.terminal.webui.capabilities, []);
+  assert.deepEqual(bootstrap.terminal.webui.capabilities, ['webui.core.v1', 'webui.attachments.binary.v1']);
+  const versionResponse = await fetch(url + '/api/settings/version-check?channel_status=1', { headers: { Authorization: 'Bearer ' + bootstrap.api_token } }); assert.equal(versionResponse.status, 200); assert.equal((await versionResponse.json()).releaseStatus.state, 'unavailable');
   assert.equal(await (await fetch(url + '/')).text(), await readFile(join(installation, 'python/nanobot/web/dist/index.html'), 'utf8'));
   const competing = spawn(join(installation, 'nanobot'), ['gateway', '--runtime', 'typescript', '--pilot-profile', profile], { env: { HOME: directory, PATH: '', LANG: 'C.UTF-8' } }); let conflict = ''; competing.stderr.on('data', bytes => { conflict += bytes; }); const [status] = await once(competing, 'close'); assert.notEqual(status, 0, conflict);
   await stop(first.child);
   const second = launch(join(installation, 'nanobot'), profile, directory); t.after(() => stop(second.child)); const restarted = await second.ready; assert.notEqual((restarted.terminal as ConfigObject).gatewayId, (ready.terminal as ConfigObject).gatewayId);
-  assert.equal((await fetch(String(restarted.url) + '/api/sessions', { headers: { Authorization: 'Bearer ' + bootstrap.api_token } })).status, 401); await stop(second.child);
+  assert.equal((await fetch(String(restarted.url) + '/api/sessions', { headers: { Authorization: 'Bearer ' + bootstrap.api_token } })).status, 401); const killed = once(second.child, 'close'); second.child.kill('SIGKILL'); await killed;
+  const third = launch(join(installation, 'nanobot'), profile, directory); t.after(() => stop(third.child)); await third.ready; await stop(third.child);
   const asset = join(installation, 'python/nanobot/web/dist/index.html'); await chmod(asset, 0o600); await writeFile(asset, 'changed executable asset');
   const altered = launch(join(installation, 'nanobot'), profile, directory); await assert.rejects(altered.ready, /installed pilot payload bytes changed/);
   t.diagnostic('Offline installed same-version wheel, bundled Node and TUI hashes, empty PATH, copied private profile, actual public HTTP, exclusive process lease, restart identity/credential rejection and executable-byte tamper refusal');
+});
+
+function driver(executable: string, script: string, input: ConfigObject) {
+  const child = spawn(executable, ['-IB', script], { env: { PATH: '/usr/bin:/bin', HOME: String(input.root ?? tmpdir()), LANG: 'C.UTF-8' } });
+  let errors = ''; child.stderr.on('data', bytes => { errors += bytes; }); const exit = once(child, 'close');
+  const lines = createInterface({ input: child.stdout }), iterator = lines[Symbol.asyncIterator](); child.stdin.write(JSON.stringify(input) + '\n');
+  return { child, async next(): Promise<ConfigObject> { const row = await iterator.next(); assert.equal(row.done, false, errors); return JSON.parse(row.value); }, async done() { const [status] = await exit; lines.close(); assert.equal(status, 0, errors); } };
+}
+function browserDriver(input: ConfigObject) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./gateway-public-browser.mjs', import.meta.url))], { detached: true, env: { PATH: '/usr/bin:/bin', HOME: String(input.browserRoot), LANG: 'C.UTF-8' } }); let errors = ''; child.stderr.on('data', bytes => { errors += bytes; }); const exit = once(child, 'close');
+  const lines = createInterface({ input: child.stdout }), iterator = lines[Symbol.asyncIterator](); child.stdin.write(JSON.stringify(input) + '\n');
+  return { child, async next(): Promise<ConfigObject> { const row = await iterator.next(); assert.equal(row.done, false, errors); return JSON.parse(row.value); }, async done() { const [status] = await exit; lines.close(); assert.equal(status, 0, errors); } };
+}
+
+test('public installed production Chrome and TUI share one execution, recover disconnect and process restart, and use installed local assets over real SSH', { timeout: 240000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-stage5-public-'));
+  const installation = join(directory, 'installation'), source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
+  for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
+  let calls = 0, release: (() => void) | undefined;
+  const provider = createServer((request, response) => { void (async () => { let body = ''; for await (const bytes of request) body += bytes; const parsed = JSON.parse(body); assert.match(JSON.stringify(parsed.messages), /synthetic public browser input/); assert.equal(request.headers.authorization, 'Bearer SYNTHETIC_PUBLIC_KEY'); calls++; response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'synthetic public shared ans' }, finish_reason: null }] })}\n\n`); const keepalive = setInterval(() => response.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: null }] }) + '\n\n'), 500); response.once('close', () => clearInterval(keepalive)); const end = () => { clearInterval(keepalive); return response.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'wer' }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\ndata: [DONE]\n\n`); }; if (calls === 1) release = end; else end(); })().catch(error => response.destroy(error)); });
+  provider.listen(0, '127.0.0.1'); await once(provider, 'listening'); t.after(() => { provider.closeAllConnections(); provider.close(); }); const address = provider.address(); assert.ok(address && typeof address !== 'string');
+  await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, tools: { exec: { enable: true }, web: { enable: false } } }));
+  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${address.port}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [] }), { mode: 0o600 });
+  await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
+  const python = join(installation, 'python-env/bin/python'), profile = join(directory, 'pilot/pilot.json');
+  await command(python, ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', join(directory, 'pilot'), '--services', services, '--model', 'synthetic-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
+  let backend = launch(join(installation, 'nanobot'), profile, directory); t.after(() => stop(backend.child)); const ready = await backend.ready, url = String(ready.url), port = Number(new URL(url).port);
+  const config = JSON.parse(await readFile(join(directory, 'pilot/config/config.json'), 'utf8')), secret = config.channels.websocket.tokenIssueSecret, version = JSON.parse(await readFile(join(installation, 'installation.json'), 'utf8')).version;
+  assert.equal(config.channels.websocket.enabled, true); assert.equal(config.channels.websocket.port, port);
+  const bootstrap = await (await fetch(url + '/webui/bootstrap', { headers: { 'X-Nanobot-Auth': secret } })).json();
+  const forged = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + bootstrap.token + '&terminal_protocol=1&terminal_instance=wrong'); await assert.rejects(once(forged, 'open')); forged.on('error', () => {});
+  const fresh = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json(), socket = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + fresh.token); const frames: ConfigObject[] = []; socket.on('message', bytes => frames.push(JSON.parse(bytes.toString()))); await once(socket, 'open');
+  socket.send(JSON.stringify({ type: 'message', chat_id: 'nonexistent', content: 'must not execute', turn_id: 'public:model-options', model_options: { reasoning_effort: 'high' } }));
+  const deadline = Date.now() + 5000; while (!frames.some(frame => frame.turn_id === 'public:model-options')) { assert.ok(Date.now() < deadline); await new Promise(resolve => setTimeout(resolve, 5)); } assert.match(String(frames.find(frame => frame.turn_id === 'public:model-options')?.detail), /model-options/); socket.terminate(); assert.equal(calls, 0);
+  const browser = browserDriver({ url, secret, browserRoot: join(directory, 'browser') }); t.after(() => { if (browser.child.exitCode === null) process.kill(-browser.child.pid!, 'SIGTERM'); }); const attached = await browser.next(); assert.equal(attached.stage, 'attach-tui');
+  const tui = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), { executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-first'), url, secret, version, chat: attached.chat, workspace: join(directory, 'pilot/workspace') }); t.after(() => tui.child.kill('SIGTERM')); assert.equal((await tui.next()).stage, 'tui-ready'); assert.equal(calls, 1);
+  browser.child.stdin.write('{}\n'); assert.equal((await browser.next()).stage, 'disconnected'); release?.(); browser.child.stdin.write('{}\n'); assert.equal((await tui.next()).tui, true); await tui.done();
+  assert.equal((await browser.next()).stage, 'restart'); assert.equal(calls, 1); await stop(backend.child); backend = launch(join(installation, 'nanobot'), profile, directory, port); const restarted = await backend.ready;
+  assert.notEqual((restarted.terminal as ConfigObject).gatewayId, (ready.terminal as ConfigObject).gatewayId); assert.equal((await fetch(url + '/api/settings', { headers: { Authorization: 'Bearer ' + fresh.api_token } })).status, 401);
+  browser.child.stdin.end('{}\n'); const browserResult = await browser.next(); assert.equal(browserResult.browser, true); await browser.done();
+  const resume = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), { executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-resume'), url, secret, version, chat: attached.chat, workspace: join(directory, 'pilot/workspace') }); t.after(() => resume.child.kill('SIGTERM')); await resume.next(); assert.equal((await resume.next()).tui, true); await resume.done(); assert.equal(calls, 1);
+  const clientInstallation = join(directory, 'client-installation'); await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', clientInstallation, '--node', process.execPath]);
+  const clientPython = join(clientInstallation, 'python-env/bin/python');
+  await writeFile(join(installation, 'python/nanobot/web/dist/index.html'), 'REMOTE_EXECUTABLE_MUST_NOT_RUN');
+  const remote = driver(clientPython, fileURLToPath(new URL('./gateway-public-remote.py', import.meta.url)), { root: join(directory, 'remote-client'), port, secret }); t.after(() => remote.child.kill('SIGKILL')); const connection = await remote.next(); assert.equal(connection.stage, 'remote-ready');
+  assert.equal(await (await fetch(String(connection.url) + '/')).text(), await readFile(join(clientInstallation, 'python/nanobot/web/dist/index.html'), 'utf8'));
+  const remoteBoot = await (await fetch(String(connection.url) + '/webui/bootstrap', { headers: { 'X-Nanobot-Auth': String(connection.secret) } })).json(); assert.ok(remoteBoot.api_token);
+  assert.equal((await fetch(String(connection.url) + '/api/remote-instances', { headers: { Authorization: 'Bearer ' + remoteBoot.api_token } })).status, 403);
+  const remoteBrowser = browserDriver({ url: connection.url, secret: connection.secret, browserRoot: join(directory, 'remote-browser'), remote: true }); t.after(() => remoteBrowser.child.exitCode === null && process.kill(-remoteBrowser.child.pid!, 'SIGTERM')); const remoteResult = await remoteBrowser.next(); assert.equal(remoteResult.productionAssets, true); await remoteBrowser.done(); assert.equal(calls, 2);
+  const remoteTui = driver(clientPython, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), { executable: join(clientInstallation, 'nanobot-tui'), root: join(directory, 'remote-tui'), url: connection.url, secret: connection.secret, version, chat: remoteResult.chat, workspace: join(directory, 'pilot/workspace') }); t.after(() => remoteTui.child.kill('SIGTERM')); await remoteTui.next(); assert.equal((await remoteTui.next()).tui, true); await remoteTui.done(); assert.equal(calls, 2);
+  remote.child.stdin.end('{}\n'); await remote.done(); await stop(backend.child);
+  await rm(directory, { recursive: true, force: true });
+  t.diagnostic('Real installed public production Chrome and compiled TUI, two clients/one execution, missed-stream recovery, real Node restart and old credential/identity rejection; real unprivileged synthetic SSH/profile/data proxy with local installed executable assets and both clients, remote credential-manager refusal, no internal WebUI bridge');
 });

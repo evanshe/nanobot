@@ -7,7 +7,7 @@ import type { GatewayMutations } from './mutations.ts';
 import type { GatewayTemporaryChats } from './temporary.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import { GatewayReadError } from './reads.ts';
-/** Internal authenticated composition only; deliberately absent from public socket admission. */
+/** Authenticated WebUI owner, admitted publicly only by the verified installed pilot. */
 export class GatewayWebUI {
   readonly #transcription?: GatewayTranscription; readonly #localAttachments?: GatewayLocalAttachments; readonly #previews?: GatewayFilePreviews; readonly #chat: GatewayChat; readonly #temporary: GatewayTemporaryChats; readonly #mutations: GatewayMutations;
   readonly #connections = new Set<ChatPeer>();
