@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { RuntimeAdmission } from '../src/bus/admission.ts';
 import type { ConfigObject } from '../src/config/decoder.ts';
+import { GatewayAutomations } from '../src/gateway/automations.ts';
+import { openSessionStore } from '../src/session/open.ts';
 import { AutomationStorage } from '../src/gateway/automation-storage.ts';
 import { GatewayCron } from '../src/gateway/cron.ts';
 import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
@@ -44,9 +46,13 @@ test('private cron preserves timing and recovers ambiguous and completed receipt
     due_at_ms: now + 45_000, schedule: { kind: 'every', every_ms: 60_000, at_ms: null, expr: null, tz: null } };
   let cron = create();
   try {
-    await store.write(settings, { version: 1, jobs: [job] });
+    await store.write(settings, { version: 1, jobs: [job, { ...job, id: 'unsupported-timestamp', state: { nextRunAtMs: Number.MAX_SAFE_INTEGER + 1 } }] });
     await cron.start();
     assert.equal(await store.transaction(async ([job]) => job.state.next_run_at_ms), now + 45_000);
+    const invalid = await store.cronTransaction(async jobs => jobs[1]);
+    assert.equal(invalid.enabled, false);
+    assert.equal(invalid.state.next_run_at_ms, null);
+    assert.match(String(invalid.state.last_error), /unsupported timestamp/);
     await cron.close();
 
     await store.write(claimPath, claim);
@@ -101,11 +107,45 @@ test('a transient terminal audit write failure retries publication without a mod
   } finally { await cron.close(); await files.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test('Cron authoring, enabling, and rebind validate before publishing state', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nanobot-cron-validation-'));
+  const config = join(root, 'config'), workspace = join(root, 'work');
+  const sessions = await openSessionStore({ workspace, sessionsRoot: join(root, 'state') });
+  const now = Date.now();
+  const files = new AutomationStorage(config, workspace, async () => {});
+  const owner = new GatewayAutomations({ configRoot: config, workspaceRoot: workspace, authorize: async () => {},
+    sessions: sessions.state, defaults: { defaultWorkspace: workspace, defaultRestrictToWorkspace: true },
+    cron: { admission: new RuntimeAdmission(), submit: async () => { throw new Error('fixture must not run'); } } });
+  try {
+    const original = await sessions.state.get(key);
+    await sessions.state.getWithInitialMetadata('websocket:other', { title: 'Other' });
+    const oversized = 'x'.repeat(32_001);
+    const interval = { kind: 'every' as const, every_ms: 9_007_199_254_740_000, at_ms: null, expr: null, tz: null };
+    await assert.rejects(owner.createCron({ key, generation: original.generation, name: 'too long', message: 'Synthetic', schedule: interval }), /supported date range/);
+    const job = baseJob(now);
+    await files.write(join(config, 'cron', 'jobs.json'), { version: 1, jobs: [
+      { ...job, enabled: false, payload: { ...(job.payload as ConfigObject), message: oversized } },
+      { ...job, id: 'long-interval', enabled: false, schedule: { kind: 'every', everyMs: interval.every_ms } },
+    ] });
+    const before = await files.readText(join(config, 'cron', 'jobs.json'));
+    await assert.rejects(owner.mutate('enable', { id: job.id }), /32,000 characters/);
+    await assert.rejects(owner.mutate('enable', { id: 'long-interval' }), /supported date range/);
+    const chats = await owner.chats(new URLSearchParams({ id: String(job.id) }));
+    const target = (chats.chats as ConfigObject[]).find(row => row.title === 'Other')!;
+    assert.ok(target);
+    await assert.rejects(owner.mutate('change_chat', { id: job.id, values: { target_id: target.id, revision: chats.revision, message: oversized } }), /32,000 characters/);
+    assert.equal(await files.readText(join(config, 'cron', 'jobs.json')), before);
+  } finally { await owner.close(); await files.close(); await sessions.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test('real chat creates a zoned cron, serializes manual and timed turns, and audits only completed session output', { timeout: 35000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-cron-live-'));
   const source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
   const target = { configRoot: join(directory, 'config'), stateRoot: join(directory, 'state'), workspaceRoot: join(directory, 'workspace') };
   for (const root of Object.values(source)) await mkdir(root);
+  const unrelated = join(target.workspaceRoot, 'triggers');
+  await mkdir(unrelated, { recursive: true });
+  await writeFile(join(unrelated, 'triggers.json'), '{unowned damaged trigger data');
   const seen: ConfigObject[] = [];
   const answer = 'Synthetic scheduled result';
   let hold = false, release: (() => void) | undefined, blocked = 0, cronCalls = 0;
@@ -168,11 +208,21 @@ test('real chat creates a zoned cron, serializes manual and timed turns, and aud
   const rows = async () => (await api('/api/webui/automations')).jobs as { id: string; schedule: ConfigObject; state: ConfigObject }[];
   try {
     await connect();
+    assert.equal(await readFile(join(unrelated, 'triggers.json'), 'utf8'), '{unowned damaged trigger data');
+    await assert.rejects(readFile(join(unrelated, '.lock')), { code: 'ENOENT' });
     send({ type: 'message', chat_id: 'cron-fixture', turn_id: 'create-fixture', content: 'Please create a synthetic reminder', webui: true, intent: 'create_automation' });
     await until(() => frames.find(frame => frame.event === 'turn_end' && frame.turn_id === 'create-fixture'), 'creation turn did not finish');
     let [created] = await rows();
     assert.equal(created.schedule.tz, 'America/Vancouver');
     assert.match(JSON.stringify(seen[0].messages), /Automations creation interface/);
+    const beforeRefusals = await readFile(join(target.configRoot, 'cron', 'jobs.json'), 'utf8');
+    const oversized = await mutate('update', 'oversized-interval', { id: created.id, values: { schedule: { kind: 'every', every_ms: 9_007_199_254_740_000 } } });
+    assert.equal(oversized.ok, false);
+    assert.match(String((oversized.error as ConfigObject).message), /supported date range/);
+    const oversizedMessage = await mutate('update', 'oversized-message', { id: created.id, values: { message: 'x'.repeat(32_001) } });
+    assert.equal(oversizedMessage.ok, false);
+    assert.equal(await readFile(join(target.configRoot, 'cron', 'jobs.json'), 'utf8'), beforeRefusals);
+
     assert.ok((seen[0].tools as ConfigObject[]).some(tool => (tool.function as ConfigObject).name === 'cron'));
     assert.doesNotMatch(JSON.stringify(await api('/api/sessions/websocket%3Acron-fixture/webui-thread')), /Automations creation interface/);
 

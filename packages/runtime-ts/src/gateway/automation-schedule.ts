@@ -25,7 +25,19 @@ export function nextAutomationCron(expression: string, timezone: string | null, 
   function nextWithYears(expr: string): number | null { if (!years) { const candidate = next(expr, now); return candidate !== null && new CronDate(candidate, zone).getFullYear() <= endYear ? candidate : null; } for (let year = start.getFullYear(); year <= endYear; year++) { if (!yearMatches(years, year)) continue; const candidate = next(expr, Math.max(now, startMonth(year, 0, zone) - 1), startMonth(year + 1, 0, zone) - 1); if (candidate !== null) return candidate; } return null; }
   if (!candidates.length) throw new Error('cron schedule has no next date'); return Math.min(...candidates);
 }
-export function nextAutomationRun(schedule: AutomationSchedule, now: number): number | null { if (schedule.kind === 'at') return schedule.at_ms && schedule.at_ms > now ? schedule.at_ms : null; if (schedule.kind === 'every') return schedule.every_ms && schedule.every_ms > 0 ? now + schedule.every_ms : null; try { return schedule.expr ? nextAutomationCron(schedule.expr, schedule.tz, now) : null; } catch { return null; } }
+export function isAutomationDeadline(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000_000;
+}
+export function nextAutomationRun(schedule: AutomationSchedule, now: number): number | null {
+  let next: number | null;
+  if (schedule.kind === 'at') next = schedule.at_ms;
+  else if (schedule.kind === 'every') next = schedule.every_ms && schedule.every_ms > 0 ? now + schedule.every_ms : null;
+  else {
+    try { next = schedule.expr ? nextAutomationCron(schedule.expr, schedule.tz, now) : null; }
+    catch { return null; }
+  }
+  return isAutomationDeadline(next) && next > now ? next : null;
+}
 /** Same ordinary WebUI schedule DTO and user-visible validation; stored schedules are decoded separately. */
 export function parseAutomationSchedule(values: ConfigObject): AutomationSchedule | string {
   if (typeof values.kind !== 'string') return 'schedule kind must be a string'; const kind = stripPythonWhitespace(values.kind), positive = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
@@ -35,4 +47,4 @@ export function parseAutomationSchedule(values: ConfigObject): AutomationSchedul
   return 'unknown schedule kind';
 }
 
-export function validateAutomationSchedule(schedule: AutomationSchedule, now: number): string | null { if (schedule.kind === 'at') return !schedule.at_ms || schedule.at_ms <= now ? 'one-time schedule must be in the future' : null; if (schedule.kind !== 'cron') return null; try { if (schedule.tz) new Intl.DateTimeFormat('en', { timeZone: schedule.tz }); } catch { return 'cron schedule timezone is invalid'; } try { nextAutomationCron(schedule.expr!, schedule.tz, now); return null; } catch { return 'cron schedule is invalid'; } }
+export function validateAutomationSchedule(schedule: AutomationSchedule, now: number): string | null { if (schedule.kind === 'at') return !isAutomationDeadline(schedule.at_ms) ? 'one-time schedule exceeds the supported date range' : schedule.at_ms <= now ? 'one-time schedule must be in the future' : null; if (schedule.kind === 'every') return nextAutomationRun(schedule, now) === null ? 'interval exceeds the supported date range' : null; try { if (schedule.tz) new Intl.DateTimeFormat('en', { timeZone: schedule.tz }); } catch { return 'cron schedule timezone is invalid'; } try { nextAutomationCron(schedule.expr!, schedule.tz, now); return null; } catch { return 'cron schedule is invalid'; } }

@@ -5,9 +5,9 @@ import type { RuntimeAdmission } from '../bus/admission.ts';
 import { AgentLoopCancellation } from '../agent/loop.ts';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
-import { boundAutomation } from './automation-models.ts';
+import { automationMessage, boundAutomation } from './automation-models.ts';
 import type { AutomationJob } from './automation-models.ts';
-import { nextAutomationRun } from './automation-schedule.ts';
+import { isAutomationDeadline, nextAutomationRun } from './automation-schedule.ts';
 import type { AutomationStorage } from './automation-storage.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 
@@ -54,7 +54,7 @@ function asAudit(raw: ConfigObject | null, claim: Claim): Audit | null {
 function validTarget(job: AutomationJob): job is AutomationJob & { payload: { session_key: string; session_generation: string; message: string } } {
   const { session_key: key, origin_channel: channel, origin_chat_id: chat, session_generation: generation, message } = job.payload;
   return boundAutomation(job) && typeof key === 'string' && websocketSessionKey(key) &&
-    channel === 'websocket' && key === 'websocket:' + chat && typeof generation === 'string' && !!generation && typeof message === 'string' && !!message.trim() && message.length <= 32_000;
+    channel === 'websocket' && key === 'websocket:' + chat && typeof generation === 'string' && !!generation && automationMessage(message);
 }
 
 export class GatewayCron {
@@ -85,18 +85,33 @@ export class GatewayCron {
   #auditPath(id: string): string { return join(this.#files.cronRoot, 'runs', id + '.json'); }
 
   async start(): Promise<void> {
-    await this.#files.transaction(async (jobs, _triggers, save) => {
-      for (const job of [...jobs]) await this.#recover(job, jobs, () => save('cron'));
+    await this.#files.cronTransaction(async (jobs, save) => {
+      for (const job of [...jobs]) await this.#recover(job, jobs, save);
       const now = this.#now();
       let changed = false;
       for (const job of jobs) {
-        if (!job.enabled || !validTarget(job)) continue;
+        if (!job.enabled) continue;
+        if (boundAutomation(job) && !automationMessage(job.payload.message)) {
+          job.enabled = false;
+          job.state.next_run_at_ms = null;
+          job.state.last_status = 'error';
+          job.state.last_error = 'Automation message must have 1 to 32,000 characters.';
+          changed = true;
+          continue;
+        }
+        if (!validTarget(job)) continue;
         const due = job.state.next_run_at_ms;
         const next = job.schedule.kind === 'every' && due !== null && due > now &&
           due - now <= (job.schedule.every_ms ?? 0) ? due : nextAutomationRun(job.schedule, now);
+        if (next === null && job.schedule.kind !== 'at') {
+          job.enabled = false;
+          job.state.last_status = 'error';
+          job.state.last_error = 'Automation schedule has no supported next run.';
+          changed = true;
+        }
         if (due !== next) { job.state.next_run_at_ms = next; changed = true; }
       }
-      if (changed) await save('cron');
+      if (changed) await save();
     });
     this.wake();
   }
@@ -117,11 +132,11 @@ export class GatewayCron {
     let delay = 2000;
     try {
       await this.#admission.waitUntilOpen(this.#abort.signal);
-      await this.#admission.withActivity(() => this.#files.transaction(async (jobs, _triggers, save) => {
+      await this.#admission.withActivity(() => this.#files.cronTransaction(async (jobs, save) => {
         for (const [id, result] of this.#unpublished) {
           this.#abort.signal.throwIfAborted();
           if (this.#active.has(id)) continue;
-          try { await this.#publish(result, jobs, () => save('cron')); this.#unpublished.delete(id); }
+          try { await this.#publish(result, jobs, save); this.#unpublished.delete(id); }
           catch { delay = 2000; }
         }
         for (const job of [...jobs]) {
@@ -130,13 +145,13 @@ export class GatewayCron {
           const due = job.state.next_run_at_ms;
           if (due === null) continue;
           if (due > this.#now()) { delay = Math.min(delay, due - this.#now()); continue; }
-          if (await this.#recover(job, jobs, () => save('cron'))) continue;
+          if (await this.#recover(job, jobs, save)) continue;
           if (await this.#generation(job.payload.session_key) !== job.payload.session_generation) {
             job.enabled = false;
             job.state.next_run_at_ms = null;
             job.state.last_status = 'error';
             job.state.last_error = 'Bound session is unavailable.';
-            await save('cron');
+            await save();
             continue;
           }
           if (this.#active.size >= 16) continue;
@@ -162,8 +177,10 @@ export class GatewayCron {
     this.#abort.signal.throwIfAborted();
     const release = this.#admission.activity();
     try {
+      const started = Math.max(this.#now(), (job.state.last_run_at_ms ?? -1) + 1);
+      if (!isAutomationDeadline(started)) throw new GatewayReadError(409, 'automation run timestamp exceeds the supported date range');
       const claim: Claim = { run_id: runId, job_id: job.id, session_key: job.payload.session_key,
-        started_at_ms: Math.max(this.#now(), (job.state.last_run_at_ms ?? -1) + 1),
+        started_at_ms: started,
         due_at_ms: job.state.next_run_at_ms, schedule: { ...job.schedule } };
       const prompt = this.#render(job.payload.message);
       const generation = job.payload.session_generation;
@@ -192,7 +209,7 @@ export class GatewayCron {
           unavailable ? 'Bound session is unavailable.' : error instanceof AutomationTurnFailure ? error.message : 'Automation turn failed.' };
     }
     const result = { claim, base, audit };
-    try { await this.#files.transaction((jobs, _triggers, save) => this.#publish(result, jobs, () => save('cron'))); }
+    try { await this.#files.cronTransaction((jobs, save) => this.#publish(result, jobs, save)); }
     catch (error) { this.#unpublished.set(claim.job_id, result); throw error; }
   }
 
@@ -234,7 +251,10 @@ export class GatewayCron {
       if (job.schedule.kind === 'at') {
         if (job.delete_after_run) jobs.splice(jobs.indexOf(job), 1);
         else { job.enabled = false; state.next_run_at_ms = null; }
-      } else state.next_run_at_ms = nextAutomationRun(job.schedule, audit.completed_at_ms);
+      } else {
+        state.next_run_at_ms = nextAutomationRun(job.schedule, audit.completed_at_ms);
+        if (state.next_run_at_ms === null) job.enabled = false;
+      }
     }
     await save();
   }

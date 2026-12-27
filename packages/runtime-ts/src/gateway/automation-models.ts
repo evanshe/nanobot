@@ -2,10 +2,16 @@ import { automationJson } from './automation-json.ts';
 import { createHash } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
+import { isAutomationDeadline } from './automation-schedule.ts';
 import type { AutomationSchedule } from './automation-schedule.ts';
+import { stripPythonWhitespace } from '../python-text.ts';
 export function automationSessionGeneration(header: { generation: string; metadata: ConfigObject; policy: { persist: boolean } } | null): string | null {
   return header?.policy.persist && !header.metadata._webui_preset_draft &&
     (header.metadata.session_type === undefined || header.metadata.session_type === 'conversation') ? header.generation : null;
+}
+
+export function automationMessage(value: Json | undefined): value is string {
+  return typeof value === 'string' && value.length <= 32_000 && Boolean(stripPythonWhitespace(value));
 }
 
 export type AutomationRun = { run_at_ms: number; status: Json; duration_ms: number; error: Json; run_id: string | null; session_key: Json };
@@ -23,7 +29,28 @@ export function decodeAutomationJob(raw: ConfigObject): AutomationJob {
   const p: ConfigObject = { kind: payload.kind ?? 'agent_turn', message: payload.message ?? '', deliver: payload.deliver ?? false, channel: payload.channel ?? null, to: payload.to ?? null, channel_meta: obj(get(payload, 'channelMeta', 'channel_meta', {})), session_key: get(payload, 'sessionKey', 'session_key'), origin_channel: get(payload, 'originChannel', 'origin_channel'), origin_chat_id: get(payload, 'originChatId', 'origin_chat_id'), origin_metadata: obj(get(payload, 'originMetadata', 'origin_metadata', {})), binding_version: integer(get(payload, 'bindingVersion', 'binding_version', 0)) };
   const generation = get(payload, 'sessionGeneration', 'session_generation');
   if (typeof generation === 'string' && generation) p.session_generation = generation;
-  return { id: raw.id, name: raw.name, enabled: truthy(raw.enabled ?? true), schedule: { kind: schedule.kind as AutomationSchedule['kind'], at_ms: integer(get(schedule, 'atMs', 'at_ms'), null), every_ms: integer(get(schedule, 'everyMs', 'every_ms'), null), expr: schedule.expr as string ?? null, tz: schedule.tz as string ?? null }, payload: p, state: { next_run_at_ms: integer(get(state, 'nextRunAtMs', 'next_run_at_ms'), null), last_run_at_ms: integer(get(state, 'lastRunAtMs', 'last_run_at_ms'), null), last_status: get(state, 'lastStatus', 'last_status'), last_error: get(state, 'lastError', 'last_error'), run_history: history(get(state, 'runHistory', 'run_history', [])) }, created_at_ms: integer(get(raw, 'createdAtMs', 'created_at_ms', 0))!, updated_at_ms: integer(get(raw, 'updatedAtMs', 'updated_at_ms', 0))!, delete_after_run: truthy(get(raw, 'deleteAfterRun', 'delete_after_run', false)) };
+  let invalidDeadline = false;
+  const deadline = (value: Json): number | null => {
+    try {
+      const parsed = integer(value, null);
+      if (parsed === null || isAutomationDeadline(parsed)) return parsed;
+    } catch { /* Preserve the recoverable job with a safe disabled schedule. */ }
+    invalidDeadline = true;
+    return null;
+  };
+  const decodedSchedule: AutomationSchedule = { kind: schedule.kind as AutomationSchedule['kind'],
+    at_ms: deadline(get(schedule, 'atMs', 'at_ms')), every_ms: deadline(get(schedule, 'everyMs', 'every_ms')),
+    expr: schedule.expr as string ?? null, tz: schedule.tz as string ?? null };
+  const next = deadline(get(state, 'nextRunAtMs', 'next_run_at_ms'));
+  return {
+    id: raw.id, name: raw.name, enabled: !invalidDeadline && truthy(raw.enabled ?? true), schedule: decodedSchedule, payload: p,
+    state: { next_run_at_ms: invalidDeadline ? null : next, last_run_at_ms: integer(get(state, 'lastRunAtMs', 'last_run_at_ms'), null),
+      last_status: invalidDeadline ? 'error' : get(state, 'lastStatus', 'last_status'),
+      last_error: invalidDeadline ? 'Automation schedule contains an unsupported timestamp.' : get(state, 'lastError', 'last_error'),
+      run_history: history(get(state, 'runHistory', 'run_history', [])) },
+    created_at_ms: integer(get(raw, 'createdAtMs', 'created_at_ms', 0))!, updated_at_ms: integer(get(raw, 'updatedAtMs', 'updated_at_ms', 0))!,
+    delete_after_run: truthy(get(raw, 'deleteAfterRun', 'delete_after_run', false)),
+  };
 }
 export function decodeAutomationTrigger(raw: ConfigObject): AutomationTrigger { if (raw.id === undefined) throw new Error('invalid local trigger'); const id = text(raw.id); return { id, name: text(raw.name || id), enabled: truthy(raw.enabled ?? true), channel: text(raw.channel || ''), chat_id: text(get(raw, 'chatId', 'chat_id', '')), session_key: text(get(raw, 'sessionKey', 'session_key', '')), sender_id: text(get(raw, 'senderId', 'sender_id', 'trigger') || 'trigger'), ...(typeof get(raw, 'sessionGeneration', 'session_generation') === 'string' ? { session_generation: String(get(raw, 'sessionGeneration', 'session_generation')) } : {}), origin_metadata: obj(get(raw, 'originMetadata', 'origin_metadata', {})), created_at_ms: integer(get(raw, 'createdAtMs', 'created_at_ms', 0))!, updated_at_ms: integer(get(raw, 'updatedAtMs', 'updated_at_ms', 0))!, last_message: text(get(raw, 'lastMessage', 'last_message', '') || ''), last_run_at_ms: integer(get(raw, 'lastRunAtMs', 'last_run_at_ms'), null), last_status: get(raw, 'lastStatus', 'last_status'), last_error: get(raw, 'lastError', 'last_error'), run_history: history(get(raw, 'runHistory', 'run_history', []), true) }; }
 export function boundAutomation(job: AutomationJob): boolean { const p = job.payload; return p.kind === 'agent_turn' && typeof p.session_key === 'string' && !!p.session_key && typeof p.origin_channel === 'string' && !!p.origin_channel && typeof p.origin_chat_id === 'string' && !!p.origin_chat_id && !truthy(p.deliver) && !truthy(p.channel) && !truthy(p.to) && !truthy(p.channel_meta); }

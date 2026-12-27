@@ -201,6 +201,15 @@ def _disable_copied_cron(root: Path) -> None:
             job_state = cast(dict[str, object], state)
             job_state["nextRunAtMs"] = None
             job_state.pop("next_run_at_ms", None)
+            payload = job.get("payload")
+            if isinstance(payload, dict):
+                values = cast(dict[str, object], payload)
+                message = values.get("message")
+                if values.get("kind", "agent_turn") == "agent_turn" and (
+                    not isinstance(message, str) or not message.strip() or len(message.encode("utf-16-le")) > 64_000
+                ):
+                    job_state["lastStatus"] = "error"
+                    job_state["lastError"] = "Automation message must have 1 to 32,000 characters."
 
     jobs = root / "cron" / "jobs.json"
     if jobs.exists():

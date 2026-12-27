@@ -11,8 +11,8 @@ import type { AutomationJob, AutomationTrigger } from './automation-models.ts';
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 /** One isolated instance owns its metadata files. It never starts a scheduler or recovers damaged stores. */
 export class AutomationStorage {
-  readonly cronRoot: string; readonly triggerRoot: string; readonly #now: () => number; readonly #authorize: (path: string) => Promise<void>; #tail: Promise<unknown> = Promise.resolve();
-  constructor(configRoot: string, workspaceRoot: string, authorize: (path: string) => Promise<void>, now: () => number = Date.now, privateTriggers = false) { this.#now = now; this.cronRoot = join(configRoot, 'cron'); this.triggerRoot = privateTriggers ? join(configRoot, 'local-triggers') : join(workspaceRoot, 'triggers'); this.#authorize = authorize; }
+  readonly cronRoot: string; readonly triggerRoot: string; readonly #now: () => number; readonly #authorize: (path: string) => Promise<void>; readonly #triggerMetadata: boolean; #tail: Promise<unknown> = Promise.resolve();
+  constructor(configRoot: string, workspaceRoot: string, authorize: (path: string) => Promise<void>, now: () => number = Date.now, privateTriggers = false, triggerMetadata = true) { this.#triggerMetadata = triggerMetadata; this.#now = now; this.cronRoot = join(configRoot, 'cron'); this.triggerRoot = privateTriggers ? join(configRoot, 'local-triggers') : join(workspaceRoot, 'triggers'); this.#authorize = authorize; }
   async readText(path: string, maximum = 8 * 1024 * 1024): Promise<string | null> {
     await this.#authorize(path); let file; try { file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) { if (missing(error)) return null; throw error; }
     try { const info = await file.stat(); if (!info.isFile() || info.nlink !== 1) throw new GatewayReadError(403, 'automation state has shared or unsupported identity'); if (info.size > maximum) throw new GatewayReadError(413, 'automation state exceeds supported limit'); const bytes = Buffer.alloc(info.size + 1); let bytesRead = 0; while (bytesRead < bytes.length) { const result = await file.read(bytes, bytesRead, bytes.length - bytesRead, bytesRead); if (!result.bytesRead) break; bytesRead += result.bytesRead; } if (bytesRead === bytes.length) throw new GatewayReadError(409, 'automation state changed during the read'); return new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, bytesRead)); } finally { await file.close(); }
@@ -41,19 +41,26 @@ export class AutomationStorage {
       return operation(triggers, () => this.write(join(this.triggerRoot, 'triggers.json'), { version: 1, triggers: triggers.map(encodeAutomationTrigger) }));
     });
   }
-  /** Cross-process lock names match the Python metadata owners. */
-  transaction<T>(operation: (jobs: AutomationJob[], triggers: AutomationTrigger[], save: (kind: 'cron' | 'trigger') => Promise<void>) => Promise<T>): Promise<T> {
+  cronTransaction<T>(operation: (jobs: AutomationJob[], save: () => Promise<void>) => Promise<T>): Promise<T> {
     const task = this.#tail.catch(() => {}).then(() => this.#withLock(this.cronRoot + '.lock', async () => {
       const jobs = await this.#jobs();
-      return this.triggerTransaction((triggers, saveTrigger) => operation(jobs, triggers, async kind => {
-        if (kind === 'trigger') { await saveTrigger(); return; }
+      return operation(jobs, async () => {
         await this.write(join(this.cronRoot, 'jobs.json'), { version: 1, jobs: jobs.map(encodeAutomationJob) });
         const path = join(this.cronRoot, 'action.jsonl');
         if (await this.readText(path) !== null) { await this.#authorize(path); await atomicPrivateWrite(path, ''); }
-      }));
+      });
     }));
     this.#tail = task;
     return task;
+  }
+  /** Cross-process lock names match the Python metadata owners. */
+  transaction<T>(operation: (jobs: AutomationJob[], triggers: AutomationTrigger[], save: (kind: 'cron' | 'trigger') => Promise<void>) => Promise<T>): Promise<T> {
+    return this.cronTransaction((jobs, saveCron) => this.#triggerMetadata
+      ? this.triggerTransaction((triggers, saveTrigger) => operation(jobs, triggers, kind => kind === 'trigger' ? saveTrigger() : saveCron()))
+      : operation(jobs, [], kind => {
+        if (kind === 'trigger') throw new GatewayReadError(403, 'Local trigger storage is outside the approved scope.');
+        return saveCron();
+      }));
   }
   async deleteTriggerDeliveries(id: string): Promise<void> { for (const directory of ['inbox', 'processing', 'failed']) for (const path of await this.files(join(this.triggerRoot, directory))) { let record: ConfigObject | null; try { record = await this.readObject(path, 2 * 1024 * 1024); } catch (error) { if (error instanceof GatewayReadError && error.status === 403) throw error; continue; } const delivery = object(record?.delivery) ? record.delivery : record; if (delivery && (delivery.triggerId ?? delivery.trigger_id) === id) { await this.#authorize(path); await unlink(path); } } }
   async close(): Promise<void> { await Promise.allSettled([this.#tail]); }

@@ -134,8 +134,9 @@ def test_cron_grant_copies_metadata_without_arming_source_jobs(tmp_path: Path) -
     services.write_text(json.dumps({**registry, "cron": True}))
     cron = Path(source["configRoot"]) / "cron"
     cron.mkdir()
-    job = {"id": "synthetic", "name": "Copied reminder", "enabled": True, "schedule": {"kind": "every", "everyMs": 60_000}, "state": {"nextRunAtMs": 200_000}}
-    original = json.dumps({"version": 1, "jobs": [job]})
+    job = {"id": "synthetic", "name": "Copied reminder", "enabled": True, "payload": {"message": "Synthetic work"}, "schedule": {"kind": "every", "everyMs": 60_000}, "state": {"nextRunAtMs": 200_000}}
+    overlong = {**job, "id": "overlong", "payload": {"message": "x" * 32_001}}
+    original = json.dumps({"version": 1, "jobs": [job, overlong]})
     (cron / "jobs.json").write_text(original)
     action = {"action": "update", "params": {**job, "state": {"next_run_at_ms": 200_001}}}
     (cron / "action.jsonl").write_text(json.dumps(action) + "\n")
@@ -145,7 +146,10 @@ def test_cron_grant_copies_metadata_without_arming_source_jobs(tmp_path: Path) -
     assert "cron" not in owner["external_owners_disabled"]
     assert {"triggers", "delivery", "channels", "write_recovery"}.issubset(owner["external_owners_disabled"])
     copied = profile.parent / "config" / "cron"
-    saved_job = json.loads((copied / "jobs.json").read_text())["jobs"][0]
+    saved_job, too_long = json.loads((copied / "jobs.json").read_text())["jobs"]
+    assert too_long["enabled"] is False
+    assert too_long["state"]["lastStatus"] == "error"
+    assert len(too_long["payload"]["message"]) == 32_001
     saved_action = json.loads((copied / "action.jsonl").read_text())["params"]
     for item in (saved_job, saved_action):
         assert item["enabled"] is False
