@@ -171,3 +171,127 @@ test('Mattermost routes a group thread through WebSocket ingress, streaming and 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('all bundled external channel SDK boundaries execute a TypeScript turn and deliver back to their own adapter', { timeout: 100000 }, async () => {
+  const { chmod, readFile, writeFile } = await import('node:fs/promises');
+  const root = await mkdtemp(join(tmpdir(), 'nanobot-ts-channel-adapters-'));
+  const platform = ['dingtalk', 'discord', 'email', 'feishu', 'linear', 'matrix', 'mattermost', 'mochat', 'msteams', 'napcat', 'qq', 'signal', 'slack', 'telegram', 'wecom', 'weixin', 'whatsapp', 'whatsapp_agent'];
+  const expected = [...platform, 'feishu.second'], inputs = new Map(expected.map((channel, index) => [channel, [{ id: index + 1, content: 'Synthetic channel ' + channel, sender: 42 }]]));
+  for (const channel of ['telegram', 'discord', 'feishu', 'feishu.second']) inputs.get(channel)!.unshift({ id: 100, content: 'Permission must reject this sender', sender: 43 });
+  const deliveries = new Map<string, { destination: string; text: string; metadata: unknown }>();
+  const requests = new Set<string>();
+  const server = createServer(async (request, response) => {
+    const path = new URL(request.url ?? '/', 'http://127.0.0.1');
+    response.setHeader('Content-Type', 'application/json');
+    if (path.pathname === '/sdk/inbound') return response.end(JSON.stringify(inputs.get(path.searchParams.get('channel') ?? '')?.shift() ?? null));
+    let body = '';
+    for await (const part of request) body += part;
+    const value = JSON.parse(body);
+    if (path.pathname === '/sdk/outbound') {
+      if (value.text.includes('Model receipt')) deliveries.set(value.channel, value);
+      return response.end('{}');
+    }
+    if (path.pathname === '/api/claw/sessions/send') {
+      assert.equal(request.headers['x-claw-token'], 'SYNTHETIC_MOCHAT_TOKEN');
+      if (value.content.includes('Model receipt')) deliveries.set('mochat', { destination: value.sessionId, text: value.content, metadata: {} });
+      return response.end('{"code":200,"data":{}}');
+    }
+    if (path.pathname === '/api/claw/sessions/watch') {
+      assert.equal(request.headers['x-claw-token'], 'SYNTHETIC_MOCHAT_TOKEN');
+      await delay(100);
+      const input = !socketSubscribed && Number(value.cursor) > 0 ? inputs.get('mochat')!.shift() : undefined;
+      return response.end(JSON.stringify({ sessionId: 'session_fixture', cursor: input ? 2 : Math.max(1, Number(value.cursor)), events: input ? [
+        { type: 'message.add', seq: 2, payload: { author: 'fixture-user', content: input.content, messageId: String(input.id) } },
+      ] : [] }));
+    }
+    assert.match(path.pathname, /^\/model/);
+    const user = value.messages.filter((item: { role: string }) => item.role === 'user').at(-1);
+    const marker = /Synthetic channel ([a-z._]+)/.exec(String(user?.content));
+    assert.ok(marker, JSON.stringify(user));
+    requests.add(marker[1]);
+    const content = 'Model receipt ' + marker[1];
+    if (value.stream) {
+      response.setHeader('Content-Type', 'text/event-stream');
+      return response.end('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+    }
+    response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+  });
+  let socketSubscribed = false;
+  const engine = new WebSocketServer({ server, path: '/socket.io/' });
+  engine.on('connection', socket => {
+    socket.send('0' + JSON.stringify({ sid: 'local-engine-id', upgrades: [], pingInterval: 25000, pingTimeout: 10000, maxPayload: 1000000 }));
+    socket.on('message', bytes => {
+      const packet = bytes.toString();
+      if (packet.startsWith('40')) {
+        assert.deepEqual(JSON.parse(packet.slice(2)), { token: 'SYNTHETIC_MOCHAT_TOKEN' });
+        socket.send('40{"sid":"local-session-id"}');
+        return;
+      }
+      const ack = /^42(\d+)(\[.+\])$/.exec(packet);
+      if (!ack) return;
+      const [method, options] = JSON.parse(ack[2]);
+      assert.equal(method, 'com.claw.im.subscribeSessions');
+      assert.deepEqual(options.sessionIds, ['session_fixture']);
+      socketSubscribed = true;
+      socket.send('43' + ack[1] + JSON.stringify([{ result: true, data: [{ sessionId: 'session_fixture', cursor: 1, events: [] }] }]));
+      void (async () => {
+        const cursor = join(root, 'target/config/mochat/session_cursors.json');
+        for (let attempt = 0; attempt < 150 && socket.readyState === 1; attempt++) {
+          const saved = await readFile(cursor, 'utf8').then(text => JSON.parse(text), () => null);
+          if (saved?.cursors?.session_fixture === 1) {
+            const input = inputs.get('mochat')!.shift();
+            if (input) socket.send('42' + JSON.stringify(['claw.session.events', { sessionId: 'session_fixture', cursor: 2, events: [
+              { type: 'message.add', seq: 2, payload: { author: 'fixture-user', content: input.content, messageId: String(input.id) } },
+            ] }]));
+            break;
+          }
+          await delay(50);
+        }
+      })().catch(() => socket.terminate());
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const origin = `http://127.0.0.1:${address.port}`, python = join(root, 'python-fixture');
+  const binary = fileURLToPath(new URL('../../../.venv/bin/python', import.meta.url));
+  const script = fileURLToPath(new URL('./gateway-channel-adapters-fixture.py', import.meta.url));
+  await writeFile(python, `#!/bin/sh\nshift 3\nexec "${binary}" -IB "${script}" "${origin}" "$@"\n`);
+  await chmod(python, 0o700);
+  const roots = (which: string) => ({ configRoot: join(root, which, 'config'), stateRoot: join(root, which, 'state'), workspaceRoot: join(root, which, 'workspace') });
+  const grants = Object.fromEntries(platform.map(channel => [channel, { enabled: true, allowFrom: ['*'], sendProgress: false, sendToolHints: false, showReasoning: false, streaming: false }]));
+  Object.assign(grants.mochat, { baseUrl: origin, socketDisableMsgpack: true, clawToken: 'SYNTHETIC_MOCHAT_TOKEN', sessions: ['session_fixture'] });
+  Object.assign(grants.linear, { host: '127.0.0.1' });
+  Object.assign(grants.msteams, { host: '127.0.0.1' });
+  Object.assign(grants.discord, { allowFrom: ['42'], groupPolicy: 'open' });
+  Object.assign(grants.telegram, { allowFrom: ['42'], richMessages: false, replyToMessage: true });
+  Object.assign(grants.feishu, { allowFrom: ['ou_synthetic'], groupPolicy: 'open', topicIsolation: true, replyToMessage: true, instances: [
+    { id: 'default', appId: 'cli_synthetic_first', appSecret: 'synthetic-first' },
+    { id: 'second', appId: 'cli_synthetic_second', appSecret: 'synthetic-second' },
+  ] });
+  const runtime = await startIsolatedDevelopmentGateway({
+    enabled: true, source: roots('source'), target: roots('target'), secret: 'sdk-fixture-secret',
+    version: 'channel-sdk-test', providerBase: origin + '/model', model: 'channel-sdk-model',
+    channelFixture: { python, grants, adapterBoundary: true },
+  });
+  try {
+    for (let attempt = 0; attempt < 850 && deliveries.size !== expected.length; attempt++) await delay(50);
+    assert.deepEqual([...deliveries.keys()].sort(), expected.sort());
+    assert.deepEqual([...requests].sort(), expected);
+    for (const [channel, delivery] of deliveries) assert.match(delivery.text, new RegExp('Model receipt ' + channel.replace('.', '\\.')));
+    assert.equal(deliveries.get('telegram')?.destination, '42');
+    assert.equal(deliveries.get('discord')?.destination, '456');
+    assert.equal(deliveries.get('mochat')?.destination, 'session_fixture');
+    assert.equal(socketSubscribed, true);
+    assert.equal(deliveries.get('feishu')?.destination, 'om_4');
+    assert.equal(deliveries.get('feishu.second')?.destination, 'om_19');
+  } finally {
+    await runtime.close();
+    for (const socket of engine.clients) socket.terminate();
+    await new Promise<void>(resolve => engine.close(() => resolve()));
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});

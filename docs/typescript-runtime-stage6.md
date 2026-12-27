@@ -142,7 +142,11 @@ Private service manifests can select any of the 18 bundled external channel desc
 | Signal | signal-cli SSE and HTTP JSON-RPC | Gateway loopback, allowlist and pairing, stop, restart and conversation replay |
 | NapCat | OneBot WebSocket | Installed wheel and public CLI, permission, receipt, duplicate input, authenticated status and restart replay |
 | Mattermost | Platform WebSocket and REST | Gateway loopback, group allowlist, streaming reply, REST thread address, reconnect and model context |
-| Email, Matrix, MoChat, Weixin | IMAP and SMTP, Matrix sync, Socket.IO, iLink polling | Local endpoint grants and the packaged platform runtime. Existing Python adapter fixtures exercise Email, Matrix and Weixin. |
-| DingTalk, Discord, Feishu, Linear, Teams, QQ, Slack, Telegram, WeCom, WhatsApp, WhatsApp Agent | Same-version bundled platform implementation with its installed SDK where required | Existing Python platform and SDK-boundary fixtures. These checks do not certify a live provider login. |
+| MoChat | Socket.IO events and REST | Local Engine.IO and Socket.IO subscription plus REST reply through the TypeScript gateway. |
+| Email, Matrix, Weixin | IMAP and SMTP, Matrix sync, iLink polling | TypeScript round trip using a local substitute at the authorized adapter message boundary. Existing platform fixtures cover protocol handling. |
+| Discord, Feishu, Telegram | Platform SDK boundary | Synthetic Discord and Telegram message objects and two Feishu app instances exercise the real message parser, authorization and outbound SDK calls with local delivery substitutes. |
+| DingTalk, Linear, Teams, QQ, Slack, WeCom, WhatsApp, WhatsApp Agent | Same-version bundled platform implementation with its installed SDK where required | TypeScript round trip using a local substitute at the authorized adapter message boundary. Existing platform fixtures cover protocol handling. |
 
 The same pipe forwards progress, native stream boundaries, command receipts and adapter requests to transcribe admitted local media. TypeScript uses its existing authorized transcription provider. The configured model and per-session `/model` commands apply to external conversations. The transport process keeps platform state such as sync cursors and login credentials in the isolated profile.
+
+The common local fixture checks one model request and one reply per bundled external adapter, including independent Feishu app routes for a shared platform room. Its adapter-boundary cases substitute the authorized event receiver and final send. The Telegram, Discord and Feishu cases instead drive native event parsing and replace the SDK calls that would otherwise contact the platform. The protocol fixtures use localhost and synthetic credentials throughout.

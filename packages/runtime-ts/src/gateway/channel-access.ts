@@ -43,13 +43,13 @@ function localListener(name: string, config: ConfigObject): boolean {
   return true;
 }
 
-export function channelGrants(value: unknown, synthetic: boolean): ChannelGrants {
+export function channelGrants(value: unknown, synthetic: boolean, adapterFixture = false): ChannelGrants {
   if (value === undefined) return Object.freeze({});
   if (!object(value) || Object.keys(value).length > supportedChannels.size) throw new GatewayIsolationError('Invalid explicit channel registry');
   for (const [name, config] of Object.entries(value)) {
     if (!supportedChannels.has(name) || !object(config) || typeof config.enabled !== 'boolean' || JSON.stringify(config).includes('${') || Object.keys(config).some(key => privatePath.has(key))) throw new GatewayIsolationError('Invalid explicit channel grant');
     if (!localListener(name, config) || name === 'msteams' && (config.validateInboundAuth === false || config.validate_inbound_auth === false)) throw new GatewayIsolationError('Channel listeners require local scope and authenticated ingress');
-    if (synthetic && config.enabled && !syntheticChannel(name, config)) throw new GatewayIsolationError('Synthetic channels require explicit local fixtures');
+    if (synthetic && !adapterFixture && config.enabled && !syntheticChannel(name, config)) throw new GatewayIsolationError('Synthetic channels require explicit local fixtures');
   }
   return Object.freeze(structuredClone(value) as Record<string, ConfigObject>);
 }
