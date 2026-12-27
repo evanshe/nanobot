@@ -81,7 +81,8 @@ export async function sessionModelHistory(session: SessionRecord, options: Agent
     const entry: ConfigObject = { role: message.role, content: structuredClone(content) };
     if (includeContext && Object.hasOwn(message, 'input_id') && !hiddenHistory(message)) entry._meta = { input_id: message.input_id };
     if (includeContext && object(message._hidden_history) && message._hidden_history.kind === 'internal_continuation') entry._hidden_history = { kind: 'internal_continuation' };
-    for (const key of ['tool_calls', 'tool_call_id', 'name', 'reasoning_content', 'thinking_blocks']) if (Object.hasOwn(message, key)) entry[key] = structuredClone(message[key]);
+    for (const key of ['tool_calls', 'tool_call_id', 'name', 'reasoning_content']) if (Object.hasOwn(message, key)) entry[key] = structuredClone(message[key]);
+    if (view === 'model' && Object.hasOwn(message, 'thinking_blocks')) entry.thinking_blocks = structuredClone(message.thinking_blocks);
     result.push(entry);
   }
   let selected = result;

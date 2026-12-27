@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isHostedSearch } from '../provider/responses.ts';
 import type { ChatProviderOptions } from '../provider/chat.ts';
 import { ConfigLoadError, resolveConfigEnvVars, Configuration } from '../config/index.ts';
-import type { ModelPresetConfig, ProviderConfig } from '../config/index.ts';
+import type { BedrockProviderConfig, ModelPresetConfig, ProviderConfig } from '../config/index.ts';
 import { readSessionModelSelection, SessionModelSelectionError } from '../session/model-selection.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import folding from './casefold.json' with { type: 'json' };
@@ -15,7 +15,7 @@ export type DevelopmentTransportBinding = Readonly<{ providerBase: string; apiKe
 export type DevelopmentModelBinding = DevelopmentTransportBinding & Readonly<{ additionalBindings?: readonly DevelopmentTransportBinding[]; responses?: boolean; registered?: boolean }>;
 export const developmentTransportBindings = (binding: DevelopmentModelBinding): readonly DevelopmentTransportBinding[] => [binding, ...binding.additionalBindings ?? []];
 type ModelOptions = { metadata?: ConfigObject; hasMedia?: boolean; environment?: Readonly<Record<string, string | undefined>> };
-export type DevelopmentModelSnapshot = Readonly<{ modelName: string; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset: string | null; runtimeId: string; requestApi?: 'responses' | 'chat_completions'; responsesFallback?: boolean; responsesReplay?: 'plaintext' | 'encrypted' }>;
+export type DevelopmentModelSnapshot = Readonly<{ modelName: string; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset: string | null; runtimeId: string; requestApi?: 'responses' | 'chat_completions' | 'anthropic_messages' | 'bedrock_converse'; responsesFallback?: boolean; responsesReplay?: 'plaintext' | 'encrypted' }>;
 function resolvedEnvironment(input: Configuration, options: ModelOptions): Configuration {
   try { return resolveConfigEnvVars(input, { ...options.environment }); } catch (error) { if (error instanceof ConfigLoadError) throw new GatewayReadError(400, 'configuration environment reference is not set'); throw error; }
 }
@@ -28,15 +28,24 @@ function boundConnection(route: ResolvedRoute | null, binding: DevelopmentModelB
   const { name, connection } = route, canonical = settingsProviderSpec(name);
   if (canonical && !binding.registered && !['openai', 'custom'].includes(name)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
   const spec = canonical ? settingsConnectionSpec(canonical, connection) : settingsDynamicSpec(name, connection);
-  if (!['openai_compat', 'azure_openai'].includes(spec.backend) || spec.is_oauth || spec.is_transcription_only) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
-  const base = (connection.apiBase || (binding.registered ? spec.default_api_base : '') || '').replace(/\/+$/u, '');
+  const backends = binding.registered ? ['openai_compat', 'azure_openai', 'anthropic', 'bedrock'] : ['openai_compat', 'azure_openai'];
+  if (!backends.includes(spec.backend) || spec.is_oauth || spec.is_transcription_only) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  let defaultBase = binding.registered ? spec.default_api_base : '';
+  if (spec.backend === 'bedrock') {
+    const { region, profile } = connection as BedrockProviderConfig;
+    if (profile) throw new GatewayReadError(501, 'Bedrock host profiles are unavailable to the isolated runtime');
+    if (region && /^[a-z]{2}(?:-[a-z0-9]+){1,4}-[0-9]+$/u.test(region)) {
+      defaultBase = `https://bedrock-runtime.${region}.${region.startsWith('cn-') ? 'amazonaws.com.cn' : 'amazonaws.com'}`;
+    }
+  }
+  const base = (connection.apiBase || defaultBase || '').replace(/\/+$/u, '');
   const key = binding.registered ? connection.apiKey || '' : connection.apiKey;
   const index = developmentTransportBindings(binding).findIndex(transport => base === transport.providerBase.replace(/\/+$/u, '') && key === transport.apiKey);
   if (index < 0) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
   const api = connection.api;
   if (!binding.responses && !binding.registered && api && (!api.supportedApis.includes('chat_completions') || api.preferredApi !== null && api.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
   if (connection.useProxy || !binding.registered && (connection.thinkingStyle || hasOverrides(connection))) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
-  if (binding.registered && !connection.apiKey && (spec.backend === 'azure_openai' || !(name === 'openai' || spec.is_direct || spec.is_local))) throw new GatewayReadError(400, `No API key configured for provider '${name}'.`);
+  if (binding.registered && !connection.apiKey && (['azure_openai', 'bedrock'].includes(spec.backend) || !(name === 'openai' || spec.is_direct || spec.is_local))) throw new GatewayReadError(400, `No API key configured for provider '${name}'.`);
   return { index, spec, base };
 }
 
@@ -74,6 +83,7 @@ function snapshotResolved(config: Configuration, binding: DevelopmentModelBindin
   const route = resolveSettingsModelRoute(config, preset), approved = boundConnection(route, binding);
   if (!binding.registered && route!.name !== 'openai' && preset.model.includes('/') && preset.model.split('/')[0].replaceAll('-', '_').toLowerCase() === route!.name.replaceAll('-', '_').toLowerCase()) throw new GatewayReadError(501, 'custom provider model prefixes are not implemented');
   for (const value of [preset.api]) if (!binding.responses && !binding.registered && value && (!value.supportedApis.includes('chat_completions') || value.preferredApi !== null && value.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  if (approved.spec.backend === 'bedrock' && (preset.extraHeaders && Object.keys(preset.extraHeaders).length || preset.extraQuery && Object.keys(preset.extraQuery).length)) throw new GatewayReadError(400, 'Bedrock model presets support only body overrides');
   if (preset.codexFastMode !== null || (!binding.registered || approved.spec.backend === 'azure_openai') && hasOverrides(preset)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
   if (!preset.model || stripPythonWhitespace(preset.model) !== preset.model || [...preset.model].length > 256 || /[\x00-\x1f\x7f]/.test(preset.model)) throw new GatewayReadError(400, 'invalid development model name');
   if (options.hasMedia && !preset.supportsImages) throw new GatewayReadError(501, 'selected development model does not support images and image fallback is not implemented');
@@ -82,7 +92,7 @@ function snapshotResolved(config: Configuration, binding: DevelopmentModelBindin
   const effective = requestOverrides(route!, approved, preset);
   const protocol = binding.responses || binding.registered ? requestProtocol(route!, approved.spec, effective, preset, effort) : {};
   const result = { ...protocol, modelName: preset.model, maxTokens: preset.maxTokens, temperature: preset.temperature, contextWindowTokens: preset.contextWindowTokens, ...(effort === null ? {} : { reasoningEffort: effort }), modelPreset: selected ? selected.name || null : local.basePreset === null ? defaults.modelPreset : name };
-  const wire = wirePlan(route!, approved, effective, protocol, binding);
+  const wire = wirePlan(route!, approved, effective, protocol, binding, preset.model);
   const runtimeId = 'typescript-development:' + JSON.stringify({ ...result, provider: route!.name, transport: approved.index, ...(wire.key ? { adapter: wire.key } : {}) });
   return { snapshot: Object.freeze({ ...result, runtimeId }), wire };
 }
@@ -122,14 +132,28 @@ function requestProtocol(route: ResolvedRoute, spec: RouteBinding['spec'], conne
   const hosted = Array.isArray(connection.extraBody?.tools) && connection.extraBody.tools.some(isHostedSearch) &&
     supported.includes('responses') && (automatic === 'responses' || Boolean(declared));
   const api = hosted ? 'responses' : declared?.preferredApi ?? (supported.includes(automatic) ? automatic : supported[0]);
-  if (api !== 'responses' && api !== 'chat_completions') throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  if (api !== 'responses' && api !== 'chat_completions' && api !== 'anthropic_messages' && api !== 'bedrock_converse') throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
   const replay = spec.backend === 'azure_openai' ? 'encrypted' : spec.responses?.reasoning_replay;
   return { requestApi: api, ...(api === 'responses' ? { responsesFallback: !hosted && supported.includes('chat_completions') && (Boolean(declared) || spec.responses?.allows_chat_fallback !== false), responsesReplay: replay === 'none' ? undefined : replay } : {}) };
 }
 
-function wirePlan(route: ResolvedRoute, approved: RouteBinding, connection: ProviderConfig, protocol: Pick<DevelopmentModelSnapshot, 'requestApi' | 'responsesFallback' | 'responsesReplay'>, binding: DevelopmentModelBinding): WirePlan {
+function wirePlan(route: ResolvedRoute, approved: RouteBinding, connection: ProviderConfig, protocol: Pick<DevelopmentModelSnapshot, 'requestApi' | 'responsesFallback' | 'responsesReplay'>, binding: DevelopmentModelBinding, model: string): WirePlan {
   if (!binding.registered && protocol.requestApi !== 'responses') return { transport: approved.index };
   const spec = approved.spec, azure = spec.backend === 'azure_openai';
+  if (protocol.requestApi === 'anthropic_messages' || protocol.requestApi === 'bedrock_converse') {
+    if (!binding.registered) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+    const native = protocol.requestApi === 'anthropic_messages' ? 'anthropic' : 'bedrock';
+    const options: ChatProviderOptions = {
+      native, apiBase: approved.base, apiKey: route.connection.apiKey || '',
+      modelPrefix: native === 'bedrock' ? ['bedrock'] : spec.backend === 'anthropic' ? ['anthropic'] : spec.strip_model_prefix || spec.strip_model_prefixes,
+      disableRedirects: true, idleTimeoutMs: 120_000, requestTimeoutMs: 120_000,
+      extraBody: connection.extraBody ? structuredClone(connection.extraBody) : undefined,
+      ...(native === 'anthropic' ? { extraHeaders: connection.extraHeaders ?? undefined, extraQuery: connection.extraQuery ?? undefined } : {}),
+    };
+    const key = createHash('sha256').update(JSON.stringify([route.name, approved.index, model, options])).digest('hex');
+    options.reasoningOwner = key;
+    return { transport: approved.index, key, options };
+  }
   const options: ChatProviderOptions = {
     apiBase: approved.base,
     apiKey: route.connection.apiKey ?? '',

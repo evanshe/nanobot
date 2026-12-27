@@ -1,3 +1,5 @@
+import { anthropicBody, consumeAnthropic, parseAnthropic } from './anthropic.ts';
+import { bedrockBody, bedrockEvents, consumeBedrock, parseBedrock } from './bedrock.ts';
 import { isLocalChatEndpoint } from './endpoint.ts';
 import { ChatTransportError, chatFailure, resolveChatIdleTimeoutMs } from './errors.ts';
 import type { ChatErrorMetadata } from './errors.ts';
@@ -15,14 +17,14 @@ export type ChatRequest = {
   messages: readonly ConfigObject[]; model?: string; max_tokens?: number; temperature?: number;
   reasoning_effort?: string; sessionKey?: string; tools?: readonly ConfigObject[]; tool_choice?: string | ConfigObject;
 };
-export type ChatResponse = Partial<ChatErrorMetadata> & { request_count?: number; is_fallback?: boolean; primary_error_kind?: string; content: string | null; reasoning_content: string | null; finish_reason: string; tool_calls: ChatToolCall[]; usage: ChatUsage | null };
+export type ChatResponse = Partial<ChatErrorMetadata> & { request_count?: number; thinking_blocks?: ConfigObject[]; is_fallback?: boolean; primary_error_kind?: string; content: string | null; reasoning_content: string | null; finish_reason: string; tool_calls: ChatToolCall[]; usage: ChatUsage | null };
 export type ChatCallbacks = { onStreamRecover?: () => void | Promise<void>; onContentDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onThinkingDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onToolCallDelta?: (delta: ChatToolDelta, signal: AbortSignal) => void | Promise<void> };
 export type ChatProviderOptions = {
   apiBase: string; apiKey?: string; defaultModel?: string; extraHeaders?: Record<string, string>;
   extraBody?: ConfigObject; extraQuery?: Record<string, string>; idleTimeoutMs?: number; requestTimeoutMs?: number;
   disableRedirects?: boolean; responses?: { fallbackToChat: boolean; reasoningReplay?: 'plaintext' | 'encrypted'; reasoningNone?: boolean };
   modelPrefix?: boolean | string[]; compatibility?: ChatCompatibility; azure?: boolean;
-  openCodeAffinity?: boolean;
+  openCodeAffinity?: boolean; native?: 'anthropic' | 'bedrock'; reasoningOwner?: string;
 
 
 };
@@ -186,9 +188,19 @@ export class OpenAIChatProvider {
     return this.#post('chat/completions', body, signal, request.sessionKey);
   }
   async #post(path: string, body: ConfigObject, signal: AbortSignal, sessionKey?: string): Promise<Response> {
-    const url = new URL(`${this.#options.apiBase.replace(/\/+$/, '')}/${path}`);
+    const base = this.#options.apiBase.replace(/\/+$/u, '');
+    const url = new URL(`${this.#options.native === 'anthropic' ? base.replace(/\/v1$/u, '') : base}/${path}`);
     for (const [key, value] of Object.entries(this.#options.extraQuery ?? {})) url.searchParams.set(key, value);
     const headers = new Headers({ 'content-type': 'application/json', authorization: `Bearer ${this.#options.apiKey || 'no-key'}`, 'x-session-affinity': this.#affinity });
+    if (this.#options.native === 'anthropic') {
+      headers.delete('authorization');
+      headers.set('x-api-key', this.#options.apiKey || 'no-key');
+      headers.set('anthropic-version', '2023-06-01');
+    }
+    if (this.#options.native === 'bedrock') {
+      headers.set('accept', path.endsWith('/converse-stream') ? 'application/vnd.amazon.eventstream' : 'application/json');
+      headers.delete('x-session-affinity');
+    }
     if (this.#options.openCodeAffinity) headers.set('x-opencode-session', sessionKey ? createHash('sha256').update(sessionKey).digest('hex') : this.#affinity);
     for (const [name, value] of Object.entries(this.#options.extraHeaders ?? {})) headers.set(name, value);
     const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal, redirect: this.#options.disableRedirects || isLocalChatEndpoint(this.#options.apiBase) ? 'manual' : 'follow' });
@@ -229,6 +241,7 @@ export class OpenAIChatProvider {
     return this.#operate(controller => this.#select(request, callbacks, controller), signal);
   }
   async #select(request: ChatRequest, callbacks: ChatCallbacks | undefined, controller: AbortController): Promise<ChatResponse> {
+    if (this.#options.native) return this.#native(this.#options.native, request, callbacks, controller);
     const chat = () => callbacks ? this.#stream(request, callbacks, controller) : this.#chat(request, controller);
     const options = this.#options.responses;
     if (!options) return chat();
@@ -250,6 +263,45 @@ export class OpenAIChatProvider {
     } finally {
       if (failure) failure.probing = false;
     }
+  }
+  async #native(protocol: 'anthropic' | 'bedrock', request: ChatRequest, callbacks: ChatCallbacks | undefined, controller: AbortController): Promise<ChatResponse> {
+    const model = this.#model(request), owner = this.#options.reasoningOwner, extra = this.#options.extraBody ?? {};
+    const timeout = callbacks ? this.#options.idleTimeoutMs ?? resolveChatIdleTimeoutMs() : this.#requestTimeout();
+    if (!model || model === '.' || model === '..') throw new ChatTransportError('Invalid native model identifier', { kind: 'invalid_request', shouldRetry: false });
+    const path = protocol === 'anthropic' ? 'v1/messages' : `model/${encodeURIComponent(model)}/converse${callbacks ? '-stream' : ''}`;
+    const body = protocol === 'anthropic' ? { ...anthropicBody(request, model, owner), ...structuredClone(extra), stream: Boolean(callbacks) } : bedrockBody(request, model, extra, owner);
+    let response: Response;
+    try { response = await this.#step(this.#post(path, body, controller.signal), controller, timeout); }
+    catch (error) {
+      if (!callbacks && protocol === 'anthropic' && error instanceof ChatTransportError && error.status === 400 && /streaming is required/iu.test(error.message)) {
+        const result = await this.#native(protocol, request, {}, controller);
+        return { ...result, request_count: 2, usage: result.usage ? { ...result.usage, request_count: 2 } : null };
+      }
+      throw error;
+    }
+    if (!callbacks) {
+      const payload: unknown = await this.#step(response.json(), controller, timeout);
+      if (!object(payload)) throw new TypeError('Native provider response must be an object');
+      return protocol === 'anthropic' ? parseAnthropic(payload, owner) : parseBedrock(payload, owner);
+    }
+    if (!response.body) throw new ChatTransportError('Native provider stream has no body', { kind: 'connection' });
+    const iterator = protocol === 'anthropic' ? sseJson(response.body, true) : bedrockEvents(response.body);
+    const transport = this;
+    async function* events() {
+      while (true) {
+        const event = await transport.#step(iterator.next(), controller, timeout);
+        if (event.done) return;
+        yield event.value;
+      }
+    }
+    const consumer = protocol === 'anthropic' ? consumeAnthropic : consumeBedrock;
+    try {
+      return await consumer(events(), {
+        content: text => this.#emit(callbacks.onContentDelta, text, controller),
+        reasoning: text => this.#emit(callbacks.onThinkingDelta, text, controller),
+        tool: delta => this.#emit(callbacks.onToolCallDelta, delta, controller),
+      }, owner);
+    } finally { await iterator.return(undefined); }
   }
   async #responses(request: ChatRequest, model: string, options: NonNullable<ChatProviderOptions['responses']>, callbacks: ChatCallbacks | undefined, controller: AbortController): Promise<ChatResponse> {
     const timeout = callbacks ? this.#options.idleTimeoutMs ?? resolveChatIdleTimeoutMs() : this.#requestTimeout();

@@ -80,6 +80,7 @@ function assistant(content: string | null, response: ChatResponse, ids: string[]
   const value: ConfigObject = { role: 'assistant', content: content || '', _meta: { response_input_ids: ids } };
   if (calls.length) value.tool_calls = calls.map(agentToolCallMessage);
   if (response.reasoning_content !== null) value.reasoning_content = stripThink(response.reasoning_content);
+  if (response.thinking_blocks?.length) value.thinking_blocks = structuredClone(response.thinking_blocks);
   return value;
 }
 export class AgentRunner {

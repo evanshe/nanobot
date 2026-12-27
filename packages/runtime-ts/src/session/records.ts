@@ -64,6 +64,7 @@ export function equal(a: unknown, b: unknown): boolean {
 export function publicHistoryMessage(message: SessionMessage): SessionMessage {
   const cleaned = structuredClone(message), marker = cleaned._runtime_context;
   delete cleaned._runtime_context;
+  delete cleaned.thinking_blocks;
   if (!object(marker) || marker.version !== 1) return cleaned;
   const content = cleaned.content, suffix = marker.suffix;
   if (typeof content === 'string' && typeof suffix === 'string' && suffix) {

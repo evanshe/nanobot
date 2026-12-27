@@ -5,7 +5,9 @@ import os
 import sys
 from dataclasses import asdict
 
+from nanobot.providers.anthropic_provider import AnthropicProvider
 from nanobot.providers.azure_openai_provider import AzureOpenAIProvider
+from nanobot.providers.bedrock_provider import BedrockProvider
 from nanobot.providers.model_api import ModelAPICapabilities
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider, _is_local_endpoint
 from nanobot.providers.registry import find_by_name
@@ -16,9 +18,35 @@ if 'timeout_s' in request:
     os.environ['NANOBOT_OPENAI_COMPAT_TIMEOUT_S'] = str(request['timeout_s'])
 
 
+class FixtureBedrock:
+    """Return synthetic SDK events while invoking the public Source provider."""
+
+    def __init__(self):
+        self.calls = []
+
+    def converse(self, **kwargs):
+        self.calls.append(kwargs)
+        return request['bedrock_response']
+
+    def converse_stream(self, **kwargs):
+        self.calls.append(kwargs)
+        return {'stream': iter(request['bedrock_events'])}
+
+
 async def main():
     selected = request.get('provider')
-    if selected == 'azure_openai':
+    bedrock = None
+    if selected == 'anthropic':
+        provider = AnthropicProvider(
+            api_base=request['base'], api_key=request['api_key'], default_model='test-model',
+            extra_headers=request.get('headers'), extra_body=request.get('extra_body'),
+            extra_query=request.get('extra_query'),
+        )
+    elif selected == 'bedrock':
+        bedrock = FixtureBedrock()
+        provider = BedrockProvider(default_model='test-model', client=bedrock,
+                                   extra_body=request.get('extra_body'))
+    elif selected == 'azure_openai':
         provider = AzureOpenAIProvider(
             api_base=request['base'], api_key=request['api_key'], default_model='test-model',
         )
@@ -59,6 +87,10 @@ async def main():
             'tool_calls': [asdict(call) for call in result.tool_calls],
             'usage': result.usage.to_dict() if result.usage else None,
         }, 'content': content, 'thinking': thinking, 'tools': tools}
+        if selected in {'anthropic', 'bedrock'}:
+            output['thinking_blocks'] = result.thinking_blocks
+        if bedrock:
+            output['bedrock_requests'] = bedrock.calls
         if request.get('endpoint_cases'):
             output['local_endpoints'] = [_is_local_endpoint(None, base)
                                          for base in request['endpoint_cases']]
@@ -72,7 +104,9 @@ async def main():
             output['transient'] = provider.is_transient_response(result)
         print(json.dumps(output))
     finally:
-        await provider.aclose()
+        close = getattr(provider, 'aclose', None)
+        if close:
+            await close()
 
 
 asyncio.run(main())
