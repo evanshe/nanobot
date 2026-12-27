@@ -19,6 +19,7 @@ from loguru import logger
 from nanobot.bus.delivery import ChannelNotReadyError, DeliveryRejectedError
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.outbound_events import (
+    CommandResultEvent,
     ProgressEvent,
     StreamDeltaEvent,
     StreamedResponseEvent,
@@ -31,9 +32,11 @@ from nanobot.channels.manager import ChannelManager
 from nanobot.channels.registry import load_channel_plugin
 from nanobot.config.home import set_home_path
 from nanobot.config.loader import set_config_path
-from nanobot.events import AgentEvent
+from nanobot.config.network import NetworkConfig
+from nanobot.events import AgentEvent, ContextCompactionEvent
 from nanobot.pairing.events import PairingChanged
 from nanobot.pairing.store import enable_shared_process_lock
+from nanobot.utils.helpers import _write_text_atomic  # pyright: ignore[reportPrivateUsage]
 
 MAX_FRAME = 8 * 1024 * 1024
 
@@ -44,6 +47,7 @@ class ChannelPipe(MessageBus):
         self.output = output
         self.sequence = 0
         self.acks: dict[int, asyncio.Future[None]] = {}
+        self.transcripts: dict[int, asyncio.Future[str]] = {}
 
     def write(self, kind: str, **payload: Any) -> None:
         line = json.dumps({"kind": kind, **payload}, default=str, ensure_ascii=True)
@@ -56,6 +60,21 @@ class ChannelPipe(MessageBus):
         if isinstance(event, PairingChanged):
             self.write("pairing_changed")
         await super().publish(event)
+
+    async def transcribe_audio(self, file_path: str | Path) -> str:
+        if len(self.transcripts) >= 4:
+            return ""
+        self.sequence += 1
+        identifier = self.sequence
+        result = asyncio.get_running_loop().create_future()
+        self.transcripts[identifier] = result
+        try:
+            self.write("transcribe", id=identifier, path=str(file_path))
+            return await asyncio.wait_for(result, 75)
+        except TimeoutError:
+            return ""
+        finally:
+            self.transcripts.pop(identifier, None)
 
     async def publish_inbound(self, msg: InboundMessage) -> None:
         if len(self.acks) >= 128:
@@ -72,8 +91,11 @@ class ChannelPipe(MessageBus):
 
 
 async def run(output: TextIO, name: str, root: Path) -> None:
+    os.umask(0o077)
     set_home_path(root)
-    set_config_path(root / "config.json")
+    # SDK-specific credential refreshes never mutate the parent config.
+    adapter_config = root / f".channel-{name}.json"
+    set_config_path(adapter_config)
     enable_shared_process_lock()
     reader = asyncio.StreamReader(limit=MAX_FRAME)
     await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
@@ -87,13 +109,33 @@ async def run(output: TextIO, name: str, root: Path) -> None:
     plugin = load_channel_plugin(name)
     cls = plugin.load_channel_class()
     instances = channel_instance_specs(plugin, section, enabled_only=True)
+    network = NetworkConfig(proxy=first["proxy"])
+    workspace = Path(first["workspace"])
+    _write_text_atomic(
+        adapter_config,
+        json.dumps({"channels": {name: section}, "agents": {"defaults": {"workspace": str(workspace)}}}),
+    )
     bus = ChannelPipe(output)
     channels: dict[str, BaseChannel] = {}
+    failed: dict[str, str] = {}
     for instance in instances:
         runtime_name = channel_runtime_name(plugin, instance.instance_id)
-        channel = cls(instance.config, bus)
-        channel.name = runtime_name
         values = instance.config
+        options: dict[str, Any] = {}
+        if cls.uses_shared_proxy:
+            if (values.get("useProxy") or values.get("use_proxy")) and not network.proxy:
+                failed[runtime_name] = "failed"
+                continue
+            options["network"] = network
+        if name == "matrix":
+            options.update(restrict_to_workspace=True, workspace=workspace)
+        try:
+            channel = cls(values, bus, **options)
+        except Exception:
+            failed[runtime_name] = "failed"
+            continue
+        channel.name = runtime_name
+        channel.transcribe_audio = bus.transcribe_audio
         global_policy = first["policy"]
         progress, hints = channel.progress_transport_defaults() or (
             global_policy["sendProgress"], global_policy["sendToolHints"],
@@ -102,7 +144,8 @@ async def run(output: TextIO, name: str, root: Path) -> None:
         channel.send_progress = ChannelManager._resolve_bool_override(values, "send_progress", progress)  # pyright: ignore[reportPrivateUsage]
         channel.send_tool_hints = ChannelManager._resolve_bool_override(values, "send_tool_hints", hints)  # pyright: ignore[reportPrivateUsage]
         channel.show_reasoning = ChannelManager._resolve_bool_override(values, "show_reasoning", global_policy["showReasoning"])  # pyright: ignore[reportPrivateUsage]
-        channel.show_compaction_notices = ChannelManager._resolve_bool_override(values, "show_compaction_notices", global_policy["showCompactionNotices"])  # pyright: ignore[reportPrivateUsage]
+        notice = ChannelManager._resolve_bool_override(channel.config, "show_compaction_notices", global_policy["showCompactionNotices"])  # pyright: ignore[reportPrivateUsage]
+        channel.show_compaction_notices = ChannelManager._resolve_bool_override(values, "show_compaction_notices", notice)  # pyright: ignore[reportPrivateUsage]
         channel.tool_hint_max_length = first["toolHintMaxLength"]
         channels[runtime_name] = channel
 
@@ -113,8 +156,9 @@ async def run(output: TextIO, name: str, root: Path) -> None:
         previous = None
         while True:
             status = {
-                key: ("failed" if starts[key].done() else "running" if channel.is_running else "starting")
-                for key, channel in channels.items()
+                **failed,
+                **{key: ("failed" if starts[key].done() and (starts[key].cancelled() or starts[key].exception() is not None or not channel.is_running) else "running" if channel.is_running else "starting")
+                for key, channel in channels.items()},
             }
             if status != previous:
                 bus.write("status", states=status)
@@ -145,15 +189,22 @@ async def run(output: TextIO, name: str, root: Path) -> None:
                         reasoning_end=bool(raw.get("reasoningEnd")), stream_id=raw.get("streamId"),
                         tool_events=raw.get("toolEvents") or [], file_edit_events=raw.get("fileEditEvents") or [],
                     )
+                elif kind == "command_result":
+                    message["event"] = CommandResultEvent(
+                        command=raw["command"], parts=({"text": message["content"]},),
+                        outcome=raw.get("outcome"), switched_preset=raw.get("switchedPreset"),
+                    )
                 elif kind == "stream_delta":
                     message["event"] = StreamDeltaEvent(content=message["content"], stream_id=raw.get("streamId"))
                 elif kind == "stream_end":
                     message["event"] = StreamEndEvent(content=message["content"], stream_id=raw.get("streamId"), resuming=bool(raw.get("resuming")), merge_next=bool(raw.get("mergeNext")))
                 elif kind == "streamed_response":
                     message["event"] = StreamedResponseEvent()
-                elif kind == "context_compaction" and (not channel.show_compaction_notices or not raw.get("notify")):
-                    outcome = "sent"
-                    return
+                elif kind == "context_compaction":
+                    message["event"] = ContextCompactionEvent(
+                        compaction_id=raw["compactionId"], phase=raw["phase"],
+                        notify=bool(raw.get("notify")), reason=raw.get("reason"),
+                    )
             outgoing = channel.prepare_tool_events(OutboundMessage(**message))
             await ChannelManager._send_once(channel, outgoing)  # pyright: ignore[reportPrivateUsage]
             outcome = "sent"
@@ -180,6 +231,11 @@ async def run(output: TextIO, name: str, root: Path) -> None:
                         pending.set_result(None)
                     else:
                         pending.set_exception(RuntimeError("Channel ingress unavailable"))
+            elif kind == "transcribed":
+                transcript = bus.transcripts.get(frame["id"])
+                if transcript is not None and not transcript.done():
+                    value = frame.get("text")
+                    transcript.set_result(value if isinstance(value, str) else "")
             elif kind == "send":
                 if len(sends) >= 32:
                     bus.write("delivered", id=frame["id"], outcome="unavailable")

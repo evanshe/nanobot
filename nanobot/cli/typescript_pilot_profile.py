@@ -19,7 +19,9 @@ from typing import Any, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
 
 from nanobot import __version__
+from nanobot.channels.registry import discover_plugins
 from nanobot.config.network import NetworkConfig
+from nanobot.webui.session_identity import is_valid_webui_chat_id, webui_chat_id
 
 
 class ProviderBinding(TypedDict):
@@ -42,6 +44,7 @@ class PilotServices(TypedDict):
     triggers: NotRequired[bool]
     subagents: NotRequired[bool]
     channels: NotRequired[dict[str, dict[str, Any]]]
+    channelProxy: NotRequired[str]
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
@@ -50,7 +53,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -126,27 +129,78 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         if not isinstance(data["subagents"], bool):
             raise ValueError("Subagent authority must be an explicit boolean")
         result["subagents"] = data["subagents"]
+    if "channelProxy" in data:
+        value = data["channelProxy"]
+        if not isinstance(value, str) or "${" in value or not (proxy := NetworkConfig.normalize_proxy(value)):
+            raise ValueError("An explicit external channel proxy URL is required")
+        if synthetic and urlsplit(proxy).hostname not in {"127.0.0.1", "::1"}:
+            raise ValueError("Synthetic external channel proxies must use loopback")
+        result["channelProxy"] = proxy
     if "channels" in data:
         configs = data["channels"]
         if not isinstance(configs, dict):
             raise ValueError("Invalid explicit channel registry")
         channel_configs: dict[str, dict[str, Any]] = {}
+        supported = set(discover_plugins()) - {"websocket"}
         for name, section in cast(dict[str, object], configs).items():
-            if name not in {"signal"} or not isinstance(section, dict):
+            if name not in supported or not isinstance(section, dict):
                 raise ValueError("Invalid explicit channel grant")
             values = cast(dict[str, Any], section)
-            if not isinstance(values.get("enabled"), bool) or "${" in json.dumps(values):
+            if not isinstance(values.get("enabled"), bool) or "${" in json.dumps(values) or _CHANNEL_PATH_FIELDS.intersection(values):
                 raise ValueError("Invalid explicit channel grant")
-            if synthetic and name == "signal" and (
-                values.get("daemonHost") not in ("127.0.0.1", "localhost")
-                or type(values.get("daemonPort")) is not int
-                or not 1 <= values["daemonPort"] <= 65535
-                or "attachmentsDir" in values or "attachments_dir" in values
-            ):
-                raise ValueError("Synthetic Signal channels require an explicit loopback daemon")
+            if name in {"linear", "msteams"} and values.get("host") not in ("127.0.0.1", "::1"):
+                raise ValueError("Channel listeners require explicit loopback scope")
+            if name == "telegram" and values.get("webhookListenHost", values.get("webhook_listen_host", "127.0.0.1")) not in ("127.0.0.1", "::1"):
+                raise ValueError("Channel listeners require explicit loopback scope")
+            if name == "msteams" and (values.get("validateInboundAuth") is False or values.get("validate_inbound_auth") is False):
+                raise ValueError("Teams requires authenticated ingress")
+            if synthetic and values["enabled"] and not _synthetic_channel(name, values):
+                raise ValueError("Synthetic channels require explicit local fixtures")
             channel_configs[name] = values
         result["channels"] = channel_configs
     return result
+
+
+_CHANNEL_PATH_FIELDS = {"attachmentsDir", "attachments_dir", "databasePath", "database_path", "mediaDir", "media_dir", "stateDir", "state_dir"}
+
+
+def _synthetic_channel(name: str, values: dict[str, Any]) -> bool:
+    loopback = {"127.0.0.1", "::1", "localhost"}
+
+    def port(value: object) -> bool:
+        return type(value) is int and 1 <= value <= 65535
+
+    def local_url(field: str, schemes: tuple[str, ...]) -> bool:
+        value = values.get(field)
+        if not isinstance(value, str):
+            return False
+        try:
+            parsed = urlsplit(value)
+            return (parsed.scheme in schemes and parsed.hostname in loopback and port(parsed.port)
+                    and not parsed.username and not parsed.password and not parsed.fragment)
+        except ValueError:
+            return False
+
+    if name == "signal":
+        return (values.get("daemonHost") in ("127.0.0.1", "localhost") and port(values.get("daemonPort"))
+                and not {"daemon_host", "daemon_port"}.intersection(values))
+    if name == "email":
+        return (all(values.get(field) in ("127.0.0.1", "::1", "localhost") for field in ("imapHost", "smtpHost"))
+                and all(port(values.get(field)) for field in ("imapPort", "smtpPort"))
+                and not {"imap_host", "smtp_host", "imap_port", "smtp_port"}.intersection(values))
+    endpoints = {
+        "napcat": ("wsUrl", "ws_url", ("ws", "wss")),
+        "mattermost": ("serverUrl", "server_url", ("http", "https")),
+        "matrix": ("homeserver", "", ("http", "https")),
+        "mochat": ("baseUrl", "base_url", ("http", "https")),
+        "weixin": ("baseUrl", "base_url", ("http", "https")),
+    }
+    spec = endpoints.get(name)
+    if spec is None or spec[1] in values or not local_url(spec[0], spec[2]):
+        return False
+    return name != "weixin" or (local_url("cdnBaseUrl", ("http", "https"))
+                               and "cdn_base_url" not in values
+                               and isinstance(values.get("token"), str) and bool(values["token"]))
 
 
 def _service_url(value: str, *, origin_only: bool = False) -> None:
@@ -366,7 +420,7 @@ def _bind_copied_subagents(state: Path, workspace: Path, target_workspace: Path)
             metadata = json.loads(raw)
             task = metadata.get("subagent_task")
             parent = metadata.get("parent_session_key")
-            if not isinstance(task, dict) or not isinstance(parent, str) or not re.fullmatch(r"websocket:[A-Za-z0-9_:-]{1,64}", parent):
+            if not isinstance(task, dict) or not isinstance(parent, str) or not is_valid_webui_chat_id(webui_chat_id(parent)):
                 continue
             values = cast(dict[str, object], task)
             task_id, turn, created = values.get("task_id"), values.get("origin_turn_id"), values.get("created_at")

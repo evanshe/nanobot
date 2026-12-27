@@ -41,12 +41,12 @@ export class GatewaySessionCommands {
       });
     } catch (error) { if (error instanceof WorkspaceScopeError) throw new GatewayReadError(error.status, error.message); throw error; }
   }
-  async compact(session: SessionRecord, turn: string, locale: string | undefined, signal: AbortSignal): Promise<string | null> {
+  async compact(session: SessionRecord, turn: string, locale: string | undefined, signal: AbortSignal, route?: { channel: string; chatId: string; metadata: ConfigObject }): Promise<string | null> {
     if (this.#closed) throw new GatewayReadError(503, 'session commands are closing');
     session = structuredClone(session); signal.throwIfAborted();
     const hasMessages = session.messages.slice(session.lastArchived).some(message => !message._command && !(message._hidden_history && message.content === SUMMARY_CONTINUATION));
     if (!hasMessages) { const language = commandLocaleCode(locale || this.#owners.configuration.environment.LC_ALL || this.#owners.configuration.environment.LC_MESSAGES || this.#owners.configuration.environment.LANG || 'en'), translations: Readonly<Record<string, string>> = copy['compact.empty']; return translations[language] ?? translations.en; }
-    const compactionId = randomUUID().replaceAll('-', ''), transition = (phase: 'started' | 'succeeded' | 'failed' | 'cancelled') => this.#owners.bus.publishEvent({ kind: 'context_compaction', compactionId, phase, notify: true, reason: 'manual' }, 'websocket', session.key.slice('websocket:'.length), { webui_turn_id: turn });
+    const compactionId = randomUUID().replaceAll('-', ''), transition = (phase: 'started' | 'succeeded' | 'failed' | 'cancelled') => this.#owners.bus.publishEvent({ kind: 'context_compaction', compactionId, phase, notify: true, reason: 'manual' }, route?.channel ?? 'websocket', route?.chatId ?? session.key.slice('websocket:'.length), route?.metadata ?? { webui_turn_id: turn });
     await transition('started');
     try {
       const input = await this.#archiveInput(session, signal); signal.throwIfAborted();

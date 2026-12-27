@@ -521,3 +521,98 @@ test('public installed production Chrome and TUI share one execution, recover di
   await rm(directory, { recursive: true, force: true });
   t.diagnostic('Real installed public production Chrome and compiled TUI, two clients/one execution, missed-stream recovery, real Node restart and old credential/identity rejection; real unprivileged synthetic SSH/profile/data proxy with local installed executable assets and both clients, remote credential-manager refusal, no internal WebUI bridge');
 });
+
+test('installed external channel runs OneBot through the selected TypeScript gateway and retains the chat after restart', { timeout: 180000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-installed-channels-'));
+  const installation = join(directory, 'installation');
+  const source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
+  for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
+  await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, channels: { napcat: { enabled: true, wsUrl: 'ws://wrong.synthetic.invalid', accessToken: 'EXCLUDED_SOURCE_KEY' } } }));
+  const calls: ConfigObject[][] = [], deliveries: ConfigObject[] = [];
+  const server = createServer(async (request, response) => {
+    let text = '';
+    for await (const data of request) text += data;
+    const wire = JSON.parse(text);
+    calls.push(wire.messages);
+    const content = 'Installed external reply ' + calls.length;
+    if (wire.stream) {
+      response.setHeader('Content-Type', 'text/event-stream');
+      response.end('data: ' + JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+    } else {
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+    }
+  });
+  const broker = new WebSocketServer({ server, path: '/onebot' });
+  const connections: WebSocket[] = [];
+  broker.on('connection', (socket, request) => {
+    assert.equal(request.headers.authorization, 'Bearer SYNTHETIC_ONEBOT_TOKEN');
+    socket.on('message', bytes => {
+      const frame = JSON.parse(bytes.toString());
+      if (frame.action === 'get_login_info') {
+        socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { user_id: 999, nickname: 'fixture' }, echo: frame.echo }));
+        connections.push(socket);
+      } else if (frame.action === 'send_msg') {
+        deliveries.push(frame.params);
+        socket.send(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 2000 + deliveries.length }, echo: frame.echo }));
+      }
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const services = join(directory, 'services.json');
+  await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${address.port}/v1`, apiKey: 'SYNTHETIC_PROVIDER_KEY' }], httpOrigins: [], channels: { napcat: { enabled: true, wsUrl: `ws://127.0.0.1:${address.port}/onebot`, accessToken: 'SYNTHETIC_ONEBOT_TOKEN', allowFrom: ['42'] } } }), { mode: 0o600 });
+  let gateway: ReturnType<typeof launch> | undefined;
+  const waitFor = async <T>(read: () => T | undefined): Promise<T> => {
+    for (let attempt = 0; attempt < 160; attempt++) {
+      const value = read();
+      if (value !== undefined) return value;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail('Missing OneBot exchange. ' + gateway?.diagnostics());
+  };
+  const input = (socket: WebSocket, user: number, id: number, text: string) => socket.send(JSON.stringify({
+    post_type: 'message', message_type: 'private', user_id: user, self_id: 999, message_id: id, message: [{ type: 'text', data: { text } }],
+  }));
+  try {
+    await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
+    const python = join(installation, 'python-env/bin/python'), profile = join(directory, 'pilot/pilot.json'), entry = join(installation, 'nanobot');
+    await command(python, ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', join(directory, 'pilot'), '--services', services, '--model', 'installed-channel-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
+    gateway = launch(entry, profile, directory);
+    const ready = await gateway.ready, one = await waitFor(() => connections[0]);
+    input(one, 43, 101, 'Denied fixture input');
+    input(one, 42, 102, 'First installed input');
+    assert.equal((await waitFor(() => deliveries[0])).user_id, 42);
+    assert.equal(deliveries.length, 1);
+    assert.equal(calls.length, 1);
+    input(one, 42, 102, 'First installed input');
+    input(one, 42, 103, '/model');
+    const modelReceipt = await waitFor(() => deliveries[1]);
+    assert.match(JSON.stringify(modelReceipt.message), /installed-channel-model/);
+    assert.equal(calls.length, 1);
+    const config = JSON.parse(await readFile(join(directory, 'pilot/config/config.json'), 'utf8'));
+    const auth = await (await fetch(String(ready.url) + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + config.channels.websocket.tokenIssueSecret } })).json();
+    const features = await (await fetch(String(ready.url) + '/api/settings/nanobot-features', { headers: { Authorization: 'Bearer ' + auth.api_token } })).json();
+    assert.equal(features.features.find((item: ConfigObject) => item.name === 'napcat')?.running, true);
+    assert.doesNotMatch(JSON.stringify(features), /SYNTHETIC_ONEBOT_TOKEN|EXCLUDED_SOURCE_KEY/);
+    await stop(gateway.child);
+    gateway = launch(entry, profile, directory);
+    await gateway.ready;
+    const two = await waitFor(() => connections[1]);
+    input(two, 42, 104, 'Second installed input');
+    await waitFor(() => deliveries[2]);
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1].some(item => item.role === 'user' && String(item.content).includes('First installed input')));
+    assert.ok(calls[1].some(item => item.role === 'assistant' && item.content === 'Installed external reply 1'));
+  } finally {
+    if (gateway) await stop(gateway.child);
+    for (const socket of broker.clients) socket.terminate();
+    await new Promise<void>(resolve => broker.close(() => resolve()));
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+  t.diagnostic('Actual same-version installed wheel and public CLI, loopback OneBot handshake and delivery, model receipt, feature state, denied ingress, replay deduplication, persisted history');
+});

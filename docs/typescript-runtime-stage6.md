@@ -132,3 +132,17 @@ The first channel batch runs the existing Signal platform adapter against a sign
 TypeScript owns external channel process lifetime, inbound turn admission, conversation generation and SQLite history. The platform process adapts the bundled Signal SSE and JSON-RPC transport and keeps its native allowlist, pairing, typing and formatting behavior. The parent schedules ordered outbound writes by destination, tracks acknowledgements and retries only deliveries the adapter reports were never submitted. It cancels owned turns when the transport exits and stops the adapter on shutdown. Authenticated feature settings project the live adapter state. Pairing edits and platform-created requests share the private store and process lock.
 
 The loopback Signal fixture exercises a denied DM and pairing reply without a model call, an allowed DM and model response, persistent conversation history after gateway restart and cancellation of a running response through `/stop`.
+
+### Default distribution matrix and installed external transport
+
+Private service manifests can select any of the 18 bundled external channel descriptors. Each entry under `channels` is the platform's existing configuration and an explicit `enabled` boolean. Platform packages retain their documented optional SDK dependencies. The runtime loads them from the same installation and reports an unavailable adapter as failed. A distinct `channelProxy` grant authorizes shared-proxy adapters to use that proxy. Webhook listeners for Teams, Linear and Telegram stay on loopback. A local reverse proxy can publish the operator's bot endpoint using the platform's existing authentication. The isolated profile chooses its own media, database and login-state paths.
+
+| Channels | Transport in the selected installation | Verification |
+| --- | --- | --- |
+| Signal | signal-cli SSE and HTTP JSON-RPC | Gateway loopback, allowlist and pairing, stop, restart and conversation replay |
+| NapCat | OneBot WebSocket | Installed wheel and public CLI, permission, receipt, duplicate input, authenticated status and restart replay |
+| Mattermost | Platform WebSocket and REST | Gateway loopback, group allowlist, streaming reply, REST thread address, reconnect and model context |
+| Email, Matrix, MoChat, Weixin | IMAP and SMTP, Matrix sync, Socket.IO, iLink polling | Local endpoint grants and the packaged platform runtime. Existing Python adapter fixtures exercise Email, Matrix and Weixin. |
+| DingTalk, Discord, Feishu, Linear, Teams, QQ, Slack, Telegram, WeCom, WhatsApp, WhatsApp Agent | Same-version bundled platform implementation with its installed SDK where required | Existing Python platform and SDK-boundary fixtures. These checks do not certify a live provider login. |
+
+The same pipe forwards progress, native stream boundaries, command receipts and adapter requests to transcribe admitted local media. TypeScript uses its existing authorized transcription provider. The configured model and per-session `/model` commands apply to external conversations. The transport process keeps platform state such as sync cursors and login credentials in the isolated profile.

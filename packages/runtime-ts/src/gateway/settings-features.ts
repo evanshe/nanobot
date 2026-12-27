@@ -56,9 +56,22 @@ export async function settingsFeatures(config: Configuration, installation: Gate
 /** Live listener state is supplied by its owner; absent optional engines cannot appear running. */
 export function overlayFeatureRuntime(payload: ConfigObject, websocketRunning: boolean, channelState?: (name: string) => ChannelState | undefined): ConfigObject {
   const missing = 'Enabled channel has no runtime. Check gateway logs.', features = (payload.features as ConfigObject[]).map(original => {
-    if (original.type !== 'channel') return original; const row = { ...original }, enabled = truthy(row.enabled), own = row.name === 'websocket', state = !enabled ? 'stopped' : own && websocketRunning ? 'running' : channelState?.(String(row.name)) ?? 'failed';
-    if (Array.isArray(row.instances)) row.instances = row.instances.filter(object).map(instance => ({ ...instance, runtime_status: instance.enabled ? state : 'stopped', running: Boolean(instance.enabled && state === 'running'), ...(instance.enabled && state === 'failed' ? { runtime_error: instance.id === 'default' ? missing : 'Enabled channel instance has no runtime. Check gateway logs.' } : {}) }));
-    Object.assign(row, { runtime_status: state, running: state === 'running', ready: state === 'running', status: state === 'running' ? 'enabled' : state }); if (enabled && state === 'failed') row.runtime_error = missing; return row;
+    if (original.type !== 'channel') return original;
+    const row = { ...original }, enabled = truthy(row.enabled), name = String(row.name);
+    let state: ChannelState = !enabled ? 'stopped' : name === 'websocket' && websocketRunning ? 'running' : channelState?.(name) ?? 'failed';
+    if (Array.isArray(row.instances)) {
+      const live = row.instances.filter(object).map(instance => {
+        const runtime = instance.id === 'default' ? name : `${name}.${instance.id}`;
+        const instanceState = !instance.enabled ? 'stopped' : channelState?.(runtime) ?? 'failed';
+        return { ...instance, runtime_status: instanceState, running: instanceState === 'running', ...(instanceState === 'failed' ? { runtime_error: instance.id === 'default' ? missing : 'Enabled channel instance has no runtime. Check gateway logs.' } : {}) };
+      });
+      row.instances = live;
+      if (live.some(instance => instance.runtime_status === 'running')) state = 'running';
+      else if (live.some(instance => instance.runtime_status === 'starting')) state = 'starting';
+    }
+    Object.assign(row, { runtime_status: state, running: state === 'running', ready: state === 'running', status: state === 'running' ? 'enabled' : state });
+    if (enabled && state === 'failed') row.runtime_error = missing;
+    return row;
   });
   return { ...payload, features, enabled_count: features.filter(feature => feature.type === 'channel' ? feature.running === true : feature.enabled === true).length };
 }
