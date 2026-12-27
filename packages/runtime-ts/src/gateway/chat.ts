@@ -1,3 +1,5 @@
+import type { GatewaySubagents } from './subagents.ts';
+import type { SubagentOwner, SubagentStatus } from './subagent-status.ts';
 import { prepareTriggerCommand } from './trigger-command.ts';
 import type { GatewayAutomations } from './automations.ts';
 import { rejectDeferredMessage } from './message-capabilities.ts';
@@ -64,7 +66,7 @@ export class GatewayChat {
   readonly #resetControllers = new Map<string, AbortController>(); readonly #sessionCommands?: GatewaySessionCommands;
   readonly #priority = new Map<string, { chat: string; peer: ChatPeer; controller: AbortController; task?: Promise<void> }>();
   readonly #pairingCommands?: GatewayPairingCommands; readonly #statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; readonly #helpCommands?: GatewayHelpCommands; readonly #sessionAccess?: GatewaySessionAccess; readonly #modelCommands?: GatewayModelCommands; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
-  readonly #dream?: Dream; readonly #automationChat: boolean; readonly #localTriggers?: () => GatewayAutomations;
+  readonly #dream?: Dream; readonly #subagents?: GatewaySubagents; readonly #automationChat: boolean; readonly #localTriggers?: () => GatewayAutomations;
   readonly #dreamNotifications = new Map<string, { chat: string; controller: AbortController }>();
   readonly #operations = new Set<Promise<void>>(); readonly #detachPendingWork: () => void;
   readonly #retired = new WeakSet<ChatPeer>(); readonly #connections = new Set<ChatPeer>(); readonly #subscribers = new Map<string, Set<ChatPeer>>();
@@ -75,8 +77,8 @@ export class GatewayChat {
   readonly #webuiDefaultRestriction?: () => Promise<boolean>; readonly #workspaceDefaults?: WorkspaceDefaults; readonly #draftScopes = new Map<string, ConfigObject | undefined>();
   readonly #barriers = new Map<string, () => void>(); readonly #detachModelEvents: () => void;
   #closed = false;
-  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { dream?: Dream; automationChat?: boolean; localTriggers?: () => GatewayAutomations; pairingCommands?: GatewayPairingCommands; webuiDefaultRestriction?: () => Promise<boolean>; localAttachments?: GatewayLocalAttachments; sessionCommands?: GatewaySessionCommands; statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; helpCommands?: GatewayHelpCommands; sessionAccess?: GatewaySessionAccess; modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
-    this.#dream = options.dream; this.#automationChat = options.automationChat === true; this.#localTriggers = options.localTriggers; this.#pairingCommands = options.pairingCommands; this.#localAttachments = options.localAttachments; this.#sessionCommands = options.sessionCommands; this.#statusCommands = options.statusCommands; this.#helpCommands = options.helpCommands; this.#sessionAccess = options.sessionAccess; this.#modelCommands = options.modelCommands; this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
+  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { dream?: Dream; subagents?: GatewaySubagents; automationChat?: boolean; localTriggers?: () => GatewayAutomations; pairingCommands?: GatewayPairingCommands; webuiDefaultRestriction?: () => Promise<boolean>; localAttachments?: GatewayLocalAttachments; sessionCommands?: GatewaySessionCommands; statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; helpCommands?: GatewayHelpCommands; sessionAccess?: GatewaySessionAccess; modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
+    this.#dream = options.dream; this.#subagents = options.subagents; this.#automationChat = options.automationChat === true; this.#localTriggers = options.localTriggers; this.#pairingCommands = options.pairingCommands; this.#localAttachments = options.localAttachments; this.#sessionCommands = options.sessionCommands; this.#statusCommands = options.statusCommands; this.#helpCommands = options.helpCommands; this.#sessionAccess = options.sessionAccess; this.#modelCommands = options.modelCommands; this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
     this.#webuiDefaultRestriction = options.webuiDefaultRestriction; this.#workspaceDefaults = options.workspaceDefaults ? { ...options.workspaceDefaults, environment: { ...options.workspaceDefaults.environment } } : undefined;
     this.#detachPendingWork = bus.admission.registerPendingWork(() => this.#operations.size > 0);
     // This dedicated bus has one channel adapter; temporary streams share its outbound projection.
@@ -290,7 +292,7 @@ export class GatewayChat {
       const pending = this.#turnControllers.get(chat); pending?.abort(new AgentLoopCancellation('Session stopped', false));
       let dreamStopped = false;
       for (const task of this.#dreamNotifications.values()) if (task.chat === chat) { task.controller.abort(); dreamStopped = true; }
-      const count = await this.#loop.stopSession(key); await Promise.allSettled(compacts);
+      const count = await this.#loop.stopSession(key); await this.#subagents?.cancelParent(key); await Promise.allSettled(compacts);
       if (value.webui === true) peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false, ...(input?.mediaUrls.length ? { media_urls: input.mediaUrls } : {}) });
       else peer.send({ event: 'message', chat_id: chat, text: count || pending || compacts.length || dreamStopped ? 'Stopped.' : 'No active task.' }); return;
     }
@@ -407,7 +409,7 @@ export class GatewayChat {
       const compacts = [...this.#cancelCompacts(chat, new AgentLoopCancellation('Session reset', false)), ...this.#cancelInputs(chat, new AgentLoopCancellation('Session reset', false))];
       this.#turnControllers.get(chat)?.abort(new AgentLoopCancellation('Session reset', false));
       const queries = [...this.#priority.values()].filter(query => query.chat === chat); for (const query of queries) query.controller.abort(new AgentLoopCancellation('Session reset', false));
-      await this.#loop.stopSession(key, header ? { expectedGeneration: header.generation } : {}); await Promise.allSettled([this.#active.get(chat), ...compacts, ...queries.map(query => query.task)]); signal.throwIfAborted();
+      await this.#loop.stopSession(key, header ? { expectedGeneration: header.generation } : {}); await this.#subagents?.cancelParent(key); await Promise.allSettled([this.#active.get(chat), ...compacts, ...queries.map(query => query.task)]); signal.throwIfAborted();
       const session = await this.#state.read(key, signal) ?? newSession(key); if (scope) session.metadata.workspace_scope = scope.metadata();
       const input = attachments.length ? await this.#prepareChatInput(peer, chat, key, turn, content, attachments, signal, requestedScope, { authenticatedWebui, modelControl: false, sessionMentions: null, quotedContext: null }) : null;
       const display = await this.#sessionCommands!.reset(input?.session ?? session, turn, locale, signal); if (this.#media) await this.#media.revokeSession(key); else await this.#localAttachments?.revokeSession(key); this.#draftScopes.delete(chat);
@@ -554,6 +556,29 @@ export class GatewayChat {
     } catch (error) { outcome = error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed'; } finally { unsubscribe(); }
     await this.#finishStream(chat, key, turn, session.generation, stream, answer, outcome);
   }
+  notifySubagent(owner: SubagentOwner, status: SubagentStatus): void {
+    if (!this.#closed && !this.#controls.has(owner.key.slice(10)) && websocketSessionKey(owner.key)) {
+      this.#broadcast(owner.key.slice(10), { event: 'subagent_task', task: status });
+    }
+  }
+
+  async deliverSubagent(owner: SubagentOwner, status: SubagentStatus): Promise<void> {
+    const chat = owner.key.slice(10);
+    if (this.#closed || this.#controls.has(chat) || !websocketSessionKey(owner.key)) return;
+    const header = await this.#state.readHeader(owner.key);
+    if (automationSessionGeneration(header) !== owner.generation || this.#closed || this.#controls.has(chat)) return;
+    const turn = 'subagent:' + status.task_id, now = Date.now();
+    const text = 'Subagent ' + status.label + ' ' + (status.state === 'done' ? 'completed.' : 'ended (' + status.state + ').') +
+      (status.result ? '\n\n' + status.result : status.error ? '\n\n' + status.error : '');
+    const answer = { text, side_channel: true };
+    await this.#state.appendHistory(owner.key, [new HistoryFact('answer', answer, { turnId: turn, phase: 'answer', sequence: 1, createdAtMs: now }),
+      new HistoryFact('completion', { outcome: 'completed' }, { turnId: turn, phase: 'complete', sequence: 2, createdAtMs: now })], owner.generation);
+    if (this.#closed || this.#controls.has(chat) || automationSessionGeneration(await this.#state.readHeader(owner.key)) !== owner.generation) return;
+    this.#broadcast(chat, { event: 'message', turn_id: turn, turn_phase: 'answer', turn_seq: 1, ...answer });
+    this.#broadcast(chat, { event: 'turn_end', turn_id: turn, turn_phase: 'complete', turn_seq: 2, outcome: 'completed' });
+    this.#sessionUpdated(chat, 'thread');
+  }
+
   async submitAutomation(turn: AutomationTurn, parentSignal: AbortSignal): Promise<string> {
     const key = turn.key;
     if (!websocketSessionKey(key) || !turn.generation) throw new GatewayReadError(404, 'bound session is unavailable');
@@ -667,7 +692,7 @@ export class GatewayChat {
       const header = await this.#state.readHeader(key);
       if (!header) { this.#draftScopes.delete(chat); if (this.#media) await this.#media.revokeSession(key); else await this.#localAttachments?.revokeSession(key); return { deleted: false }; }
       if (!header.policy.persist || header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' || header.metadata._webui_preset_draft) throw new GatewayReadError(404, 'session not found');
-      await this.#loop.stopSession(key, { expectedGeneration: header.generation });
+      await this.#loop.stopSession(key, { expectedGeneration: header.generation }); await this.#subagents?.cancelParent(key);
       await Promise.allSettled([this.#active.get(chat), ...compacts]);
       const deleted = await this.#state.delete(key, { expectedGeneration: header.generation }); if (this.#media) await this.#media.revokeSession(key); else await this.#localAttachments?.revokeSession(key); this.#draftScopes.delete(chat); return { deleted };
     } finally { this.#controls.delete(chat); release(); }

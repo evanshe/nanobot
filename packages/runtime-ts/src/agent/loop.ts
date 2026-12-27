@@ -26,7 +26,7 @@ export type AgentRuntime = Readonly<{ runtimeId: string; modelName: string; mode
 export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean; onInputAdmitted?: () => void; automationHistory?: string };
 export type AgentLoopOptions = {
   bus: MessageBus<AgentRuntime>; state: SessionState; context: ContextBuilder; dataDirectory: string; tools: AgentTools;
-  toolsForTurn?: (session: SessionRecord, message: InboundMessage, base: AgentTools) => AgentTools;
+  toolsForTurn?: (session: SessionRecord, message: InboundMessage, base: AgentTools, runtime: AgentRuntime, scope: WorkspaceScope) => AgentTools;
   runtimeForSession: (session: SessionRecord, message: InboundMessage) => Promise<AgentRuntime>;
   maxIterations?: number; maxToolResultChars?: number; retry?: AgentRetryOptions;
   workspaceScopes?: WorkspaceScopeResolver;
@@ -249,7 +249,7 @@ export class AgentLoop {
       if (message.isUserInput) this.#workspaceScopes.persistMessageScope(draft, message);
       const runTurn = () => withWorkspaceScope(scope, async () => {
       const runtime = Object.freeze({ ...await this.#options.runtimeForSession(structuredClone(draft), message) }); signal.throwIfAborted();
-      const baseTools = this.#options.toolsForTurn?.(draft, message, this.#options.tools) ?? this.#options.tools, disabled = new Set(draft.policy.disabledTools);
+      const baseTools = this.#options.toolsForTurn?.(draft, message, this.#options.tools, runtime, scope) ?? this.#options.tools, disabled = new Set(draft.policy.disabledTools);
       const tools: AgentTools = { definitions: structuredClone(baseTools.definitions.filter(item => object(item.function) && !disabled.has(String(item.function.name)))), validate: baseTools.validate.bind(baseTools), execute: (name, args, toolSignal, activity) => baseTools.execute(name, args, toolSignal, ephemeral ? undefined : activity), concurrencySafe: baseTools.concurrencySafe?.bind(baseTools) };
       const project = scope.projectPath;
       const contextOptions: ContextOptions = { projectWorkspace: project, channel: message.channel, includeMemory: !ephemeral, hasCron: tools.definitions.some(item => object(item.function) && item.function.name === 'cron') };

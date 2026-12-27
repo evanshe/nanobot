@@ -108,6 +108,24 @@ export class SessionState {
   get(key: string, signal?: AbortSignal): Promise<SessionRecord> { return this.#get(key, {}, signal); }
   /** Initial metadata is saved in the same transaction as a newly created row. Existing rows are untouched. */
   getWithInitialMetadata(key: string, metadata: ConfigObject, signal?: AbortSignal): Promise<SessionRecord> { return this.#get(key, structuredClone(metadata), signal); }
+  createSubagent(parent: string, generation: string, key: string, metadata: ConfigObject, task: string, signal: AbortSignal): Promise<SessionRecord> {
+    return this.#submit([parent, key], async () => {
+      const child = await this.#repository.driver.write(async transaction => {
+        signal.throwIfAborted();
+        const owner = await this.#load(transaction, parent, false);
+        if (!owner?.policy.persist || owner.generation !== generation || await this.#load(transaction, key, false)) throw new SessionConflictError('Task session owner is unavailable');
+        const created = newSession(key);
+        created.policy = owner.policy;
+        created.metadata = { ...structuredClone(metadata), session_type: 'subagent', parent_session_key: parent, parent_generation: generation };
+        created.messages = [{ role: 'user', content: task, timestamp: created.createdAt }];
+        await this.#save(transaction, created);
+        return created;
+      });
+      this.#retired.delete(key);
+      this.#publish(child);
+      return this.#draft(child);
+    });
+  }
   #get(key: string, initialMetadata: ConfigObject, signal?: AbortSignal): Promise<SessionRecord> {
     return this.#submit([key], async () => {
       let value = await this.#repository.driver.read(snapshot => this.#load(snapshot, key));

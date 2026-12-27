@@ -13,6 +13,8 @@ import { GatewaySkillInstall } from './skill-install.ts';
 import { mcpCommandAvailable } from './settings-mcp-local.ts';
 import { GatewayAutomations } from './automations.ts';
 import { withCronTool } from './cron-tool.ts';
+import { GatewaySubagents } from './subagents.ts';
+import { withSubagentTool } from './subagent-tool.ts';
 import { validateReleaseMetadataOptions } from './release-metadata.ts';
 import type { GatewayReleaseMetadataOptions } from './release-metadata.ts';
 import { gatewayInstallation } from './installation.ts';
@@ -73,9 +75,9 @@ import { startGatewayHttp } from './http.ts';
 import type { GatewayHttp } from './http.ts';
 import { validateGatewayIsolation, GatewayIsolationError } from './isolation.ts';
 import type { GatewayRoots } from './isolation.ts';
-export type DevelopmentGatewayOptions = { pilot?: GatewayPilotAdmission; localResources?: Omit<GatewayLocalResourcesOptions, 'directory'>; localAssets?: GatewayLocalClientAssets; oauthMetadata?: GatewayOAuthMetadataOptions; oauthFixtures?: readonly OAuthAccess[]; dreamFixture?: boolean; cronFixture?: boolean; localTriggerFixture?: boolean; providerProxyFixture?: string; operatorListener?: { identity: unknown }; responses?: boolean; registeredProviders?: boolean; marketplace?: { testOrigin?: string; allowedOrigins?: readonly string[] }; releaseMetadata?: GatewayReleaseMetadataOptions; installation?: unknown; cliCatalog?: GatewayCliCatalogOptions; enabled: boolean; scopedFileTools?: boolean; scopedExecTools?: boolean; scopedHttpTools?: boolean; source: GatewayRoots; target: GatewayRoots; secret: string; version: string; providerBase: string; model: string; apiKey?: string; additionalProjectRoots?: readonly string[]; additionalProviders?: readonly { providerBase: string; apiKey?: string }[]; port?: number };
+export type DevelopmentGatewayOptions = { pilot?: GatewayPilotAdmission; localResources?: Omit<GatewayLocalResourcesOptions, 'directory'>; localAssets?: GatewayLocalClientAssets; oauthMetadata?: GatewayOAuthMetadataOptions; oauthFixtures?: readonly OAuthAccess[]; dreamFixture?: boolean; cronFixture?: boolean; localTriggerFixture?: boolean; subagentFixture?: boolean; providerProxyFixture?: string; operatorListener?: { identity: unknown }; responses?: boolean; registeredProviders?: boolean; marketplace?: { testOrigin?: string; allowedOrigins?: readonly string[] }; releaseMetadata?: GatewayReleaseMetadataOptions; installation?: unknown; cliCatalog?: GatewayCliCatalogOptions; enabled: boolean; scopedFileTools?: boolean; scopedExecTools?: boolean; scopedHttpTools?: boolean; source: GatewayRoots; target: GatewayRoots; secret: string; version: string; providerBase: string; model: string; apiKey?: string; additionalProjectRoots?: readonly string[]; additionalProviders?: readonly { providerBase: string; apiKey?: string }[]; port?: number };
 /** Shared isolated composition; only a verified installed admission enables public pilot authority. */
-export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewayOptions): Promise<{ gateway: GatewayHttp; roots: GatewayRoots; operatorUrl?: string; internal: { webui: GatewayWebUI; attachments: GatewayAttachments; background: GatewayBackground; dream?: Dream; maximumMessageBytes: number }; close(): Promise<void> }> {
+export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewayOptions): Promise<{ gateway: GatewayHttp; roots: GatewayRoots; operatorUrl?: string; internal: { webui: GatewayWebUI; attachments: GatewayAttachments; background: GatewayBackground; dream?: Dream; subagents?: GatewaySubagents; maximumMessageBytes: number }; close(): Promise<void> }> {
   if (options.pilot !== undefined && (!(options.pilot instanceof GatewayPilotAdmission) || options.source !== options.pilot.source || options.target !== options.pilot.target || options.localAssets !== options.pilot.assets)) throw new GatewayIsolationError('installed pilot admission identity mismatch');
   if (options.scopedHttpTools !== undefined && typeof options.scopedHttpTools !== 'boolean') throw new GatewayIsolationError('scoped HTTP tools require explicit boolean selection');
   if (options.scopedExecTools !== undefined && typeof options.scopedExecTools !== 'boolean') throw new GatewayIsolationError('scoped shell tools require explicit boolean selection');
@@ -97,6 +99,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   for (const path of new Set(Object.values(roots))) { await mkdir(path, { recursive: true, mode: 0o700 }); await chmod(path, 0o700); }
   await validateGatewayIsolation(isolation.source, roots);
   await paths.activate();
+  const subagentsAllowed = !options.pilot && options.subagentFixture === true;
   const localTriggersAllowed = options.pilot?.services.triggers === true || !options.pilot && options.localTriggerFixture === true;
   const cronAllowed = options.pilot?.services.cron === true || !options.pilot && options.cronFixture === true;
   const dreamAllowed = options.pilot?.services.dream === true || !options.pilot && options.dreamFixture === true;
@@ -128,9 +131,17 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     : tool) : []);
   if (scopedShell) tools.register(scopedShell);
   if (options.scopedHttpTools && config.data.tools.web.enable) tools.register(createHttpTool({ policy: new OutboundNetworkPolicy({ allowedCidrs: config.data.tools.ssrfWhitelist, ...(options.pilot ? { allowedOrigins: options.pilot.services.httpOrigins } : {}) }), ...(config.data.tools.web.userAgent ? { headers: { 'User-Agent': config.data.tools.web.userAgent } } : {}) }));
-  const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory: join(roots.configRoot, 'runtime-data'), workspaceScopes: new WorkspaceScopeResolver(defaults), tools, toolsForTurn: (session, message, base) =>
-    automations?.cronSupported && session.policy.persist && message.channel === 'websocket' && !message.metadata._automation_turn
-      ? withCronTool(base, automations, session.key, session.generation, config.data.agents.defaults.timezone) : base,
+  const dataDirectory = join(roots.configRoot, 'runtime-data');
+  const subagents = subagentsAllowed ? new GatewaySubagents({ sessions: store.state, admission: bus.admission, context, dataDirectory,
+    concurrency: Math.min(128, config.data.agents.defaults.maxConcurrentSubagents), maxIterations: config.data.agents.defaults.maxToolIterations,
+    maxResultChars: config.data.agents.defaults.maxToolResultChars, changed: (owner, status) => chat?.notifySubagent(owner, status), announce: async (owner, status) => { await chat?.deliverSubagent(owner, status); } }) : undefined;
+  const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory, workspaceScopes: new WorkspaceScopeResolver(defaults), tools,
+    toolsForTurn: (session, message, base, runtime, scope) => {
+      if (message.metadata._automation_turn || message.channel !== 'websocket') return base;
+      const cron = automations?.cronSupported && session.policy.persist
+        ? withCronTool(base, automations, session.key, session.generation, config.data.agents.defaults.timezone) : base;
+      return subagents ? withSubagentTool(cron, base, subagents, session, message, runtime, scope) : cron;
+    },
     runtimeContext: async message => { const raw = message.metadata._runtime_context_blocks, quotes = Array.isArray(raw) ? raw.flatMap(block => object(block) && ['webui_quote', 'webui_automation_creation'].includes(String(block.source)) && typeof block.content === 'string' ? [{ source: String(block.source), content: block.content }] : []) : [], mentions = sessionMentionsRuntimeContext(message.metadata.session_mentions); return [...quotes, ...mentions ? [mentions] : []]; }, runtimeForSession: async (session, message) => configuration.run(current => modelRuntime.resolve(current, { metadata: session.metadata, hasMedia: message.media.length > 0, environment: configuration.environment })), maxIterations: config.data.agents.defaults.maxToolIterations, maxToolResultChars: config.data.agents.defaults.maxToolResultChars, retry: { mode: config.data.agents.defaults.providerRetryMode } });
   const localAttachments = new GatewayLocalAttachments({ authorizeRead, home: roots.configRoot, mediaDirectory: join(roots.configRoot, 'media') });
   let localResources: GatewayLocalResources | undefined, dreamSchedule: GatewayDreamSchedule | undefined;
@@ -140,7 +151,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   let workspaceOwner: GatewayWorkspaces | undefined;
   let transcription: GatewayTranscription | undefined, sessionCommands: GatewaySessionCommands | undefined, background: GatewayBackground | undefined, previews: GatewayFilePreviews | undefined, uploads: GatewayAttachments | undefined, media: GatewayMedia | undefined, chat: GatewayChat | undefined, gateway: GatewayHttp | undefined, webui: GatewayWebUI | undefined, starPrompt: GatewayStarPrompt | undefined, detachStar: (() => void) | undefined;
   const settle = async () => {
-    const outcomes: PromiseSettledResult<unknown>[] = await Promise.allSettled([health?.close(), dreamSchedule?.close(), dream?.close(), automations?.close()]);
+    const outcomes: PromiseSettledResult<unknown>[] = await Promise.allSettled([health?.close(), dreamSchedule?.close(), dream?.close(), automations?.close(), subagents?.close()]);
     outcomes.push(...await Promise.allSettled([localResources?.close(), webui?.close(), background?.close(), skillInstall?.close(), marketplace?.close()]));
     outcomes.push(...(gateway ? await Promise.allSettled([gateway.close()]) : await Promise.allSettled([chat?.close(), background?.close(), uploads?.close(), media?.close(), previews?.close(), localAttachments.close(), transcription?.close()])));
     outcomes.push(...await Promise.allSettled([sessionCommands?.close()]));
@@ -164,13 +175,14 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     sessionCommands = new GatewaySessionCommands({ state: store.state, configuration, runtime: modelRuntime, context, defaults, journal, archiver: new OrdinaryMemoryArchiver(journal), bus });
     const statusCommands = new GatewayStatusCommands({ configuration, runtime: modelRuntime, state: store.state, version: options.version, estimate: (session, history, signal) => estimateGatewayStatusPrompt(context, session, history, defaults, signal) });
     const helpCommands = new GatewayHelpCommands(configuration.environment, Boolean(dream), localTriggersAllowed), modelCommands = new GatewayModelCommands(configuration, modelRuntime), sessionAccess = new GatewaySessionAccess(store.state);
-    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults, { localAttachments, authorizeRead }); chat = new GatewayChat(loop, store.state, bus, { pairingCommands: new GatewayPairingCommands(configuration, () => webui?.broadcastPairing()), webuiDefaultRestriction: () => workspaceOwner ? workspaceOwner.defaultRestrictToWorkspace() : Promise.resolve(true), localAttachments, sessionCommands, statusCommands, dream, automationChat: cronAllowed, ...(localTriggersAllowed ? { localTriggers: () => automations! } : {}), helpCommands, sessionAccess, modelCommands, streaming: true, uploads, media, workspaceDefaults: defaults });
+    uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults, { localAttachments, authorizeRead }); chat = new GatewayChat(loop, store.state, bus, { pairingCommands: new GatewayPairingCommands(configuration, () => webui?.broadcastPairing()), webuiDefaultRestriction: () => workspaceOwner ? workspaceOwner.defaultRestrictToWorkspace() : Promise.resolve(true), localAttachments, sessionCommands, statusCommands, dream, subagents, automationChat: cronAllowed, ...(localTriggersAllowed ? { localTriggers: () => automations! } : {}), helpCommands, sessionAccess, modelCommands, streaming: true, uploads, media, workspaceDefaults: defaults });
+    await subagents?.recover();
     const skills = await GatewaySkills.create({ configuration, workspace: roots.workspaceRoot, builtinDirectory: fileURLToPath(new URL('../../resources/skills/', import.meta.url)), context, environment: {} });
     marketplace = new GatewaySkillsMarketplace({ ...options.marketplace, allowedCidrs: config.data.tools.ssrfWhitelist, origins: () => skills.marketplaceOrigins(), npxAvailable: () => configuration.run(current => mcpCommandAvailable('npx', current, { PATH: '/usr/bin:/bin' }, { command: path => paths.command(path) })) });
     skillInstall = new GatewaySkillInstall({ marketplace, skills, workspace: roots.workspaceRoot, authorizeWrite: path => paths.write(path), allowRemote: () => configuration.run(current => current.data.tools.webuiAllowRemotePackageInstall) });
     starPrompt = new GatewayStarPrompt(join(roots.configRoot, 'webui', 'star-prompt.json')); const reminder = starPrompt;
     detachStar = bus.on('turn_completed', async event => { const turn = event.context.metadata.webui_turn_id; if (event.outcome === 'completed' && event.context.channel === 'websocket' && !event.context.metadata._automation_turn && typeof turn === 'string') { try { await reminder.completed(turn); } catch { console.warn('Could not persist WebUI invitation usage'); } } });
-    const sidebar = new GatewaySidebarState(join(roots.configRoot, 'webui', 'sidebar-state.json'), store.state), workspaces = workspaceOwner = new GatewayWorkspaces(join(roots.configRoot, 'webui', 'workspace-state.json'), defaults, authorizeRead), temporary = new GatewayTemporaryChats(loop, store.state, roots.workspaceRoot, bus, { helpCommands, modelCommands, sessionAccess, uploads, media, localAttachments });
+    const sidebar = new GatewaySidebarState(join(roots.configRoot, 'webui', 'sidebar-state.json'), store.state), workspaces = workspaceOwner = new GatewayWorkspaces(join(roots.configRoot, 'webui', 'workspace-state.json'), defaults, authorizeRead), temporary = new GatewayTemporaryChats(loop, store.state, roots.workspaceRoot, bus, { subagents: Boolean(subagents), helpCommands, modelCommands, sessionAccess, uploads, media, localAttachments });
     background = new GatewayBackground(configuration, { uploads });
     transcription = new GatewayTranscription(configuration, bindings.map(binding => binding.providerBase), bus.admission);
     automations = new GatewayAutomations({ configRoot: roots.configRoot, workspaceRoot: roots.workspaceRoot, authorize: path => paths.automation(path), sessions: store.state, defaults, ...(cronAllowed ? { cron: { admission: bus.admission, submit: (turn, signal) => chat!.submitAutomation(turn, signal) } } : {}), ...(localTriggersAllowed ? { localTriggers: { admission: bus.admission, submit: (turn, signal) => chat!.submitAutomation(turn, signal), profile: options.pilot?.profile } } : {}) });
@@ -183,6 +195,6 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     if (healthIdentity) health = await startGatewayHealthListener({ host: config.data.gateway.host, port: config.data.gateway.port, identity: healthIdentity, status: () => ({ ready: true, websocket: 'running', maintenance: bus.admission.paused }) });
     if (dream) dreamSchedule = await GatewayDreamSchedule.open({ path: join(roots.stateRoot, 'dream-schedule.json'), authorize: path => paths.storage(path), timezone: config.data.agents.defaults.timezone, config: config.data.agents.defaults.dream, owner: dream, admission: bus.admission });
     let closing: Promise<void> | undefined;
-    return { gateway, roots, ...(health ? { operatorUrl: health.url } : {}), internal: { webui, attachments: uploads, background, dream, maximumMessageBytes }, close() { closing ??= settle(); return closing; } };
+    return { gateway, roots, ...(health ? { operatorUrl: health.url } : {}), internal: { webui, attachments: uploads, background, dream, subagents, maximumMessageBytes }, close() { closing ??= settle(); return closing; } };
   } catch (error) { await settle().catch(() => {}); throw error; }
 }

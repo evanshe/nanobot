@@ -83,6 +83,14 @@ export class ContextBuilder {
     if (summary && summary.text !== '(nothing)') parts.push(`[Archived Context Summary]\n\nPrevious conversation summary (last active ${summary.last_active}):\n${summary.text}`);
     return parts.join('\n\n---\n\n');
   }
+  async subagentPrompt(project: string, durable: boolean): Promise<string> {
+    if (!durable) return 'You are a subagent assigned one task. Stay focused on it. Report your final result to the main agent.';
+    const agent = await canonical(this.workspace), skills = await this.#skills(agent);
+    return stripPythonWhitespace(render('agent/subagent_system.md', {
+      agent_workspace: agent, workspace: project, history_log: join(agent, 'memory', 'history.jsonl'),
+      skills_summary: skills.summary(project, new Set(['cron'])),
+    }));
+  }
   async buildSystemPrompt(options: ContextOptions = {}, summary: TranscriptInput['sessionSummary'] = null): Promise<string> { return this.#system(options, await this.#skills(await canonical(this.workspace)), summary); }
   /** Dream receives standing workspace context and skill summaries for its restricted file tools. */
   async buildDreamSystemPrompt(readMemory: (path: string) => Promise<string | null>): Promise<string> {
