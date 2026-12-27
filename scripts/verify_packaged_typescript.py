@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable
 from contextlib import closing, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import import_module
 from pathlib import Path
 from threading import Thread
 from typing import Any
@@ -32,6 +33,7 @@ from websockets.sync.client import connect
 
 import nanobot
 from nanobot.cli.typescript_windows_profile import check_windows_pilot_acl
+from nanobot.config.runtime_owner import RuntimeOwnershipError
 from nanobot.data_access import data_access
 from nanobot.installation_lock import (
     InstallationBusyError,
@@ -202,6 +204,31 @@ def verify_supervisor_exit(
     wait_for(lambda: json.loads(request(port, "/health")).get("ready"))
 
 
+def verify_windows_acl(root: Path) -> bool:
+    if os.name != "nt":
+        return False
+    ntsecuritycon = import_module("ntsecuritycon")
+    security = import_module("win32security")
+
+    inherited = root / "inherited résumé.txt"
+    inherited.write_text("Synthetic ACL fixture", encoding="utf-8")
+    check_windows_pilot_acl((root, inherited))
+    information = security.DACL_SECURITY_INFORMATION
+    descriptor = security.GetNamedSecurityInfo(str(inherited), security.SE_FILE_OBJECT, security.OWNER_SECURITY_INFORMATION)
+    dacl = security.ACL()
+    dacl.AddAccessAllowedAce(security.ACL_REVISION, ntsecuritycon.FILE_ALL_ACCESS, descriptor.GetSecurityDescriptorOwner())
+    everyone = security.ConvertStringSidToSid("S-1-1-0")
+    dacl.AddAccessAllowedAce(security.ACL_REVISION, ntsecuritycon.FILE_GENERIC_READ, everyone)
+    security.SetNamedSecurityInfo(str(inherited), security.SE_FILE_OBJECT,
+                                  information | security.PROTECTED_DACL_SECURITY_INFORMATION, None, None, dacl, None)
+    try:
+        check_windows_pilot_acl((inherited,))
+    except RuntimeOwnershipError:
+        check_windows_pilot_acl((inherited,), limit_acl=True)
+        return True
+    raise AssertionError("An installed TypeScript profile accepted public access on Windows")
+
+
 def probe(wheel: Path) -> dict[str, object]:
     retained = {key: value for key, value in os.environ.items() if key.upper() in {
         "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS",
@@ -215,6 +242,7 @@ def probe(wheel: Path) -> dict[str, object]:
         os.environ.clear()
         os.environ.update(retained, HOME=str(home), USERPROFILE=str(home), PATH="", LANG="C.UTF-8", COLUMNS="4096")
         assert not any(shutil.which(name) for name in ("node", "bun", "git", "npm"))
+        windows_acl_verified = verify_windows_acl(root)
         source = {name: root / name for name in ("source-config", "source-state", "source-workspace")}
         for directory in source.values():
             directory.mkdir(mode=0o700)
@@ -375,6 +403,7 @@ def probe(wheel: Path) -> dict[str, object]:
                 "preserved_session_rows": count, "copied_legacy_wal_attachment": True, "frontend_tools_on_path": False,
                 "served_module_entrypoints": len(entrypoints), "parked_http_admission_refused": True,
                 "supervisor_exit_recovery": True,
+                "windows_acl_verified": windows_acl_verified,
             }
         except (AssertionError, OSError, ValueError, subprocess.SubprocessError):
             runtime_log = pilot / "logs/gateway.log"

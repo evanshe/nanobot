@@ -115,6 +115,7 @@ def accepted_artifact(directory: Path, *, version: str, target: str, candidate_c
     service = {"linux": "systemd", "darwin": "launchd", "windows": None}[system]
     if (lifecycle.get("wheel") != artifact.filename or lifecycle.get("wheel_sha256") != artifact.sha256
             or lifecycle.get("service_command") != service or lifecycle.get("frontend_tools_on_path") is not False
+            or system == "windows" and lifecycle.get("windows_acl_verified") is not True
             or not all(lifecycle.get(key) is True for key in (
                 "cooperative_stop", "protected_restart", "copied_legacy_wal_attachment", "supervisor_exit_recovery",
                 "parked_http_admission_refused", "busy_update_refused",
