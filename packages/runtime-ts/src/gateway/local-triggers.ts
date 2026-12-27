@@ -6,6 +6,7 @@ import type { ConfigObject } from '../config/decoder.ts';
 import { stripPythonWhitespace } from '../python-text.ts';
 import type { AutomationTrigger } from './automation-models.ts';
 import type { AutomationStorage } from './automation-storage.ts';
+import { AutomationTurnFailure } from './cron.ts';
 import type { SubmitAutomation } from './cron.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 
@@ -31,7 +32,7 @@ function readDelivery(raw: ConfigObject | null, path: string): Delivery | null {
       basename(path) !== raw.created_at_ms + '-' + raw.id + '.json' ||
       typeof raw.trigger_id !== 'string' || !/^trg_[A-Z2-9]{8}$/.test(raw.trigger_id) ||
       typeof raw.session_key !== 'string' || !websocketSessionKey(raw.session_key) ||
-      typeof raw.session_generation !== 'string' ||
+      typeof raw.session_generation !== 'string' || !raw.session_generation ||
       typeof raw.content !== 'string' || !stripPythonWhitespace(raw.content) ||
       Buffer.byteLength(raw.content) > maxMessageBytes) return null;
   return { id: raw.id, created_at_ms: raw.created_at_ms, trigger_id: raw.trigger_id,
@@ -42,7 +43,7 @@ function hasRoute(trigger: AutomationTrigger): boolean {
 }
 function matches(trigger: AutomationTrigger | undefined, item: Delivery): trigger is AutomationTrigger {
   return Boolean(trigger?.enabled && hasRoute(trigger) && trigger.session_key === item.session_key &&
-    (trigger.session_generation ?? '') === item.session_generation);
+    trigger.session_generation === item.session_generation);
 }
 function makeAudit(item: Delivery, trigger?: AutomationTrigger): ConfigObject {
   return { kind: 'local_trigger', run_id: item.id, delivery_id: item.id, trigger_id: item.trigger_id,
@@ -51,17 +52,18 @@ function makeAudit(item: Delivery, trigger?: AutomationTrigger): ConfigObject {
 }
 
 /** A local process may enqueue only into the private profile's explicitly selected trigger store. */
-export async function enqueueLocalTrigger(files: AutomationStorage, id: string, content: string, now = Date.now()): Promise<Delivery> {
+export async function enqueueLocalTrigger(files: AutomationStorage, id: string, content: string, generation: Bind, now = Date.now()): Promise<Delivery> {
   if (!/^trg_[A-Z2-9]{8}$/.test(id) || !stripPythonWhitespace(content)) throw new GatewayReadError(400, 'A trigger ID and non-empty message are required.');
   if (Buffer.byteLength(content) > maxMessageBytes) throw new GatewayReadError(413, 'Trigger message exceeds 64,000 bytes.');
   return files.triggerTransaction(async (triggers, save) => {
     const trigger = triggers.find(item => item.id === id);
     if (!trigger || !hasRoute(trigger)) throw new GatewayReadError(404, 'Local trigger is unavailable.');
     if (!trigger.enabled) throw new GatewayReadError(409, 'Local trigger is disabled.');
+    if (!trigger.session_generation || await generation(trigger.session_key) !== trigger.session_generation) throw new GatewayReadError(409, 'Bound session is unavailable.');
     const inbox = await files.files(join(files.triggerRoot, 'inbox'));
     if (inbox.length >= inboxCapacity) throw new GatewayReadError(503, 'Local trigger queue is full.');
     const item: Delivery = { id: 'tdl_' + randomUUID().replaceAll('-', '').slice(0, 24), trigger_id: id,
-      session_key: trigger.session_key, session_generation: trigger.session_generation ?? '',
+      session_key: trigger.session_key, session_generation: trigger.session_generation,
       created_at_ms: Math.max(now, trigger.updated_at_ms + 1), content };
     const run = auditPath(files, item), path = inboxPath(files, item);
     try {
@@ -195,9 +197,9 @@ export class GatewayLocalTriggers {
   async #execute(item: Delivery, trigger: AutomationTrigger, signal: AbortSignal): Promise<void> {
     let started = false, result: Terminal;
     try {
-      const generation = item.session_generation || await this.#generation(item.session_key) || '';
+      if (await this.#generation(item.session_key) !== item.session_generation) throw new GatewayReadError(404, 'Bound session is unavailable.');
       const response = await this.#submit({
-        key: item.session_key, generation, id: 'trigger:' + item.id, kind: 'local_trigger', label: trigger.name,
+        key: item.session_key, generation: item.session_generation, id: 'trigger:' + item.id, kind: 'local_trigger', label: trigger.name,
         prompt: item.content, history: 'Local trigger received: ' + trigger.name + '\n\n' + item.content,
         beforeSubmit: () => this.#files.triggerTransaction(async rows => {
           signal.throwIfAborted();
@@ -212,7 +214,7 @@ export class GatewayLocalTriggers {
     } catch (error) {
       if (this.#abort.signal.aborted && !started) return;
       result = { status: 'error', error: signal.aborted || error instanceof Error && error.name === 'AbortError' ? 'Local trigger cancelled.' :
-        error instanceof GatewayReadError && error.status === 404 ? 'Bound session or trigger is unavailable.' : 'Local trigger turn failed.' };
+        error instanceof GatewayReadError && error.status === 404 ? 'Bound session or trigger is unavailable.' : error instanceof AutomationTurnFailure ? error.message : 'Local trigger turn failed.' };
     }
     try { await this.#files.triggerTransaction((rows, save) => this.#finish(item, rows.find(row => row.id === item.trigger_id), result, save)); }
     catch (error) { this.#unpublished.set(item.trigger_id, { item, result }); throw error; }

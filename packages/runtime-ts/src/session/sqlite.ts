@@ -57,6 +57,11 @@ async function openNative(path: string, readonly: boolean, busyTimeoutMs: number
     return database;
   } catch (error) { await closeNative(database); throw error; }
 }
+export async function readOwnedSqlite(path: string, sql: string, parameters: readonly SqlValue[]): Promise<SqlRow[]> {
+  const database = await openNative(path, true, 5000);
+  try { return await all(database, sql, parameters); }
+  finally { await closeNative(database); }
+}
 export class SqliteDriver {
   readonly path: string;
   readonly #database: sqlite3.Database;

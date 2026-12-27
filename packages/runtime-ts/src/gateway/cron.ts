@@ -12,10 +12,15 @@ import type { AutomationStorage } from './automation-storage.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 
 export type AutomationTurn = {
-  key: string; generation?: string; id: string; kind: 'cron' | 'local_trigger';
+  key: string; generation: string; id: string; kind: 'cron' | 'local_trigger';
   label: string; prompt: string; history: string;
   beforeSubmit?: () => Promise<void>;
 };
+export class AutomationTurnFailure extends Error {
+  constructor(reason: 'empty_final_response' | 'max_iterations') {
+    super(reason === 'empty_final_response' ? 'Automation ended without a final response.' : 'Automation reached its iteration limit without a final response.');
+  }
+}
 export type SubmitAutomation = (turn: AutomationTurn, signal: AbortSignal) => Promise<string>;
 type Claim = { run_id: string; job_id: string; session_key: string; started_at_ms: number; due_at_ms: number | null; schedule: ConfigObject };
 type Audit = { status: 'ok' | 'error' | 'skipped'; completed_at_ms: number; response?: string; error?: string };
@@ -46,10 +51,10 @@ function asAudit(raw: ConfigObject | null, claim: Claim): Audit | null {
     ...(typeof raw.error === 'string' ? { error: raw.error } : {}) };
 }
 
-function validTarget(job: AutomationJob): job is AutomationJob & { payload: { session_key: string; message: string } } {
-  const { session_key: key, origin_channel: channel, origin_chat_id: chat, message } = job.payload;
+function validTarget(job: AutomationJob): job is AutomationJob & { payload: { session_key: string; session_generation: string; message: string } } {
+  const { session_key: key, origin_channel: channel, origin_chat_id: chat, session_generation: generation, message } = job.payload;
   return boundAutomation(job) && typeof key === 'string' && websocketSessionKey(key) &&
-    channel === 'websocket' && key === 'websocket:' + chat && typeof message === 'string' && !!message.trim() && message.length <= 32_000;
+    channel === 'websocket' && key === 'websocket:' + chat && typeof generation === 'string' && !!generation && typeof message === 'string' && !!message.trim() && message.length <= 32_000;
 }
 
 export class GatewayCron {
@@ -126,6 +131,14 @@ export class GatewayCron {
           if (due === null) continue;
           if (due > this.#now()) { delay = Math.min(delay, due - this.#now()); continue; }
           if (await this.#recover(job, jobs, () => save('cron'))) continue;
+          if (await this.#generation(job.payload.session_key) !== job.payload.session_generation) {
+            job.enabled = false;
+            job.state.next_run_at_ms = null;
+            job.state.last_status = 'error';
+            job.state.last_error = 'Bound session is unavailable.';
+            await save('cron');
+            continue;
+          }
           if (this.#active.size >= 16) continue;
           await this.#begin(job);
         }
@@ -136,7 +149,7 @@ export class GatewayCron {
 
   async run(job: AutomationJob, jobs: AutomationJob[], save: () => Promise<void>, request?: string): Promise<void> {
     if (!job.enabled) throw new GatewayReadError(409, 'automation is disabled');
-    if (!validTarget(job)) throw new GatewayReadError(409, 'automation target is unavailable in this pilot');
+    if (!validTarget(job) || await this.#generation(job.payload.session_key) !== job.payload.session_generation) throw new GatewayReadError(409, 'automation target is unavailable in this pilot');
     if (this.pending(job.id)) throw new GatewayReadError(409, 'automation is already running');
     if (this.#active.size >= 16) throw new GatewayReadError(503, 'automation execution capacity exceeded');
     const runId = request ? digest('manual\0' + job.id + '\0' + request) : undefined;
@@ -145,7 +158,7 @@ export class GatewayCron {
     await this.#begin(job, runId);
   }
 
-  async #begin(job: AutomationJob & { payload: { session_key: string; message: string } }, runId = randomUUID().replaceAll('-', '')): Promise<void> {
+  async #begin(job: AutomationJob & { payload: { session_key: string; session_generation: string; message: string } }, runId = randomUUID().replaceAll('-', '')): Promise<void> {
     this.#abort.signal.throwIfAborted();
     const release = this.#admission.activity();
     try {
@@ -153,8 +166,7 @@ export class GatewayCron {
         started_at_ms: Math.max(this.#now(), (job.state.last_run_at_ms ?? -1) + 1),
         due_at_ms: job.state.next_run_at_ms, schedule: { ...job.schedule } };
       const prompt = this.#render(job.payload.message);
-      const savedGeneration = job.payload.session_generation;
-      const generation = typeof savedGeneration === 'string' ? savedGeneration : await this.#generation(claim.session_key) ?? '';
+      const generation = job.payload.session_generation;
       const base = { ...claim, job_name: job.name, rendered_prompt: prompt, prompt_vars: { message: job.payload.message },
         prompt_ref: { id: 'cron.agent_turn.reminder', version: 1, sha256: digest(prompt) } };
       // A restart can reconcile this claim without submitting model input again.
@@ -177,7 +189,7 @@ export class GatewayCron {
       const unavailable = error instanceof GatewayReadError && error.status === 404;
       audit = { status: unavailable ? 'skipped' : 'error', completed_at_ms: this.#now(),
         error: signal.aborted || error instanceof Error && error.name === 'AbortError' ? 'Automation cancelled.' :
-          unavailable ? 'Bound session is unavailable.' : 'Automation turn failed.' };
+          unavailable ? 'Bound session is unavailable.' : error instanceof AutomationTurnFailure ? error.message : 'Automation turn failed.' };
     }
     const result = { claim, base, audit };
     try { await this.#files.transaction((jobs, _triggers, save) => this.#publish(result, jobs, () => save('cron'))); }

@@ -11,7 +11,7 @@ import { stripPythonWhitespace } from '../python-text.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 import { automationResult } from './automation-results.ts';
 import { AutomationStorage } from './automation-storage.ts';
-import { automationBindingRevision, boundAutomation } from './automation-models.ts';
+import { automationBindingRevision, automationSessionGeneration, boundAutomation } from './automation-models.ts';
 import type { RuntimeAdmission } from '../bus/admission.ts';
 import { GatewayCron } from './cron.ts';
 import { GatewayLocalTriggers } from './local-triggers.ts';
@@ -35,16 +35,21 @@ export class GatewayAutomations {
     this.#sessions = options.sessions;
     this.#scopes = new WorkspaceScopeResolver(options.defaults);
     this.#now = options.now ?? Date.now;
-    const generation = async (key: string) => {
-      const header = await this.#sessions.readHeader(key);
-      return header?.policy.persist && !header.metadata._webui_preset_draft &&
-        (header.metadata.session_type === undefined || header.metadata.session_type === 'conversation') ? header.generation : null;
-    };
+    const generation = (key: string) => this.#boundGeneration(key);
     if (options.cron) this.#cron = new GatewayCron(this.#files, options.cron.admission, options.cron.submit, cronReminderPrompt, generation, this.#now);
     if (options.localTriggers) {
       this.#localTriggers = new GatewayLocalTriggers(this.#files, options.localTriggers.admission, options.localTriggers.submit, generation);
       this.#profile = options.localTriggers.profile;
     }
+  }
+  async #boundGeneration(key: string): Promise<string | null> {
+    if (!websocketSessionKey(key)) return null;
+    return automationSessionGeneration(await this.#sessions.readHeader(key));
+  }
+  async #requireGeneration(key: string, existing?: Json): Promise<string> {
+    const generation = await this.#boundGeneration(key);
+    if (!generation || existing && existing !== generation) throw new GatewayReadError(409, 'bound session is unavailable');
+    return generation;
   }
   async #origin(channel: Json, chatId: Json, key?: string): Promise<Json> { if (!channel || !chatId) return null; if (channel !== 'websocket') return { channel, title: '', preview: '' }; const sessionKey = key || `${channel}:${chatId}`, session = await this.#sessions.read(sessionKey); let preview = '', fallback = ''; for (const message of session?.messages ?? []) { if (hiddenHistory(message)) continue; const text = messagePreview(message); if (!text) continue; if (message.role === 'user') { preview = text; break; } if (!fallback && message.role === 'assistant') fallback = text; } return { session_key: sessionKey, channel, chat_id: chatId, title: session ? metadataTitle(session.metadata) : '', preview: preview || fallback }; }
   async #row(job: AutomationJob | AutomationTrigger, details = true): Promise<ConfigObject> {
@@ -118,15 +123,22 @@ export class GatewayAutomations {
       await this.#cron.run(job!, jobs, () => save('cron'), request);
       return this.#payload(jobs, triggers);
     }
-    if (action === 'enable' || action === 'disable') { current.enabled = action === 'enable'; current.updated_at_ms = this.#now(); if (!trigger) {
-      job!.state.next_run_at_ms = current.enabled ? nextAutomationRun(job!.schedule, this.#now()) : null;
-      if (current.enabled && this.#cron && typeof job!.payload.session_key === 'string') {
-        const header = await this.#sessions.readHeader(job!.payload.session_key);
-        if (header && !job!.payload.session_generation) job!.payload.session_generation = header.generation;
+    if (action === 'enable' || action === 'disable') {
+      if (action === 'enable' && trigger && this.#localTriggers) {
+        if (trigger.channel !== 'websocket' || trigger.session_key !== 'websocket:' + trigger.chat_id) throw new GatewayReadError(409, 'local trigger target is unavailable in this pilot');
+        trigger.session_generation = await this.#requireGeneration(trigger.session_key, trigger.session_generation);
+      } else if (action === 'enable' && !trigger && this.#cron) {
+        const key = job!.payload.session_key;
+        if (typeof key !== 'string' || job!.payload.origin_channel !== 'websocket' ||
+            key !== 'websocket:' + job!.payload.origin_chat_id) throw new GatewayReadError(409, 'automation target is unavailable in this pilot');
+        job!.payload.session_generation = await this.#requireGeneration(key, job!.payload.session_generation);
       }
-    } }
+      current.enabled = action === 'enable';
+      current.updated_at_ms = this.#now();
+      if (!trigger) job!.state.next_run_at_ms = current.enabled ? nextAutomationRun(job!.schedule, this.#now()) : null;
+    }
     else if (action === 'delete') { const list = trigger ? triggers : jobs; list.splice(list.indexOf(current as never), 1); }
-    else if (action === 'change_chat') { if (this.#cron?.pending(id)) throw new GatewayReadError(409, 'automation_chat_busy'); if (trigger) throw new GatewayReadError(404, 'unknown automation action'); const values = payload.values; if (!object(values) || Object.keys(values).length !== 3 || !['target_id', 'revision', 'message'].every(key => typeof values[key] === 'string')) throw new GatewayReadError(400, 'invalid automation chat payload'); const target = (await this.#chats(job!)).find(chat => chat.public.id === values.target_id); if (!target?.available) throw new GatewayReadError(409, 'automation_chat_unavailable'); if (target.key === job!.payload.session_key) throw new GatewayReadError(400, 'choose a different chat'); if (values.revision !== automationBindingRevision(job!)) throw new GatewayReadError(409, 'automation_chat_conflict'); const message = String(values.message); if (!stripPythonWhitespace(message)) throw new GatewayReadError(409, 'automation_chat_empty'); for (const run of job!.state.run_history) if (!run.session_key) run.session_key = job!.payload.session_key; Object.assign(job!.payload, { session_key: target.key, origin_channel: target.channel, origin_chat_id: target.chatId, origin_metadata: target.metadata, binding_version: Number(job!.payload.binding_version) + 1, message }); if (this.#cron) job!.payload.session_generation = (await this.#sessions.readHeader(target.key))?.generation ?? null; job!.updated_at_ms = Math.max(this.#now(), job!.updated_at_ms + 1); }
+    else if (action === 'change_chat') { if (this.#cron?.pending(id)) throw new GatewayReadError(409, 'automation_chat_busy'); if (trigger) throw new GatewayReadError(404, 'unknown automation action'); const values = payload.values; if (!object(values) || Object.keys(values).length !== 3 || !['target_id', 'revision', 'message'].every(key => typeof values[key] === 'string')) throw new GatewayReadError(400, 'invalid automation chat payload'); const target = (await this.#chats(job!)).find(chat => chat.public.id === values.target_id); if (!target?.available) throw new GatewayReadError(409, 'automation_chat_unavailable'); if (target.key === job!.payload.session_key) throw new GatewayReadError(400, 'choose a different chat'); if (values.revision !== automationBindingRevision(job!)) throw new GatewayReadError(409, 'automation_chat_conflict'); const message = String(values.message); if (!stripPythonWhitespace(message)) throw new GatewayReadError(409, 'automation_chat_empty'); for (const run of job!.state.run_history) if (!run.session_key) run.session_key = job!.payload.session_key; Object.assign(job!.payload, { session_key: target.key, origin_channel: target.channel, origin_chat_id: target.chatId, origin_metadata: target.metadata, binding_version: Number(job!.payload.binding_version) + 1, message }); if (this.#cron) job!.payload.session_generation = await this.#requireGeneration(target.key); job!.updated_at_ms = Math.max(this.#now(), job!.updated_at_ms + 1); }
     else if (action === 'update') { const values = Object.hasOwn(payload, 'values') ? payload.values : {}; if (!object(values)) throw new GatewayReadError(400, 'invalid automation update payload'); const updates: Record<string, string> = {}; for (const key of ['name', ...trigger ? [] : ['message']]) if (Object.hasOwn(values, key)) { if (typeof values[key] !== 'string') throw new GatewayReadError(400, key + ' must be a string'); const value = stripPythonWhitespace(values[key]); if (!value) throw new GatewayReadError(400, key + ' cannot be empty'); updates[key] = value; } if (trigger && (Object.hasOwn(values, 'message') || Object.hasOwn(values, 'schedule'))) throw new GatewayReadError(400, 'local trigger updates only support name'); let changed = false; if (!trigger && Object.hasOwn(values, 'schedule')) { if (!object(values.schedule)) throw new GatewayReadError(400, 'schedule must be an object'); const schedule = parseAutomationSchedule(values.schedule); if (typeof schedule === 'string') throw new GatewayReadError(400, schedule); if (!isDeepStrictEqual(schedule, job!.schedule)) { const error = validateAutomationSchedule(schedule, this.#now()); if (error) throw new GatewayReadError(400, error); job!.schedule = schedule; job!.delete_after_run = schedule.kind === 'at'; changed = true; } } if (updates.name !== undefined) current.name = trigger ? [...updates.name.replace(/[\s\u0085\u001c-\u001f]+/gu, ' ')].slice(0, 120).join('') : updates.name; if (!trigger && updates.message !== undefined) job!.payload.message = updates.message; if (!trigger || Object.keys(updates).length) current.updated_at_ms = this.#now(); if (!trigger) { if (!job!.enabled) job!.state.next_run_at_ms = null; else if (changed) job!.state.next_run_at_ms = nextAutomationRun(job!.schedule, this.#now()); } }
     else throw new GatewayReadError(404, 'unknown automation action'); await save(trigger ? 'trigger' : 'cron'); if (!trigger) { if (action === 'delete') this.#cron?.cancel(id); this.#cron?.wake(); } if (trigger && action === 'delete') { this.#localTriggers?.cancel(id); await this.#files.deleteTriggerDeliveries(id); } return this.#payload(jobs, triggers);
   }); }

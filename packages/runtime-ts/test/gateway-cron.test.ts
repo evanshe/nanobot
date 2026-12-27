@@ -27,7 +27,7 @@ async function until<T>(query: () => T | undefined | Promise<T | undefined>, mes
 const key = 'websocket:cron-fixture';
 const baseJob = (now: number): ConfigObject => ({ id: 'synthetic-cron', name: 'Reminder',
   enabled: true, schedule: { kind: 'every', everyMs: 60_000 }, payload: { kind: 'agent_turn', message: 'A synthetic reminder',
-    sessionKey: key, originChannel: 'websocket', originChatId: 'cron-fixture' }, state: { nextRunAtMs: now + 45_000 },
+    sessionKey: key, sessionGeneration: 'generation', originChannel: 'websocket', originChatId: 'cron-fixture' }, state: { nextRunAtMs: now + 45_000 },
   createdAtMs: now, updatedAtMs: now });
 const auditRoot = (root: string) => join(root, 'config', 'cron');
 

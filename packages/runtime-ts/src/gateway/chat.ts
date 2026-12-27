@@ -23,6 +23,8 @@ import { validateGatewayAttachmentBatch } from './media.ts';
 import type { GatewayMedia } from './media.ts';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { AutomationTurnFailure } from './cron.ts';
+import { automationSessionGeneration } from './automation-models.ts';
 import type { AutomationTurn } from './cron.ts';
 import { automationCreationContext } from '../agent/context.ts';
 import { RuntimeMaintenanceError } from '../bus/admission.ts';
@@ -554,16 +556,26 @@ export class GatewayChat {
   }
   async submitAutomation(turn: AutomationTurn, parentSignal: AbortSignal): Promise<string> {
     const key = turn.key;
-    if (!websocketSessionKey(key)) throw new GatewayReadError(404, 'bound session is unavailable');
+    if (!websocketSessionKey(key) || !turn.generation) throw new GatewayReadError(404, 'bound session is unavailable');
     const chat = key.slice(10);
-    while (this.#active.has(chat) || this.#inputs.has(chat) || this.#controls.has(chat) || this.#compacts.has(chat)) {
+    const busy = () => this.#active.has(chat) || this.#inputs.has(chat) || this.#controls.has(chat) || this.#compacts.has(chat);
+    for (;;) {
+      parentSignal.throwIfAborted();
       if (this.#closed) throw new AgentLoopCancellation('Gateway shutdown', false);
-      const preceding = this.#active.get(chat);
-      if (preceding) await this.#waitForPreceding(preceding, parentSignal);
-      else await delay(25, undefined, { signal: parentSignal });
+      if (busy()) {
+        const preceding = this.#active.get(chat);
+        if (preceding) await this.#waitForPreceding(preceding, parentSignal);
+        else await delay(25, undefined, { signal: parentSignal });
+        continue;
+      }
+      const header = await this.#state.readHeader(key, parentSignal);
+      if (automationSessionGeneration(header) !== turn.generation) throw new GatewayReadError(404, 'bound session is unavailable');
+      if (header?.metadata.pending_user_turn || header?.metadata.runtime_checkpoint) {
+        await delay(100, undefined, { signal: parentSignal });
+        continue;
+      }
+      if (!busy()) break;
     }
-    parentSignal.throwIfAborted();
-    if (this.#closed) throw new AgentLoopCancellation('Gateway shutdown', false);
     const controller = new AbortController(), signal = AbortSignal.any([parentSignal, controller.signal]);
 
     const task = this.#executeAutomation(chat, turn, signal);
@@ -584,9 +596,8 @@ export class GatewayChat {
 
   async #executeAutomation(chat: string, turn: AutomationTurn, signal: AbortSignal): Promise<string> {
     const { key } = turn, header = await this.#state.readHeader(key);
-    if (!header?.policy.persist || header.metadata._webui_preset_draft ||
-        header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' ||
-        turn.generation !== undefined && turn.generation !== header.generation) throw new GatewayReadError(404, 'bound session is unavailable');
+    if (!header || automationSessionGeneration(header) !== turn.generation) throw new GatewayReadError(404, 'bound session is unavailable');
+    if (header.metadata.pending_user_turn || header.metadata.runtime_checkpoint) throw new GatewayReadError(409, 'bound session has unfinished input');
     signal.throwIfAborted();
     await turn.beforeSubmit?.();
     signal.throwIfAborted();
@@ -609,7 +620,11 @@ export class GatewayChat {
         sessionGeneration: header.generation, requireExistingSession: true,
         metadata: { webui_turn_id: id, _automation_turn: turn.kind },
       }), { signal, enableStreaming: this.#streaming, publishCompletion: true, publishAcceptance: false, automationHistory: turn.history });
-      if (result) answer = result.content;
+      if (result) {
+        answer = result.content;
+        const reason = result.metadata._automation_stop_reason;
+        if (reason === 'empty_final_response' || reason === 'max_iterations') failure = new AutomationTurnFailure(reason);
+      }
     } catch (error) {
       failure = error;
       outcome = signal.aborted ? 'cancelled' : 'failed';

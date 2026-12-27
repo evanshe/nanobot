@@ -3,6 +3,11 @@ import { createHash } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import type { AutomationSchedule } from './automation-schedule.ts';
+export function automationSessionGeneration(header: { generation: string; metadata: ConfigObject; policy: { persist: boolean } } | null): string | null {
+  return header?.policy.persist && !header.metadata._webui_preset_draft &&
+    (header.metadata.session_type === undefined || header.metadata.session_type === 'conversation') ? header.generation : null;
+}
+
 export type AutomationRun = { run_at_ms: number; status: Json; duration_ms: number; error: Json; run_id: string | null; session_key: Json };
 export type AutomationJob = { id: string; name: string; enabled: boolean; schedule: AutomationSchedule; payload: ConfigObject; state: { next_run_at_ms: number | null; last_run_at_ms: number | null; last_status: Json; last_error: Json; run_history: AutomationRun[] }; created_at_ms: number; updated_at_ms: number; delete_after_run: boolean };
 export type AutomationTrigger = { id: string; name: string; enabled: boolean; channel: string; chat_id: string; session_key: string; sender_id: string; session_generation?: string; origin_metadata: ConfigObject; created_at_ms: number; updated_at_ms: number; last_message: string; last_run_at_ms: number | null; last_status: Json; last_error: Json; run_history: AutomationRun[] };

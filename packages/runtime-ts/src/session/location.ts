@@ -37,6 +37,21 @@ export class SessionLocation {
   readonly sessionsRoot: string;
   readonly sessionsDirectory: string;
   private constructor(workspace: string, root: string, directory: string) { this.workspace = workspace; this.sessionsRoot = root; this.sessionsDirectory = directory; }
+  static async ownedDatabase(workspace: string, sessionsRoot: string, authorize: (file: string) => Promise<void>): Promise<string> {
+    const marker = join(workspace, '.nanobot', 'workspace-id');
+    const markerInfo = await lstat(marker);
+    if (!markerInfo.isFile() || markerInfo.nlink !== 1 || await canonicalStoragePath(marker) !== marker) throw new Error('Unsupported workspace marker identity');
+    const workspaceId = trim(await utf8(marker));
+    if (!identity.test(workspaceId)) throw new Error('Invalid workspace identity');
+    const directory = join(sessionsRoot, workspaceId), owner = join(directory, '.workspace');
+    await authorize(owner);
+    if (trim(await utf8(owner)) !== workspace) throw new Error('Session namespace belongs to a different workspace');
+    const path = join(directory, 'sessions.sqlite3');
+    await authorize(path);
+    await authorize(path + '-wal');
+    await authorize(path + '-shm');
+    return path;
+  }
   static async open(workspace: string, sessionsRoot: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<SessionLocation> {
     const canonical = await canonicalStoragePath(workspace), root = await canonicalStoragePath(sessionsRoot);
     const nested = relative(canonical, root);

@@ -238,6 +238,7 @@ export class AgentLoop {
       draft = existing ?? await state.get(key);
       if (message.sessionGeneration !== null && message.sessionGeneration !== draft.generation) return null;
     }
+    if (options.automationHistory !== undefined && (draft.metadata.pending_user_turn || draft.metadata.runtime_checkpoint)) throw new Error('Automation is waiting for unfinished session input');
     message.sessionGeneration = draft.generation;
     const ephemeral = !draft.policy.persist;
     try {
@@ -321,14 +322,18 @@ export class AgentLoop {
       }
       this.#publisher.recordTurnLatency(key, latency, turnId); this.#publisher.recordTurnUsage(key, result.round_usages, turnId);
       if (!ephemeral) await this.#publisher.sessionTurnPersisted(message, key, turnId);
-      if (options.publishCompletion !== false) await this.#publisher.turnCompleted({ channel: message.channel, chatId: message.chatId, sessionKey: key, metadata: message.metadata, runId: turnId, outcome: result.stop_reason === 'error' ? 'failed' : 'completed', failureKind: result.stop_reason === 'error' ? 'model' : null });
-      return { channel: message.channel, chatId: message.chatId, content: result.final_content ?? '', metadata: { ...message.metadata, latency_ms: latency } };
+      const automation = options.automationHistory !== undefined;
+      const failed = result.stop_reason === 'error' || automation && (result.stop_reason === 'empty_final_response' ||
+        result.stop_reason === 'max_iterations' && !result.finalizedAtIterationLimit);
+      if (options.publishCompletion !== false) await this.#publisher.turnCompleted({ channel: message.channel, chatId: message.chatId, sessionKey: key, metadata: message.metadata, runId: turnId, outcome: failed ? 'failed' : 'completed', failureKind: failed ? 'model' : null });
+      return { channel: message.channel, chatId: message.chatId, content: result.final_content ?? '',
+        metadata: { ...message.metadata, latency_ms: latency, ...(automation && failed ? { _automation_stop_reason: result.stop_reason } : {}) } };
       });
       if (!ephemeral) return await runTurn();
       const hasCron = this.#options.tools.definitions.some(item => object(item.function) && item.function.name === 'cron' && !draft.policy.disabledTools.includes('cron'));
       return await withFileExclusions(await context.memoryResourcePaths(), () => hasCron ? runTurn() : withFileExclusions([join(context.workspace, 'HEARTBEAT.md')], runTurn, { writesOnly: true }));
     } catch (error) {
-      if (signal.aborted && signal.reason instanceof AgentLoopCancellation && !signal.reason.preserveCheckpoint) {
+      if (options.automationHistory === undefined && signal.aborted && signal.reason instanceof AgentLoopCancellation && !signal.reason.preserveCheckpoint) {
         const current = await state.read(draft.key);
         if (current && current.generation === draft.generation) { restoreRuntimeCheckpoint(current); await state.finishTurn(current); }
       }

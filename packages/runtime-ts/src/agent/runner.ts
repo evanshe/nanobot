@@ -53,7 +53,7 @@ export type AgentRunSpec = {
 };
 export type AgentRunResult = {
   final_content: string | null; messages: ConfigObject[]; tools_used: string[]; usage: LLMUsage | null; round_usages: LLMUsage[];
-  stop_reason: 'completed' | 'max_iterations' | 'empty_final_response' | 'error'; error: string | null;
+  stop_reason: 'completed' | 'max_iterations' | 'empty_final_response' | 'error'; error: string | null; finalizedAtIterationLimit?: boolean;
   tool_events: ConfigObject[]; had_injections: boolean; summary_checkpoint: AgentSummaryCheckpoint | null; providerState?: ProviderConversationState;
 };
 export function agentToolCallMessage(call: ChatToolCall): ConfigObject {
@@ -238,7 +238,14 @@ export class AgentRunner {
     const fallback = (spec.maxIterationsMessage ?? prompts.MAX_ITERATIONS.replace('{{ max_iterations }}', String(spec.maxIterations))).replaceAll('{max_iterations}', String(spec.maxIterations));
     let terminal = fallback; let response: ChatResponse = { content: null, reasoning_content: null, tool_calls: [], usage: null, finish_reason: 'stop' };
     if (spec.finalizeOnMaxIterations !== false) {
-      try { response = await invoke(messages, [], undefined, true, [{ role: 'user', content: prompts.BUDGET_EXHAUSTED_FINALIZATION_PROMPT }]); if (response.finish_reason !== 'error' && !response.tool_calls.length && response.content?.trim()) terminal = stripThink(response.content); }
+      try {
+        response = await invoke(messages, [], undefined, true, [{ role: 'user', content: prompts.BUDGET_EXHAUSTED_FINALIZATION_PROMPT }]);
+        if (response.finish_reason !== 'error' && !response.tool_calls.length && response.content?.trim()) {
+          terminal = stripThink(response.content);
+          result.finalizedAtIterationLimit = Boolean(terminal.trim());
+          if (!result.finalizedAtIterationLimit) terminal = fallback;
+        }
+      }
       catch (error) { if (signal.aborted) throw error; }
     }
     result.final_content = lengths.length ? `${lengths.join('').trimEnd()}\n\n${terminal.trimStart()}`.trim() : terminal; appendFinal(terminal, response);
