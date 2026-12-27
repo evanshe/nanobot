@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
-from importlib.metadata import entry_points
+from importlib.metadata import EntryPoints, entry_points
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -19,6 +19,10 @@ _SKIP_MODULES = frozenset({
     "base", "schema", "registry", "context", "loader", "config",
     "file_state", "sandbox", "mcp", "__init__", "runtime_control",
 })
+
+def declared_tool_entry_points() -> EntryPoints:
+    """Read installed plugin metadata without importing or invoking plugins."""
+    return entry_points(group="nanobot.tools")
 
 
 class ToolLoader:
@@ -68,7 +72,7 @@ class ToolLoader:
             return self._plugins
         plugins: dict[str, type[Tool]] = {}
         try:
-            eps = entry_points(group="nanobot.tools")
+            eps = declared_tool_entry_points()
         except Exception:
             return plugins
         for ep in eps:

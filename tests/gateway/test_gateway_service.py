@@ -37,6 +37,7 @@ def test_systemd_install_dry_run_renders_user_unit(tmp_path):
     assert result.content is not None
     assert 'WorkingDirectory="/tmp/nanobot workspace"' in result.content
     assert 'ExecStart=/venv/bin/python -m nanobot gateway --foreground --port 18790 --verbose' in result.content
+    assert "--runtime python" in result.content
     assert '--workspace "/tmp/nanobot workspace" --config /tmp/nanobot/config.json' in result.content
     assert 'Restart=on-failure' in result.content
     assert 'SuccessExitStatus=SIGTERM' in result.content
@@ -103,6 +104,8 @@ def test_launchd_install_dry_run_renders_plist(tmp_path):
         "/Users/test/.nanobot/workspace",
         "--config",
         "/Users/test/.nanobot/config.json",
+        "--runtime",
+        "python",
     ]
     assert payload["KeepAlive"] == {"SuccessfulExit": False}
     assert payload["RunAtLoad"] is True

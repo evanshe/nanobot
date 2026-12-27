@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createServer, request as requestHttp } from 'node:http';
 import { createHash } from 'node:crypto';
-import { cp, mkdtemp, mkdir, readFile, readlink, readdir, rm, writeFile, chmod, stat } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readlink, readdir, rename, rm, writeFile, chmod, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1521,4 +1521,145 @@ test('installed CLI supports local wheel strategies and preserves optional featu
     await rm(directory, { recursive: true, force: true });
   }
   t.diagnostic('Installed plugins CLI ownership, native offline pip and uv wheels, bundled execution and Homebrew manager boundary through the installed TypeScript gateway');
+});
+
+test('installed Python tool entry points require runtime selection and work from the service launch command', { timeout: 220000 }, async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'nanobot-python-entrypoint-')), installation = join(folder, 'installation');
+  const source = { configRoot: join(folder, 'source-config'), stateRoot: join(folder, 'source-state'), workspaceRoot: join(folder, 'source-workspace') };
+  const environment = {
+    HOME: folder, PATH: '', LANG: 'C.UTF-8', NO_COLOR: '1', COLUMNS: '1000',
+    HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1,localhost,::1',
+  };
+  for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
+  const configPath = join(source.configRoot, 'config.json'), secret = 'SYNTHETIC_PYTHON_TOOL_BOOTSTRAP';
+  const reserve = async () => {
+    const server = createServer();
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    return address.port;
+  };
+  const healthPort = await reserve(), webPort = await reserve();
+  let requests = 0;
+  const receipts: string[] = [], errors: unknown[] = [];
+  const provider = createServer((request, response) => {
+    void (async () => {
+      assert.equal(request.url, '/v1/chat/completions');
+      let raw = '';
+      for await (const part of request) raw += part;
+      const input = JSON.parse(raw), last = input.messages.at(-1), done = last.role === 'tool';
+      if (!input.tools && JSON.stringify(input.messages).includes('You write short, neutral chat titles.')) {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          choices: [{ index: 0, message: { role: 'assistant', content: 'Python entry-point fixture' }, finish_reason: 'stop' }],
+        }));
+        return;
+      }
+      requests++;
+      assert.ok(input.tools.some((row: { function: { name: string } }) => row.function.name === 'fixture_entrypoint'));
+      if (done) receipts.push(String(last.content));
+      const tool = { id: 'entrypoint-' + requests, type: 'function', function: { name: 'fixture_entrypoint',
+        arguments: JSON.stringify({ mode: String(last.content).includes('fixture failure') ? 'failure' : 'success' }),
+      } };
+      const reply = done ? { content: 'Python entry-point reply' } : { tool_calls: [tool] };
+      const reason = done ? 'stop' : 'tool_calls';
+      if (input.stream) {
+        const delta = done ? reply : { tool_calls: [{ index: 0, ...tool }] };
+        response.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: reason }] }) + '\n\ndata: [DONE]\n\n');
+      } else {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', ...reply }, finish_reason: reason }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+      }
+    })().catch(error => { errors.push(error); response.writeHead(500).end(); });
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  assert.ok(address && typeof address === 'object');
+  const providerBase = 'http://127.0.0.1:' + address.port + '/v1', services = join(folder, 'services.json');
+  await writeFile(services, JSON.stringify({ providers: [{ providerBase, apiKey: 'SYNTHETIC_PLUGIN_PROVIDER' }], httpOrigins: [] }), { mode: 0o600 });
+  await writeFile(configPath, JSON.stringify({
+    agents: { defaults: { workspace: source.workspaceRoot, provider: 'custom', model: 'python-plugin-fixture', dream: { enabled: false } } },
+    providers: { custom: { apiKey: 'SYNTHETIC_PLUGIN_PROVIDER', apiBase: providerBase } },
+    gateway: { host: '127.0.0.1', port: healthPort, heartbeat: { enabled: false } },
+    channels: { websocket: { enabled: true, host: '127.0.0.1', port: webPort, path: '/ws', tokenIssueSecret: secret, websocketRequiresToken: true } },
+  }));
+  let child: ChildProcessWithoutNullStreams | undefined, peer: WebSocket | undefined;
+  try {
+    await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
+    const entry = join(installation, 'nanobot'), python = join(installation, 'python-env/bin/python'), profile = join(folder, 'pilot/pilot.json');
+    const pilotArgs = ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot,
+      '--source-workspace', source.workspaceRoot, '--services', services, '--model', 'python-plugin-fixture', '--provenance', 'synthetic-fixture', '--source-stopped'];
+    await command(python, [...pilotArgs, '--destination', join(folder, 'pilot')], environment);
+    const packageRoot = join(installation, 'python'), record = join(packageRoot, 'fixture_python_entrypoint-1.0.dist-info');
+    await mkdir(record);
+    await cp(fileURLToPath(new URL('./python-tool-plugin-fixture.py', import.meta.url)), join(packageRoot, 'fixture_python_entrypoint.py'));
+    await writeFile(join(record, 'METADATA'), 'Metadata-Version: 2.1\nName: fixture-python-entrypoint\nVersion: 1.0\n');
+    await writeFile(join(record, 'entry_points.txt'), '[nanobot.tools]\nfixture_entrypoint = fixture_python_entrypoint:FixtureEntryPointTool\n');
+    async function rejected(executable: string, args: string[]) {
+      const process = spawn(executable, args, { cwd: folder, env: environment });
+      let output = '';
+      process.stdout.on('data', bytes => { output += bytes; });
+      process.stderr.on('data', bytes => { output += bytes; });
+      const [status] = await once(process, 'close');
+      assert.ok(typeof status === 'number' && status !== 0, output);
+      assert.match(output, /nanobot\.tools[\s\S]*--runtime python/u);
+    }
+    const home = ['--home', source.configRoot];
+    await rejected(entry, [...home, 'gateway', '--foreground', '--config', configPath]);
+    await rejected(entry, ['gateway', '--runtime', 'typescript', '--pilot-profile', profile, '--foreground']);
+    await rejected(python, [...pilotArgs, '--destination', join(folder, 'refused-pilot')]);
+    assert.equal(requests, 0);
+
+    const service = await command(entry, [...home, 'gateway', 'install-service', '--config', configPath, '--port', String(healthPort), '--manager', 'systemd', '--dry-run'], environment);
+    const execStart = service.split('\n').find(line => line.startsWith('ExecStart='))?.slice('ExecStart='.length);
+    assert.ok(execStart, service);
+    const argv = execStart.split(/\s+/u);
+    assert.deepEqual(argv.slice(-2), ['--runtime', 'python']);
+    let diagnostics = '';
+    child = spawn(argv[0], argv.slice(1), { cwd: folder, env: environment });
+    child.stderr.on('data', bytes => { diagnostics += bytes; });
+    child.stdout.on('data', bytes => { diagnostics += bytes; });
+    async function until<T>(read: () => T | undefined | Promise<T | undefined>): Promise<T> {
+      for (let attempt = 0; attempt < 600; attempt++) {
+        if (child?.exitCode != null) assert.fail(diagnostics);
+        if (errors.length) throw errors[0];
+        const result = await read();
+        if (result !== undefined) return result;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.fail('Python plugin gateway did not settle. ' + diagnostics);
+    }
+    const origin = 'http://127.0.0.1:' + webPort;
+    const auth = await until(async () => {
+      const response = await fetch(origin + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret }, signal: AbortSignal.timeout(500) }).catch(() => undefined);
+      return response?.ok ? response.json() : undefined;
+    });
+    const socket = peer = new WebSocket(origin.replace('http:', 'ws:') + '/ws?token=' + auth.token), frames: ConfigObject[] = [];
+    socket.on('message', bytes => frames.push(JSON.parse(bytes.toString())));
+    await until(() => frames.find(frame => frame.event === 'ready'));
+    for (const mode of ['success', 'failure']) {
+      socket.send(JSON.stringify({ type: 'message', chat_id: 'python-plugin-' + mode, turn_id: 'plugin-' + mode, content: 'Run fixture ' + mode, webui: true }));
+      await until(() => frames.find(frame => frame.turn_id === 'plugin-' + mode && frame.event === 'turn_end'));
+      assert.equal(frames.some(frame => frame.turn_id === 'plugin-' + mode && frame.event === 'error'), false);
+    }
+    assert.equal(receipts.length, 2);
+    assert.equal(receipts[0], 'Synthetic entry-point success');
+    assert.match(receipts[1], /^Error: synthetic entry-point failure\n\n\[Consider this result/u);
+    assert.equal(requests, 4);
+    peer.close();
+    await stop(child);
+    child = undefined;
+
+    await rename(record, join(folder, 'removed-distribution-metadata'));
+    await rejected(python, [...pilotArgs, '--destination', join(folder, 'refused-recorded-pilot')]);
+    assert.equal(JSON.parse(await readFile(join(source.configRoot, '.config.json.python-tools.json'), 'utf8'))[0], 'fixture_entrypoint');
+  } finally {
+    peer?.close();
+    if (child) await stop(child);
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(folder, { recursive: true, force: true });
+  }
+  t.diagnostic('Installed Python CLI and service runtime selection, real distribution discovery and success/failure tool calls, and TypeScript creation and launch refusal');
 });

@@ -645,6 +645,9 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
     # A state/workspace ancestor of config could copy authentication domains
     # wholesale. A workspace nested under config is safe only when state is disjoint.
     config_root, state_root, workspace_root = (original[name] for name in _ROOT_NAMES)
+    from nanobot.config.runtime_owner import require_typescript_tool_compatibility
+
+    require_typescript_tool_compatibility(config_root / "config.json")
     if _within(state_root, config_root) or _within(workspace_root, config_root) or _within(state_root, workspace_root) or _within(workspace_root, state_root):
         raise ValueError("Source state/workspace roots must not contain config or overlap each other")
     destination = _absolute(destination)
@@ -669,6 +672,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
         stores = profile_data_paths(home=original["configRoot"], data_dir=original["configRoot"], config=original["configRoot"] / "config.json", workspace=original["workspaceRoot"])
         with data_access((*stores, original["stateRoot"]), updating=True):
             config_path = original["configRoot"] / "config.json"
+            require_typescript_tool_compatibility(config_path)
             _snapshot(config_path, staging / "source-config.json", records, [0])
             raw = json.loads((staging / "source-config.json").read_text())
             environment = dict(os.environ)

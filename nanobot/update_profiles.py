@@ -45,6 +45,7 @@ class ProfileLaunch(BaseModel):
     working_directory: str
     verbose: bool
     lifetime: Literal["explicit", "on_demand"]
+    runtime: Literal["python"] = "python"
 
     @field_validator("home", "config_path", "workspace", "working_directory")
     @classmethod
@@ -55,7 +56,7 @@ class ProfileLaunch(BaseModel):
 
     def options(self, *, port: int) -> GatewayStartOptions:
         return GatewayStartOptions(home=self.home, config_path=self.config_path,
-                                   workspace=self.workspace, port=port, verbose=self.verbose)
+                                   workspace=self.workspace, port=port, verbose=self.verbose, runtime=self.runtime)
 
 
 class ProfileReceipt(BaseModel):
@@ -195,12 +196,16 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
         stop_protocol=1 if cooperative_stop else None,
         launch=ProfileLaunch(home=options.home, config_path=options.config_path,
                              workspace=options.workspace, working_directory=str(Path.cwd().resolve()),
-                             verbose=options.verbose, lifetime=status.lifetime),
+                             verbose=options.verbose, lifetime=status.lifetime, runtime=options.runtime),
     )
     if grant is not None and grant.participant != receipt.id:
         raise ValueError("Startup grant belongs to a different gateway instance")
     with profile_data_access(home=Path(receipt.home), data_dir=Path(receipt.data_dir),
                              config=Path(receipt.config), workspace=Path(receipt.workspace), grant=grant):
+        if grant is None:
+            from nanobot.config.runtime_owner import record_python_tool_requirements
+
+            record_python_tool_requirements(instance.config_path)
         with FileLock(str(directory / "profiles.lock"), timeout=5):
             _save(directory, receipt)
         try:

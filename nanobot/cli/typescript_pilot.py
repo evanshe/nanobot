@@ -34,11 +34,14 @@ def _observe_installation(root: Path) -> object:
 
 
 def run_private_pilot(profile: Path, *, port: int | None = None) -> None:
+    from nanobot.config.runtime_owner import require_typescript_tool_compatibility
     from nanobot.data_access import data_access
 
     root = _installed_pilot_root(profile)
     raw = json.loads(profile.read_text())
     target = raw["target"]
+    source_config = Path(raw["source"]["configRoot"]) / "config.json"
+    require_typescript_tool_compatibility(source_config)
     private_home = profile.parent
     # The lease namespace belongs to the private home. The runtime inherits
     # no host account, proxy, config or runtime selector.

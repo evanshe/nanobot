@@ -10,6 +10,7 @@ import typer
 from loguru import logger
 from rich.console import Console
 
+from nanobot.config.runtime_owner import python_tool_requirements
 from nanobot.config.schema import Config
 from nanobot.gateway import (
     GatewayAlreadyRunningError,
@@ -145,11 +146,11 @@ def create_gateway_app(
         config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
         foreground: bool = typer.Option(False, "--foreground", help="Run in the foreground"),
         background: bool = typer.Option(False, "--background", help="Start as a background process"),
-        runtime_choice: str = typer.Option("python", "--runtime", help="Gateway runtime: python or explicit private typescript pilot"),
+        runtime_choice: str | None = typer.Option(None, "--runtime", help="Gateway runtime: python (default) or explicit private typescript pilot"),
         pilot_profile: Path | None = typer.Option(None, "--pilot-profile", help="Canonical private pilot.json for TypeScript"),
     ) -> None:
         """Start the nanobot gateway."""
-        if runtime_choice not in {"python", "typescript"}:
+        if runtime_choice not in {None, "python", "typescript"}:
             ctx.fail("--runtime must be python or typescript")
         if runtime_choice == "typescript":
             if ctx.invoked_subcommand or pilot_profile is None or config is not None or workspace is not None or background:
@@ -168,6 +169,12 @@ def create_gateway_app(
                     f"'nanobot gateway {ctx.invoked_subcommand} --help'."
                 )
             return
+        if runtime_choice is None:
+            from nanobot.config.loader import get_config_path
+
+            selected = Path(config).expanduser() if config is not None else get_config_path()
+            if python_tool_requirements(selected):
+                ctx.fail("This gateway depends on nanobot.tools. Select --runtime python explicitly.")
         if foreground and background:
             console.print("[red]Error: --foreground and --background cannot be used together.[/red]")
             raise typer.Exit(1)

@@ -149,12 +149,29 @@ def test_actual_gateway_is_parked_until_exact_runtime_activation(private_home, t
     }))
     source = Path(__file__).resolve().parents[1]
     marker = tmp_path / "mcp-started"
+    plugin_probe = tmp_path / "loaded-tool-entrypoint"
+    plugin_site = tmp_path / "plugin-site"
+    plugin_site.mkdir()
+    plugin_fixture = source / "packages/runtime-ts/test/python-tool-plugin-fixture.py"
+    (plugin_site / "fixture_python_entrypoint.py").write_bytes(plugin_fixture.read_bytes())
+    dist_info = plugin_site / "fixture_python_entrypoint-1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text("Metadata-Version: 2.1\nName: fixture-python-entrypoint\nVersion: 1.0\n")
+    (dist_info / "entry_points.txt").write_text("[nanobot.tools]\nfixture_entrypoint = fixture_python_entrypoint:FixtureEntryPointTool\n")
     bootstrap = (
-        f"import sys, runpy; sys.path.insert(0, {str(source)!r})\n"
+        f"import sys, runpy; sys.path.insert(0, {str(source)!r}); sys.path.insert(0, {str(plugin_site)!r})\n"
         "from pathlib import Path\nimport os\n"
         "from nanobot.cli import gateway_runtime\n"
         "from nanobot.agent.tools.mcp import MCPProvider\n"
         "gateway_runtime.warmup_token_encoding = lambda: None\n"
+        "from nanobot.agent.tools.loader import ToolLoader\n"
+        "original_plugins = ToolLoader._discover_plugins\n"
+        "def observe_plugins(self):\n"
+        "    plugins = original_plugins(self)\n"
+        "    assert 'fixture_entrypoint' in plugins\n"
+        f"    Path({str(plugin_probe)!r}).write_text(str(os.getpid()))\n"
+        "    return plugins\n"
+        "ToolLoader._discover_plugins = observe_plugins\n"
         "async def observe_connect(self):\n"
         "    assert 'NANOBOT_UPDATE_STARTUP_TOKEN' not in os.environ\n"
         f"    Path({str(marker)!r}).touch()\n"
@@ -181,6 +198,7 @@ def test_actual_gateway_is_parked_until_exact_runtime_activation(private_home, t
             assert command[1:3] == ["-I", "-S"]
             command = [command[0], "-I", "-S", "-c", script, *command[3:]]
         elif command[1:3] == ["-m", "nanobot"]:
+            assert command[-2:] == ["--runtime", "python"]
             script = bootstrap + "from nanobot.cli.entry import main\nmain()\n"
             command = [command[0], "-c", script, *command[3:]]
             kwargs["cwd"] = cwd
@@ -203,6 +221,8 @@ def test_actual_gateway_is_parked_until_exact_runtime_activation(private_home, t
         _wait(lambda: runtime.status().ready, "Original isolated gateway did not become ready")
         previous = inspect_profiles(sys.prefix)[0].receipt
         assert previous.launch.working_directory == str(cwd)
+        assert previous.launch.runtime == "python"
+        assert plugin_probe.read_text() == str(previous.pid)
         assert runtime.stop(timeout_s=10).ok
         assert children[-1].wait(timeout=10) == 0
         marker.unlink()
@@ -247,6 +267,8 @@ def test_actual_gateway_is_parked_until_exact_runtime_activation(private_home, t
         assert not pending_update_path().exists()
         current = verify_restarted_profile(previous, version=spec.version, job_id=spec.plan_id, maintenance=False)
         assert current.run_id != previous.run_id
+        assert current.launch.runtime == "python"
+        assert plugin_probe.read_text() == str(current.pid)
         _wait(marker.exists, "MCP did not start after activation")
         assert _http(web_port, "/webui/bootstrap")[0] == 200
         with installation_access(), data_access([workspace / "sessions"]):

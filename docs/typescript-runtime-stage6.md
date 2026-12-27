@@ -213,3 +213,9 @@ When a workspace plugin can no longer be fingerprinted within the approved limit
 - **P1** A generated MCP resource or prompt tool name can equal the original name of a native MCP tool. Selecting that generated name can also grant the native tool. Use distinct names when configuring an allowlist.
 - **P1** An explicit MCP server named `plugin-foo` can share a selection name with workspace Agent Plugin `foo`. The catalog can show one row while distributing tools from both owners. Use distinct server and plugin selection names.
 - **P2** An OAuth client or scope change invalidates prior credentials. The catalog can still report an authorization for that URL. Start a fresh authorization after changing the client or scope.
+
+## 6.7 Python SDK and tool entry points
+
+Python remains the default gateway for ordinary configurations. The Python loader discovers installed `nanobot.tools` entry points by default. A gateway using those entry points requires explicit `--runtime python` selection. The Python gateway records observed entry points beside its configuration so the pilot creator can reject a dependent instance even when the copying installation has a different package set. The installed TypeScript launcher checks the original configuration and its own installed metadata before execution.
+
+Generated background and service commands select Python explicitly. The updater retains the Python selector in the verified launch receipt and restarts the original configuration and workspace with the Python gateway. Receipts from releases that only supported the Python gateway continue to resolve as Python. The local acceptance loads a real entry-point distribution and covers successful execution and the legacy tool error result.
