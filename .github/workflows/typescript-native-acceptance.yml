@@ -1,0 +1,111 @@
+name: Packaged TypeScript acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [migration/typescript-runtime]
+    paths: ['.github/workflows/typescript-native-acceptance.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, target: linux-x64, linux_abi: x86_64-linux-gnu.2.28}
+          - {runner: ubuntu-24.04-arm, target: linux-arm64, linux_abi: aarch64-linux-gnu.2.28}
+          - {runner: macos-15, target: darwin-arm64}
+          - {runner: macos-15-intel, target: darwin-x64}
+          - {runner: windows-latest, target: win32-x64}
+    defaults:
+      run:
+        shell: bash
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      LINUX_ABI: ${{ matrix.linux_abi }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+          bun-download-url: ${{ runner.os == 'Windows' && 'https://github.com/oven-sh/bun/releases/download/bun-v1.3.13/bun-windows-x64-baseline.zip' || '' }}
+
+      - name: Build frontend assets, TUI and Python wheel
+        run: |
+          python -m pip install build
+          (cd tui && bun install --frozen-lockfile && bun run build &&
+            bun scripts/release-notices.ts "$NATIVE_TARGET" &&
+            python scripts/package-release.py "$NATIVE_TARGET")
+          python -m build --wheel --outdir "$RUNNER_TEMP/python-dist"
+          wheel=$(find "$RUNNER_TEMP/python-dist" -name '*.whl' -print -quit)
+          python -m pip install "$wheel"
+
+      - name: Build and verify production runtime on the target ABI
+        run: |
+          mkdir "$RUNNER_TEMP/node-input"
+          node_version=$(python -c 'from nanobot.cli.typescript_package import NODE_VERSION; print(NODE_VERSION)')
+          node_archive=$(python -c 'import os; from nanobot.cli.typescript_package import archive_name; print(archive_name(os.environ["NATIVE_TARGET"]))')
+          node_base="https://nodejs.org/dist/v$node_version"
+          curl --fail --silent --show-error --location "$node_base/$node_archive" --output "$RUNNER_TEMP/node-input/$node_archive"
+          extras=()
+          if [[ "$NATIVE_TARGET" == win32-* ]]; then
+            curl --fail --silent --show-error --location "$node_base/node-v$node_version-headers.tar.gz" --output "$RUNNER_TEMP/node-input/headers.tar.gz"
+            curl --fail --silent --show-error --location "$node_base/win-x64/node.lib" --output "$RUNNER_TEMP/node-input/node.lib"
+            extras=(--node-headers "$RUNNER_TEMP/node-input/headers.tar.gz" --node-import-library "$RUNNER_TEMP/node-input/node.lib")
+          fi
+          if [[ -n "$LINUX_ABI" ]]; then
+            python -m pip install 'ziglang==0.14.1'
+            zig=$(python -c 'import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).with_name("zig"))')
+            export CC="$zig cc -target $LINUX_ABI" CXX="$zig c++ -target $LINUX_ABI"
+          elif [[ "$NATIVE_TARGET" == darwin-* ]]; then
+            export MACOSX_DEPLOYMENT_TARGET=14.0
+          fi
+          python -m scripts.build_ts_runtime_bundle --node-archive "$RUNNER_TEMP/node-input/$node_archive" "${extras[@]}" \
+            --output "$RUNNER_TEMP/runtime-bundle" --report "$RUNNER_TEMP/native-abi.json"
+
+      - name: Build the enhanced native wheel and cache offline dependencies
+        run: |
+          python -m scripts.build_tui_wheels \
+            --wheel "$(find "$RUNNER_TEMP/python-dist" -name '*.whl' -print -quit)" \
+            --tui-dir tui/dist --target "$NATIVE_TARGET" --runtime-bundle "$RUNNER_TEMP/runtime-bundle" \
+            --out-dir "$RUNNER_TEMP/native-wheel"
+          wheel=$(find "$RUNNER_TEMP/native-wheel" -name '*.whl' -print -quit)
+          python -m pip download --only-binary=:all: --dest "$RUNNER_TEMP/wheelhouse" "$wheel"
+          version=$(python -c 'import nanobot; print(nanobot.__version__)')
+          printf 'ACCEPTANCE_WHEEL=%s\nACCEPTANCE_VERSION=%s\n' "$wheel" "$version" >> "$GITHUB_ENV"
+
+      - name: Verify offline public installer, Python default, and TypeScript lifecycle
+        run: |
+          python -I scripts/verify_installed_release.py --install-wheel "$ACCEPTANCE_WHEEL" \
+            --wheelhouse "$RUNNER_TEMP/wheelhouse" --version "$ACCEPTANCE_VERSION" --commit "$GITHUB_SHA" --gateway \
+            --report "$RUNNER_TEMP/native-install.json" --typescript-report "$RUNNER_TEMP/native-typescript.json"
+
+      - name: Verify private TypeScript update and recovery with unmodified candidate
+        run: |
+          python -I scripts/verify_packaged_update.py --typescript --wheel "$ACCEPTANCE_WHEEL" \
+            --wheelhouse "$RUNNER_TEMP/wheelhouse" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/native-update"
+
+      - name: Retain only structured evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: typescript-acceptance-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/native-abi.json
+            ${{ runner.temp }}/native-install.json
+            ${{ runner.temp }}/native-typescript.json
+            ${{ runner.temp }}/native-update/packaged-update-report.json
+            ${{ runner.temp }}/native-update/packaged-update-timings.json
+            ${{ runner.temp }}/native-update/*/phase-failure.json
+          retention-days: 3
+          if-no-files-found: warn

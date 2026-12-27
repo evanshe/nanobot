@@ -30,12 +30,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from nanobot.release_trust import verify_release_approval
 from nanobot.releases import (
     RELEASE_DOWNLOAD,
+    RUNTIME_RELEASE_MANIFEST,
     Channel,
     ReleaseArtifact,
     ReleaseCatalogue,
     ReleaseManifest,
     ReleasePointer,
     ReleaseRecord,
+    RuntimeReleaseManifest,
+    Sha256,
     release_filenames,
     release_version,
 )
@@ -70,7 +73,8 @@ class ReleaseTarget(ReleaseRecord):
     version: str
     artifact: ReleaseArtifact
     url: str
-    source: Literal["pypi", "github"]
+    source: Literal["pypi", "github", "runtime"]
+    runtime_manifest_sha256: Sha256 | None = Field(default=None, exclude_if=lambda value: value is None)
     pointer: ReleasePointer | None = None
     catalogue_generation: int = Field(default=0, ge=0)
 
@@ -84,12 +88,23 @@ class ReleaseTarget(ReleaseRecord):
         _url(self.url, {"files.pythonhosted.org"} if self.source == "pypi" else {"github.com"})
         if unquote(urlsplit(self.url).path.rsplit("/", 1)[-1]) != self.artifact.filename:
             raise ValueError("Wheel URL and filename differ")
-        if self.source == "github":
+        if self.source in {"github", "runtime"}:
             expected = f"https://github.com/HKUDS/nanobot/releases/download/v{self.version}/{self.artifact.filename}"
-            if self.url != expected or not self.pointer or self.pointer.version != self.version or self.catalogue_generation < 1:
+            if self.url != expected:
                 raise ValueError("GitHub target must identify the exact official candidate")
-        elif self.pointer is not None or self.catalogue_generation or Version(self.version).is_prerelease:
-            raise ValueError("PyPI discovery is for stable releases")
+        if self.source == "runtime":
+            if self.runtime_manifest_sha256 is None:
+                raise ValueError("The TypeScript wheel must pin its separate release manifest")
+            if self.pointer is None and (self.catalogue_generation or Version(self.version).is_prerelease):
+                raise ValueError("Preview TypeScript wheels require a catalogue-bound base manifest")
+        elif self.runtime_manifest_sha256 is not None:
+            raise ValueError("Only TypeScript wheel selections carry a runtime manifest")
+        if self.pointer is not None and (self.source == "pypi" or self.pointer.version != self.version or self.catalogue_generation < 1):
+            raise ValueError("GitHub target must identify the exact official candidate")
+        if self.source == "github" and self.pointer is None or self.source == "pypi" and (
+            self.catalogue_generation or Version(self.version).is_prerelease
+        ):
+            raise ValueError("Release source and channel identity differ")
         return self
 
 
@@ -134,10 +149,16 @@ class ReleaseFeed:
     """
 
     def __init__(self, cache_dir: Path, *, transport: httpx.AsyncBaseTransport | None = None,
-                 python_version: str | None = None, supported_tags: list[Tag] | None = None) -> None:
+                 python_version: str | None = None, supported_tags: list[Tag] | None = None,
+                 typescript: bool | None = None) -> None:
         self.cache_dir = cache_dir
         self.python_version = python_version or platform.python_version()
         self.tags = list(sys_tags()) if supported_tags is None else supported_tags
+        if typescript is None:
+            import nanobot
+
+            typescript = (Path(nanobot.__file__).resolve().parent / "ts_runtime/manifest.json").is_file()
+        self.typescript = typescript
         self.client = httpx.AsyncClient(
             transport=transport or PinnedDNSAsyncTransport(), trust_env=False,
             timeout=20, follow_redirects=False,
@@ -208,7 +229,7 @@ class ReleaseFeed:
             atomic_write_lines(self.cache_dir / "catalogue.json", [candidate.model_dump_json()])
         return candidate.catalogue
 
-    async def stable(self, version: str | None = None) -> ReleaseTarget:
+    async def stable(self, version: str | None = None, *, typescript: bool | None = None) -> ReleaseTarget:
         suffix = f"/{release_version(version)}" if version else ""
         payload, _ = await self._read(f"{PYPI_URL}{suffix}/json", limit=4 * 1024 * 1024)
         release = _PyPIRelease.model_validate_json(payload or b"")
@@ -224,16 +245,20 @@ class ReleaseFeed:
             raise ReleaseFeedError("The release has been withdrawn from PyPI", code="withdrawn")
         if not SpecifierSet(release.info.requires_python).contains(self.python_version, prereleases=True):
             raise ReleaseFeedError(f"Release requires Python {release.info.requires_python}", code="unsupported")
+        use_typescript = self.typescript if typescript is None else typescript
         for tag in self.tags:
             for file in release.urls:
                 if not file.filename.endswith(".whl") or tag not in parse_wheel_filename(file.filename)[3]:
                     continue
                 if file.requires_python and not SpecifierSet(file.requires_python).contains(self.python_version, prereleases=True):
                     continue
-                return ReleaseTarget(
+                base = ReleaseTarget(
                     version=identity, source="pypi", url=file.url,
                     artifact=ReleaseArtifact(filename=file.filename, size=file.size, sha256=file.digests["sha256"]),
                 )
+                if use_typescript:
+                    return await self._runtime_target(base)
+                return base
         raise ReleaseFeedError("No compatible wheel is available for this Python and platform", code="unsupported")
 
     async def latest(self, channel: Channel) -> ReleaseTarget:
@@ -278,7 +303,9 @@ class ReleaseFeed:
                 return None, True
             raise
 
-    async def _from_pointer(self, pointer: ReleasePointer, generation: int) -> ReleaseTarget:
+    async def _from_pointer(
+        self, pointer: ReleasePointer, generation: int, *, typescript: bool | None = None,
+    ) -> ReleaseTarget:
         payload, _ = await self._read(pointer.manifest_url, limit=64 * 1024)
         manifest = pointer.verify_manifest(payload or b"")
         try:
@@ -287,17 +314,41 @@ class ReleaseFeed:
             raise ReleaseFeedError("No compatible Preview wheel is available", code="unsupported") from exc
         # A stable successor in the Preview channel must still be available on PyPI.
         if not Version(manifest.version).is_prerelease:
-            stable = await self.stable(manifest.version)
+            stable = await self.stable(manifest.version, typescript=False)
             if stable.artifact != artifact:
                 raise ReleaseFeedError("GitHub and PyPI stable artifacts differ")
-        return ReleaseTarget(version=manifest.version, artifact=artifact, source="github",
+        base = ReleaseTarget(version=manifest.version, artifact=artifact, source="github",
                              url=manifest.artifact_url(artifact).split("#", 1)[0],
                              pointer=pointer, catalogue_generation=generation)
+        use_typescript = self.typescript if typescript is None else typescript
+        if use_typescript:
+            return await self._runtime_target(base, base_payload=payload)
+        return base
+
+    async def _runtime_target(self, base: ReleaseTarget, *, base_payload: bytes | None = None) -> ReleaseTarget:
+        directory = f"{RELEASE_DOWNLOAD}/v{base.version}/"
+        if base_payload is None:
+            base_payload, _ = await self._read(directory + "release-manifest.json", limit=64 * 1024)
+        approved_base = ReleaseManifest.model_validate_json(base_payload or b"")
+        if base.artifact not in approved_base.artifacts:
+            raise ReleaseFeedError("The TypeScript release has no matching base wheel")
+        payload, _ = await self._read(directory + RUNTIME_RELEASE_MANIFEST, limit=64 * 1024)
+        extension = RuntimeReleaseManifest.model_validate_json(payload or b"")
+        try:
+            extension.verify_base(base_payload or b"", approved_base)
+            wheel = extension.wheel_for(supported_tags=self.tags)
+        except ValueError as exc:
+            raise ReleaseFeedError(str(exc), code="unsupported") from exc
+        return ReleaseTarget(
+            version=base.version, artifact=wheel, source="runtime", url=directory + wheel.filename,
+            runtime_manifest_sha256=hashlib.sha256(payload or b"").hexdigest(),
+            pointer=base.pointer, catalogue_generation=base.catalogue_generation,
+        )
 
     async def revalidate(self, target: ReleaseTarget) -> None:
         """Validate the approved target, never replace it with a new latest version."""
-        if target.source == "pypi":
-            current = await self.stable(target.version)
+        if target.pointer is None:
+            current = await self.stable(target.version, typescript=target.source == "runtime")
         else:
             catalogue = await self.catalogue()
             if catalogue.generation < target.catalogue_generation:
@@ -305,8 +356,10 @@ class ReleaseFeed:
             if target.version in catalogue.withdrawn:
                 raise ReleaseFeedError(f"Release withdrawn: {catalogue.withdrawn[target.version]}")
             assert target.pointer is not None
-            current = await self._from_pointer(target.pointer, catalogue.generation)
-        if (current.artifact, current.url) != (target.artifact, target.url):
+            current = await self._from_pointer(target.pointer, catalogue.generation, typescript=target.source == "runtime")
+        if (current.artifact, current.url, current.runtime_manifest_sha256) != (
+            target.artifact, target.url, target.runtime_manifest_sha256,
+        ):
             raise ReleaseFeedError("The approved release artifact has changed")
         await self._authorize(target)
 
@@ -319,20 +372,34 @@ class ReleaseFeed:
         """
         base = f"{RELEASE_DOWNLOAD}/v{target.version}/release-manifest.json"
         payload, _ = await self._read(base, limit=64 * 1024)
-        signature, _ = await self._read(base + ".sigstore.json", limit=256 * 1024)
-        try:
-            await asyncio.wait_for(
-                asyncio.to_thread(verify_release_approval, payload or b"", signature or b""), timeout=30,
-            )
-        except TimeoutError as exc:
-            # The verifier thread can only read/refresh public trust metadata;
-            # it has no installation capability even if its IO finishes later.
-            raise ReleaseFeedError("Release approval verification timed out; keep the current version and retry") from exc
+        await self._verify_approval(base, payload or b"")
         manifest = ReleaseManifest.model_validate_json(payload or b"")
-        if manifest.version != target.version or target.artifact not in manifest.artifacts:
+        if manifest.version != target.version:
             raise ReleaseFeedError("Release approval does not match the selected package")
         if target.pointer is not None:
             target.pointer.verify_manifest(payload or b"")
+        if target.source == "runtime":
+            extension_url = base.removesuffix("release-manifest.json") + RUNTIME_RELEASE_MANIFEST
+            extra, _ = await self._read(extension_url, limit=64 * 1024)
+            if not extra or hashlib.sha256(extra).hexdigest() != target.runtime_manifest_sha256:
+                raise ReleaseFeedError("The TypeScript release approval has changed")
+            await self._verify_approval(extension_url, extra)
+            extension = RuntimeReleaseManifest.model_validate_json(extra)
+            extension.verify_base(payload or b"", manifest)
+            artifacts = extension.artifacts
+        else:
+            artifacts = manifest.artifacts
+        if target.artifact not in artifacts:
+            raise ReleaseFeedError("Release approval does not match the selected package")
+
+    async def _verify_approval(self, url: str, payload: bytes) -> None:
+        signature, _ = await self._read(url + ".sigstore.json", limit=256 * 1024)
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(verify_release_approval, payload, signature or b""), timeout=30,
+            )
+        except TimeoutError as exc:
+            raise ReleaseFeedError("Release approval verification timed out; keep the current version and retry") from exc
 
     async def download(self, target: ReleaseTarget, directory: Path) -> Path:
         """Stage one verified wheel. No execution, install, or extraction occurs."""

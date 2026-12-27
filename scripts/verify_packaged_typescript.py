@@ -162,6 +162,7 @@ def stream_with_contention(
 def probe(wheel: Path) -> dict[str, object]:
     retained = {key: value for key, value in os.environ.items() if key.upper() in {
         "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PROCESSOR_IDENTIFIER",
     }}
     with tempfile.TemporaryDirectory(prefix="nanobot native TypeScript ") as temporary:
         root = Path(temporary).resolve()

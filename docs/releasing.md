@@ -150,6 +150,20 @@ Before setting the repository variable `NANOBOT_RELEASE_SIGNING_ENABLED=true`, a
 
 After candidate tests and dependency review, take version, manifest SHA-256, source SHA and candidate SHA from retained acceptance evidence, not public downloads. Upload the proposed manifest through the separately authorized release handoff, then manually run **Approve Exact Release** from `main` with those values and obtain environment review. The hash-locked job checks/signs the exact manifest without installing candidate code or writing releases, PyPI or the catalogue. Separately authorize attaching its proof, verify the public proof before advancing either channel, and preserve it with candidate evidence before its three-day CI expiry.
 
+### Optional packaged TypeScript wheels
+
+Keep the original 16 manifest entries, their exact bytes, and the six existing PyPI distributions. Enhanced Linux wheels use `manylinux_2_28`, enhanced macOS wheels use `macosx_14_0`, and Windows x64 uses the existing platform tag with wheel build tag `1`. Python remains the default in either distribution. Legacy installers and update clients continue to use the original manifest and download paths.
+
+Build the five TypeScript bundles in their native environments at the candidate checkout. Use the pinned Node archive, locked npm graph and native ABI checks from [Packaged TypeScript runtime](typescript-runtime-stage6.md#68-packaged-typescript-runtime). The read-only **Packaged TypeScript acceptance** workflow checks the five builds and reports installed start/stop, local streaming, contention, successful updates and recovery. Retain review evidence from those native builds and run the assembler from the same versioned candidate checkout using the five bundle directories named by target.
+
+```bash
+python -m scripts.prepare_typescript_release --base ./approved-candidate \
+  --wheel ./intermediate/nanobot_ai-VERSION-py3-none-any.whl \
+  --bundles ./native-bundles --output ./typescript-candidate
+```
+
+The assembler verifies the immutable base candidate, wheel identity, TypeScript source, compressed TUI, native inventory, and exact set of five enhanced artifacts. It emits `typescript-wheels.json` in the separate directory. Only a separately authorized GitHub release handoff can attach these files. In **Approve Exact Release**, supply the independently reviewed `runtime_manifest_sha256` in addition to all original inputs. That workflow verifies the base hash and candidate binding and produces `typescript-wheels.json.sigstore.json` using the same protected identity. Attach and verify each approval against its own manifest. Do not add the enhanced wheels to the original 16 asset records or the original PyPI upload list. Enhanced installs require both approvals before package download or shutdown, including same-version digest and catalogue checks.
+
 Regenerate the signing lock only in a reviewed dependency update:
 
 ```bash

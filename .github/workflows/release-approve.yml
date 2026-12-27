@@ -14,6 +14,10 @@ on:
         description: SHA-256 from the independently reviewed candidate evidence
         required: true
         type: string
+      runtime_manifest_sha256:
+        description: Optional SHA-256 for the separately reviewed TypeScript wheel manifest
+        required: false
+        type: string
       source_commit:
         description: Reviewed full source SHA
         required: true
@@ -43,6 +47,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+      RUNTIME_MANIFEST_SHA256: ${{ inputs.runtime_manifest_sha256 }}
       SOURCE_COMMIT: ${{ inputs.source_commit }}
       CANDIDATE_COMMIT: ${{ inputs.candidate_commit }}
     steps:
@@ -62,22 +67,31 @@ jobs:
           [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.dev[0-9]+|\.post[0-9]+)?$ ]]
           gh release download "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" \
             --pattern release-manifest.json --dir "$RUNNER_TEMP/approval"
+          if [[ -n "$RUNTIME_MANIFEST_SHA256" ]]; then
+            [[ "$RUNTIME_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            gh release download "v$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" \
+              --pattern typescript-wheels.json --dir "$RUNNER_TEMP/approval"
+          fi
       - name: Bind the signature to reviewed evidence
         run: |
+          runtime=()
+          if [[ -n "$RUNTIME_MANIFEST_SHA256" ]]; then
+            runtime=(--runtime-manifest "$RUNNER_TEMP/approval/typescript-wheels.json"
+                     --runtime-sha256 "$RUNTIME_MANIFEST_SHA256")
+          fi
           python -m scripts.verify_release_approval \
             --manifest "$RUNNER_TEMP/approval/release-manifest.json" \
             --sha256 "$MANIFEST_SHA256" --version "$RELEASE_VERSION" \
-            --source-commit "$SOURCE_COMMIT" --candidate-commit "$CANDIDATE_COMMIT"
-      - name: Sign and verify the exact manifest
+            --source-commit "$SOURCE_COMMIT" --candidate-commit "$CANDIDATE_COMMIT" "${runtime[@]}"
+      - name: Sign and verify the exact manifests
         run: |
-          python -m sigstore sign --no-default-files \
-            --bundle "$RUNNER_TEMP/approval/release-manifest.json.sigstore.json" \
-            "$RUNNER_TEMP/approval/release-manifest.json"
-          python -m sigstore verify identity \
-            --cert-identity 'https://github.com/HKUDS/nanobot/.github/workflows/release-approve.yml@refs/heads/main' \
-            --cert-oidc-issuer 'https://token.actions.githubusercontent.com' \
-            --bundle "$RUNNER_TEMP/approval/release-manifest.json.sigstore.json" \
-            "$RUNNER_TEMP/approval/release-manifest.json"
+          for manifest in "$RUNNER_TEMP"/approval/*.json; do
+            python -m sigstore sign --no-default-files --bundle "$manifest.sigstore.json" "$manifest"
+            python -m sigstore verify identity \
+              --cert-identity 'https://github.com/HKUDS/nanobot/.github/workflows/release-approve.yml@refs/heads/main' \
+              --cert-oidc-issuer 'https://token.actions.githubusercontent.com' \
+              --bundle "$manifest.sigstore.json" "$manifest"
+          done
       - name: Retain small approval proof for the separate publication handoff
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -17,6 +17,7 @@ from nanobot.releases import (
 )
 
 PLATFORM = "macosx_13_0_arm64"
+REAL_AUTHORIZE = ReleaseFeed._authorize
 
 
 @pytest.fixture(autouse=True)
@@ -283,3 +284,86 @@ async def test_corrupt_manifest_cannot_select_a_different_build(tmp_path):
     ))) as client:
         with pytest.raises(ValueError, match="checksum"):
             await client.latest("preview")
+
+
+@pytest.mark.parametrize("channel", ["stable", "preview"])
+@pytest.mark.parametrize("change", ["valid", "unapproved", "different_base", "replaced"])
+async def test_native_extension_requires_independent_approval_of_the_exact_base_and_extension(
+    tmp_path, monkeypatch, channel, change,
+):
+    from nanobot.cli.typescript_package import MANAGED_PACKAGES, runtime_wheel_filename
+    from nanobot.releases import RELEASE_DOWNLOAD, RUNTIME_RELEASE_MANIFEST, RuntimeReleaseManifest
+
+    version = "0.3.5" if channel == "stable" else "0.3.6.dev42"
+    pointer, payload, data = preview(version)
+    base_url = f"{RELEASE_DOWNLOAD}/v{version}/"
+    extension_url = base_url + RUNTIME_RELEASE_MANIFEST
+    extension = RuntimeReleaseManifest(
+        version=version, candidate_commit=pointer.candidate_commit, base_manifest_sha256=pointer.manifest_sha256,
+        artifacts=[ReleaseArtifact(filename=runtime_wheel_filename(version, target), size=len(data),
+                                   sha256=hashlib.sha256(data).hexdigest()) for target in MANAGED_PACKAGES],
+    )
+    extra = extension.model_dump_json().encode()
+    requests = []
+    approvals = []
+
+    def verifier(raw, proof):
+        approvals.append((raw, proof))
+        if not (raw == payload and proof == b"legacy proof" or raw == extra and proof == b"extension proof"):
+            raise ValueError("Unapproved fixture bytes")
+
+    monkeypatch.setattr("nanobot.release_feed.verify_release_approval", verifier)
+    # Replace the autouse fixture bypass for this admission test only.
+    monkeypatch.setattr(ReleaseFeed, "_authorize", REAL_AUTHORIZE)
+    manifest_payload = payload
+
+    def transport(request):
+        address = str(request.url)
+        requests.append(address)
+        if address == CATALOGUE_URL:
+            catalogue = ReleaseCatalogue(generation=1, preview=pointer)
+            return httpx.Response(200, content=catalogue.model_dump_json())
+        if address.startswith(PYPI_URL):
+            return httpx.Response(200, json=pypi(version, data))
+        values = {
+            pointer.manifest_url: manifest_payload,
+            pointer.manifest_url + ".sigstore.json": b"legacy proof",
+            extension_url: extra,
+            extension_url + ".sigstore.json": b"forged" if change == "unapproved" else b"extension proof",
+        }
+        assert address in values
+        return httpx.Response(200, content=values[address])
+
+    tags = [Tag("py3", "none", "macosx_14_0_arm64"), Tag("py3", "none", PLATFORM)]
+    async with ReleaseFeed(tmp_path / "legacy", transport=httpx.MockTransport(transport),
+                           supported_tags=tags, typescript=False) as legacy:
+        target = await legacy.latest(channel)
+        assert target.artifact.filename.endswith(f"{PLATFORM}.whl")
+        await legacy.revalidate(target)
+        assert extension_url not in requests
+        assert approvals == [(payload, b"legacy proof")]
+    approvals.clear()
+
+    async with ReleaseFeed(tmp_path / "runtime", transport=httpx.MockTransport(transport),
+                           supported_tags=tags, typescript=True) as runtime:
+        if change == "different_base":
+            wrong_base = extension.model_copy(update={"base_manifest_sha256": "c" * 64})
+            extra = wrong_base.model_dump_json().encode()
+            with pytest.raises(ReleaseFeedError, match="does not match the approved base manifest"):
+                await runtime.latest(channel)
+            return
+        target = await runtime.latest(channel)
+        assert target.source == "runtime"
+        assert target.artifact.filename.endswith("macosx_14_0_arm64.whl")
+        if change == "replaced":
+            extra += b"\n"
+            with pytest.raises(ReleaseFeedError, match="approved release artifact has changed"):
+                await runtime.revalidate(target)
+            assert not approvals
+        elif change == "unapproved":
+            with pytest.raises(ValueError, match="Unapproved fixture bytes"):
+                await runtime.download(target, tmp_path / "staging")
+            assert not (tmp_path / "staging").exists()
+        else:
+            await runtime.revalidate(target)
+            assert approvals == [(payload, b"legacy proof"), (extra, b"extension proof")]

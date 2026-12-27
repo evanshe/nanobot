@@ -30,6 +30,7 @@ PLATFORMS = {
     "win32-x64": "win_amd64",
 }
 RELEASE_DOWNLOAD = "https://github.com/HKUDS/nanobot/releases/download"
+RUNTIME_RELEASE_MANIFEST = "typescript-wheels.json"
 
 
 def release_version(value: str) -> str:
@@ -104,6 +105,44 @@ class ReleaseManifest(ReleaseRecord):
         if artifact not in self.artifacts:
             raise ValueError("Artifact does not belong to this release")
         return f"{RELEASE_DOWNLOAD}/v{self.version}/{artifact.filename}#sha256={artifact.sha256}"
+
+
+class RuntimeReleaseManifest(ReleaseRecord):
+    """A separately approved extension of an unchanged legacy release manifest."""
+
+    schema_version: Literal[1] = 1
+    version: str
+    candidate_commit: Commit
+    base_manifest_sha256: Sha256
+    artifacts: list[ReleaseArtifact] = Field(min_length=5, max_length=5)
+
+    _version = field_validator("version")(release_version)
+
+    @model_validator(mode="after")
+    def complete_artifacts(self) -> Self:
+        from nanobot.cli.typescript_package import MANAGED_PACKAGES, runtime_wheel_filename
+
+        if {item.filename for item in self.artifacts} != {
+            runtime_wheel_filename(self.version, target) for target in MANAGED_PACKAGES
+        }:
+            raise ValueError("TypeScript release extension must contain exactly the five native runtime wheels")
+        if any(item.size > 100 * 1024 * 1024 for item in self.artifacts):
+            raise ValueError("TypeScript release wheel exceeds the package size limit")
+        return self
+
+    def verify_base(self, payload: bytes, manifest: ReleaseManifest) -> None:
+        if (
+            self.version != manifest.version or self.candidate_commit != manifest.candidate_commit
+            or hashlib.sha256(payload).hexdigest() != self.base_manifest_sha256
+        ):
+            raise ValueError("TypeScript release extension does not match the approved base manifest")
+
+    def wheel_for(self, *, supported_tags: Iterable[Tag]) -> ReleaseArtifact:
+        wheels = {tag: artifact for artifact in self.artifacts for tag in parse_wheel_filename(artifact.filename)[3]}
+        for tag in supported_tags:
+            if tag in wheels:
+                return wheels[tag]
+        raise ValueError("No compatible packaged TypeScript runtime wheel for this platform")
 
 
 class ReleasePointer(ReleaseRecord):

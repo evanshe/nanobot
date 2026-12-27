@@ -528,7 +528,7 @@ def _posix_process_state(pid: int, *, platform_name: str) -> str | None:
     if platform_name == "Darwin":
         try:
             result = subprocess.run(
-                ["ps", "-o", "stat=", "-p", str(pid)],
+                ["/bin/ps", "-o", "stat=", "-p", str(pid)],
                 check=False,
                 capture_output=True,
                 text=True,

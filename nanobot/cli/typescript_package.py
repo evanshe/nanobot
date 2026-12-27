@@ -39,6 +39,13 @@ MANAGED_PACKAGES = {
 }
 
 
+def runtime_wheel_filename(version: str, target: str) -> str:
+    # Windows uses the same ABI as the existing wheel, so give the optional
+    # runtime variant its own build tag and retain the original release name.
+    build = "-1" if target == "win32-x64" else ""
+    return f"nanobot_ai-{version}{build}-py3-none-{MANAGED_PACKAGES[target]}.whl"
+
+
 def archive_name(target: str) -> str:
     suffix, _ = NODE_ARCHIVES[target]
     archive_target = target.replace("win32-", "win-", 1) if target.startswith("win32-") else target

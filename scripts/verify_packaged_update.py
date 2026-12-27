@@ -28,7 +28,9 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, closing, contextmanager, suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 from urllib.parse import quote
@@ -154,6 +156,11 @@ def fixture_wheel(source: Path, output: Path, version: str, *, feed: Path | None
     files = {item.filename.replace(prefix, replacement): data for item, data in entries}
     metadata = replacement + "METADATA"
     files[metadata] = replace_once(files[metadata], f"Version: {previous}\n".encode(), f"Version: {version}\n".encode())
+    runtime_manifest = "nanobot/ts_runtime/manifest.json"
+    if runtime_manifest in files:
+        payload = json.loads(files[runtime_manifest])
+        payload["version"] = version
+        files[runtime_manifest] = json.dumps(payload).encode()
     if feed is not None:
         # This existing injectable transport runs in both planner and preflight
         # processes. It cannot reach external hosts. These private packages are
@@ -281,16 +288,19 @@ def transport():
     return result
 
 
-def feed_records(wheel: Path, commit: str, *, generation: int = 1) -> dict:
+def feed_records(wheel: Path, commit: str, *, generation: int = 1, typescript: bool = False) -> dict:
     from packaging.utils import parse_wheel_filename
     from packaging.version import Version
 
+    from nanobot.cli.typescript_package import MANAGED_PACKAGES, runtime_wheel_filename
     from nanobot.release_feed import CATALOGUE_URL
     from nanobot.releases import (
+        RUNTIME_RELEASE_MANIFEST,
         ReleaseArtifact,
         ReleaseCatalogue,
         ReleaseManifest,
         ReleasePointer,
+        RuntimeReleaseManifest,
         release_filenames,
     )
 
@@ -298,24 +308,42 @@ def feed_records(wheel: Path, commit: str, *, generation: int = 1) -> dict:
     artifacts = [ReleaseArtifact(filename=name, size=wheel.stat().st_size if name == wheel.name else 1,
                                 sha256=digest(wheel) if name == wheel.name else "a" * 64)
                  for name in sorted(release_filenames(version))]
-    if not Version(version).is_prerelease:
+    manifest = ReleaseManifest(version=version, source_commit=commit, candidate_commit=commit,
+                               requires_python=">=3.11", artifacts=artifacts)
+    data = manifest.model_dump(mode="json")
+    manifest_digest = hashlib.sha256(json.dumps(data).encode()).hexdigest()
+    release_url = f"https://github.com/HKUDS/nanobot/releases/download/v{version}/"
+    records = {}
+    if Version(version).is_prerelease or typescript:
+        records[release_url + "release-manifest.json"] = {"json": data}
+        records[release_url + wheel.name] = {"file": str(wheel)}
+    if typescript:
+        extension_names = {runtime_wheel_filename(version, target) for target in MANAGED_PACKAGES}
+        if wheel.name not in extension_names:
+            raise ValueError("TypeScript acceptance requires an enhanced native wheel")
+        extension = RuntimeReleaseManifest(
+            version=version, candidate_commit=commit, base_manifest_sha256=manifest_digest,
+            artifacts=[ReleaseArtifact(
+                filename=name, size=wheel.stat().st_size if name == wheel.name else 1,
+                sha256=digest(wheel) if name == wheel.name else "b" * 64,
+            ) for name in sorted(extension_names)],
+        )
+        records[release_url + RUNTIME_RELEASE_MANIFEST] = {"json": extension.model_dump(mode="json")}
+    if Version(version).is_prerelease:
+        pointer = ReleasePointer(version=version, candidate_commit=commit, manifest_sha256=manifest_digest)
+        catalogue = ReleaseCatalogue(generation=generation, preview=pointer)
+        records[CATALOGUE_URL] = {"json": catalogue.model_dump(mode="json")}
+    else:
         base = "https://files.pythonhosted.org/packages/"
         metadata = {"info": {"name": "nanobot-ai", "version": version, "requires_python": ">=3.11"},
                     "urls": [{"filename": item.filename, "size": item.size, "url": base + item.filename,
                               "digests": {"sha256": item.sha256}, "yanked": False}
                              for item in artifacts if item.filename.endswith((".whl", ".tar.gz"))]}
-        return {base + wheel.name: {"file": str(wheel)},
-                "https://pypi.org/pypi/nanobot-ai/json": {"json": metadata},
-                f"https://pypi.org/pypi/nanobot-ai/{version}/json": {"json": metadata}}
-    manifest = ReleaseManifest(version=version, source_commit=commit, candidate_commit=commit,
-                               requires_python=">=3.11", artifacts=artifacts)
-    data = manifest.model_dump(mode="json")
-    pointer = ReleasePointer(version=version, candidate_commit=commit,
-                             manifest_sha256=hashlib.sha256(json.dumps(data).encode()).hexdigest())
-    catalogue = ReleaseCatalogue(generation=generation, preview=pointer)
-    base = f"https://github.com/HKUDS/nanobot/releases/download/v{version}/"
-    return {CATALOGUE_URL: {"json": catalogue.model_dump(mode="json")},
-            base + "release-manifest.json": {"json": data}, base + wheel.name: {"file": str(wheel)}}
+        if not typescript:
+            records[base + wheel.name] = {"file": str(wheel)}
+        records["https://pypi.org/pypi/nanobot-ai/json"] = {"json": metadata}
+        records[f"https://pypi.org/pypi/nanobot-ai/{version}/json"] = {"json": metadata}
+    return records
 
 
 def free_port() -> int:
@@ -324,9 +352,26 @@ def free_port() -> int:
         return listener.getsockname()[1]
 
 
+def typescript_case(root: Path) -> bool:
+    return read(root / "case.json").get("typescript", False)
+
+
+def config_file(root: Path, typescript: bool) -> Path:
+    return root / ("pilot/config/config.json" if typescript else "account/.nanobot/config.json")
+
+
+def gateway_arguments(root: Path, typescript: bool, *arguments: str) -> list[str]:
+    if typescript:
+        profile = ("--pilot-profile", str(root / "pilot/pilot.json"))
+        if arguments == ("--background",):
+            arguments = (*arguments, "--runtime", "typescript", "--port", str(read(root / "ports.json")["health"]))
+        return ["gateway", *arguments, *profile]
+    return ["gateway", *arguments, "--config", str(config_file(root, False))]
+
+
 def gateway(root: Path, *arguments: str) -> None:
-    subprocess.run([sys.executable, "-I", "-m", "nanobot", "gateway", *arguments,
-                    "--config", str(root / "account/.nanobot/config.json")], check=True, timeout=60)
+    subprocess.run([sys.executable, "-I", "-m", "nanobot", *gateway_arguments(
+        root, typescript_case(root), *arguments)], check=True, timeout=60)
 
 
 def _dock_supported(root: Path) -> bool:
@@ -365,7 +410,7 @@ def _wait_dock(address: Path, *, present: bool) -> None:
 def request(root: Path, path: str):
     import httpx
 
-    config = read(root / "account/.nanobot/config.json")
+    config = read(config_file(root, typescript_case(root)))
     web = config["channels"]["websocket"]
     base = f'http://127.0.0.1:{web["port"]}'
     with httpx.Client(timeout=10, trust_env=False) as client:
@@ -473,12 +518,112 @@ def ready(root: Path, version: str):
         profiles = inspect_profiles(str(Path(sys.prefix).resolve()))
         if len(profiles) == 1:
             receipt = profiles[0].receipt
-            if GatewayRuntime().verify_ready(receipt.health_identity, maintenance=False):
+            if GatewayRuntime(paths=receipt.runtime_paths).verify_ready(receipt.health_identity, maintenance=False):
                 assert receipt.version == version, (receipt.version, version)
-                assert request(root, "/webui/terminal")["webui"]["version"] == version
+                if not typescript_case(root):
+                    assert request(root, "/webui/terminal")["webui"]["version"] == version
                 return receipt
         time.sleep(0.2)
     raise RuntimeError("The actual installed gateway did not become ready")
+
+
+def seed_typescript(root: Path) -> None:
+    from nanobot.cli.typescript_windows_profile import check_windows_pilot_acl
+
+    check_windows_pilot_acl((root,), limit_acl=True)
+    sources = {kind: root / f"source-{kind}" for kind in ("config", "state", "workspace")}
+    for directory in sources.values():
+        directory.mkdir(mode=0o700)
+    (sources["config"] / "config.json").write_text('{"tools":{"exec":{"enable":false}}}', encoding="utf-8")
+    ports = {"model": free_port(), "health": free_port()}
+    write(root / "ports.json", ports)
+    services = root / "services.json"
+    write(services, {"providers": [{"providerBase": f"http://127.0.0.1:{ports['model']}/v1",
+                                    "apiKey": "fixture-not-a-secret"}], "httpOrigins": []})
+    services.chmod(0o600)
+    subprocess.run([
+        sys.executable, "-I", "-m", "nanobot.cli.typescript_pilot_profile",
+        *(part for kind, path in sources.items() for part in (f"--source-{kind}", str(path))),
+        "--destination", str(root / "pilot"), "--services", str(services), "--model", "fixture",
+        "--provenance", "synthetic-fixture", "--source-stopped",
+    ], check=True, timeout=60)
+    gateway(root, "--background")
+
+
+class FixtureProvider(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:
+        sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path != "/v1/chat/completions" or not sent.get("stream"):
+            self.send_error(400)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for delta, reason in (({"content": "Private upgrade fixture reply"}, None), ({}, "stop")):
+            frame = json.dumps({"choices": [{"delta": delta, "finish_reason": reason}]})
+            self.wfile.write(f"data: {frame}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def typescript_turn(root: Path) -> None:
+    from websockets.sync.client import connect
+
+    bootstrap = request(root, "/webui/bootstrap")
+    with ThreadingHTTPServer(("127.0.0.1", read(root / "ports.json")["model"]), FixtureProvider) as provider:
+        controller = Thread(target=provider.serve_forever, daemon=True)
+        controller.start()
+        try:
+            with connect(bootstrap["ws_url"] + "?token=" + bootstrap["token"], open_timeout=5) as peer:
+                assert json.loads(peer.recv(timeout=10))["event"] == "ready"
+                peer.send(json.dumps({"type": "message", "chat_id": "local-fixture",
+                                      "turn_id": "upgrade-" + secrets.token_hex(8),
+                                      "content": "Keep this private fixture turn.", "webui": True}))
+                messages = []
+                for _ in range(40):
+                    item = json.loads(peer.recv(timeout=10))
+                    messages.append(item)
+                    if item.get("event") == "turn_end":
+                        break
+                assert messages[-1]["event"] == "turn_end" and "Private upgrade fixture reply" in str(messages)
+        finally:
+            provider.shutdown()
+            controller.join(timeout=5)
+
+
+def snapshot_typescript(root: Path, version: str) -> None:
+    receipt = ready(root, version)
+    if not (root / "before.json").exists():
+        typescript_turn(root)
+    database = next((root / "pilot/state").glob("*/sessions.sqlite3"))
+    # The authenticated session index can allocate a session handle on first read.
+    # Snapshot canonical records after reading it, as the Python journey does.
+    transcript = history(root, "websocket:local-fixture")
+    write(root / "before.json", {
+        "run_id": receipt.run_id, "database": str(database), "canonical": canonical_records(database),
+        "history": transcript,
+        "files": {str(path): digest(path) for path in (root / "pilot/pilot.json", config_file(root, True))},
+    })
+
+
+def verify_typescript_data(root: Path, expected: str, before: dict) -> bool:
+    database = Path(before["database"])
+    assert_canonical_preserved(before["canonical"], canonical_records(database))
+    assert_history_preserved(before["history"], history(root, "websocket:local-fixture"))
+    typescript_turn(root)
+    continued = history(root, "websocket:local-fixture")
+    assert len(continued["events"]) > len(before["history"]["events"])
+    canonical = canonical_records(database)
+    assert len(canonical["messages"]) > len(before["canonical"]["messages"])
+    gateway(root, "stop")
+    gateway(root, "--background")
+    ready(root, expected)
+    assert history(root, "websocket:local-fixture") == continued
+    assert canonical_records(database) == canonical
+    assert {name: digest(Path(name)) for name in before["files"]} == before["files"]
+    return True
 
 
 def seed(root: Path) -> None:
@@ -599,10 +744,15 @@ def prepare(root: Path) -> None:
     from nanobot.update_plan import preview_release_update
     from nanobot.update_service import UpdateJobService
 
-    if not (root / "before.json").exists():
-        seed(root)
-    snapshot(root)
     case = read(root / "case.json")
+    if case.get("typescript"):
+        if not (root / "before.json").exists():
+            seed_typescript(root)
+        snapshot_typescript(root, case["baseline_version"])
+    else:
+        if not (root / "before.json").exists():
+            seed(root)
+        snapshot(root)
 
     async def plan_update():
         state = installation_state_dir()
@@ -628,7 +778,7 @@ def verify(root: Path) -> dict:
     from nanobot.config.loader import set_config_path
     from nanobot.update_worker import JobStatus, Phase
 
-    set_config_path(root / "account/.nanobot/config.json")
+    set_config_path(config_file(root, typescript_case(root)))
     case, before, launch = read(root / "case.json"), read(root / "before.json"), read(root / "launch.json")
     directory = Path(launch["directory"])
     restored = case["scenario"] not in {"upgrade", "upgrade-again", "skipped-preview", "worker-exit"}
@@ -641,7 +791,8 @@ def verify(root: Path) -> dict:
     if not restored:
         assert COMMIT == case["commit"]
         assert digest(Path(case["target_wheel"])) == case["target_sha256"]
-    sqlite_expected = verify_data(root, expected)
+    sqlite_expected = (verify_typescript_data(root, expected, before) if case.get("typescript")
+                       else verify_data(root, expected))
     if case["scenario"] in {"worker-exit", "metadata-loss"}:
         assert (directory / "fault-fired").exists()
     if case["scenario"] in {"worker-exit", "metadata-loss", "backup-failure"}:
@@ -811,6 +962,8 @@ def run_parallel(args, root: Path, target: Path, version: str, original_hash: st
                     command.extend(("--baseline-wheel", str(args.baseline_wheel.resolve(strict=True))))
                 if args.dock:
                     command.append("--dock")
+                if wheelhouse := getattr(args, "wheelhouse", None):
+                    command.extend(("--wheelhouse", str(wheelhouse.resolve(strict=True))))
                 for scenario in selected:
                     command.extend(("--scenario", scenario))
                 # No child stdout/stderr is replayed. It can contain credentials,
@@ -879,6 +1032,7 @@ def run_serial(args, root: Path, target: Path, version: str, original_hash: str,
 
     from scripts.verify_installed_release import _wait_for_closed_listeners
 
+    typescript = getattr(args, "typescript", False)
     environment = root / "managed"
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     baseline_source = args.baseline_wheel.resolve(strict=True) if args.baseline_wheel else target
@@ -895,6 +1049,8 @@ def run_serial(args, root: Path, target: Path, version: str, original_hash: str,
         raise ValueError("Baseline must precede the target; select an earlier baseline wheel")
     results = []
     system = isolated_environment(root)
+    if wheelhouse := getattr(args, "wheelhouse", None):
+        system.update(PIP_NO_INDEX="1", PIP_FIND_LINKS=str(wheelhouse.resolve(strict=True)))
     # Version-only fixtures share the target's dependency constraints. Real
     # historical packages must resolve their own dependencies for every case.
     # No mutable venv or dependency snapshot crosses lanes.
@@ -927,7 +1083,7 @@ def run_serial(args, root: Path, target: Path, version: str, original_hash: str,
                     # never overwrite a previously observed version with healthy bytes.
                     selected = fixture_wheel(target, case_root / "intermediate", intermediate,
                                              feed=feed if scenario == "upgrade-again" else None, scenario=scenario)
-                write(feed, feed_records(selected, args.commit))
+                write(feed, feed_records(selected, args.commit, typescript=typescript))
                 earlier = baseline_version
                 if scenario == "skipped-preview" and not args.baseline_wheel:
                     earlier = Version(version).base_version + ".dev0"
@@ -935,7 +1091,7 @@ def run_serial(args, root: Path, target: Path, version: str, original_hash: str,
                         raise ValueError("Skipped Preview requires a target newer than dev0")
                 baseline = fixture_wheel(baseline_source, case_root / "baseline", earlier, feed=feed, scenario=scenario)
                 case = {"scenario": scenario, "baseline_version": earlier, "dock": args.dock,
-                        "target_version": str(parse_wheel_filename(selected.name)[1]),
+                        "typescript": typescript, "target_version": str(parse_wheel_filename(selected.name)[1]),
                         "baseline_kind": "instrumented historical wheel" if args.baseline_wheel else "instrumented version fixture",
                         "baseline_source_sha256": digest(baseline_source), "baseline_fixture_sha256": digest(baseline),
                         "target_wheel": str(selected), "target_sha256": digest(selected), "commit": args.commit,
@@ -967,7 +1123,7 @@ def run_serial(args, root: Path, target: Path, version: str, original_hash: str,
                     if result["phase"] == "restored" or scenario == "upgrade-again":
                         with timings.measure("fixture", scenario=scenario, journey=2):
                             previous_job = read(case_root / "launch.json")["directory"]
-                            write(feed, feed_records(target, args.commit, generation=2))
+                            write(feed, feed_records(target, args.commit, generation=2, typescript=typescript))
                             write(case_root / "case.json", {
                                 **case, "scenario": "upgrade", "baseline_version": result["running_version"],
                                 "baseline_kind": "previous journey's running installation",
@@ -985,13 +1141,15 @@ def run_serial(args, root: Path, target: Path, version: str, original_hash: str,
                     results.append(result)
                 finally:
                     with timings.measure("cleanup", scenario=scenario):
-                        subprocess.run([str(python), "-I", "-m", "nanobot", "gateway", "stop", "--config",
-                                        str(account / ".nanobot/config.json")], env=env, cwd=case_root,
+                        subprocess.run([str(python), "-I", "-m", "nanobot",
+                                        *gateway_arguments(case_root, typescript, "stop")], env=env, cwd=case_root,
                                        stdout=log, stderr=log, timeout=60, check=True)
-                        config_file = account / ".nanobot/config.json"
-                        if config_file.exists():
-                            config = read(config_file)
-                            _wait_for_closed_listeners((config["gateway"]["port"], config["channels"]["websocket"]["port"]))
+                        saved_config = config_file(case_root, typescript)
+                        if saved_config.exists():
+                            config = read(saved_config)
+                            health_port = (read(case_root / "ports.json")["health"] if typescript
+                                           else config["gateway"]["port"])
+                            _wait_for_closed_listeners((health_port, config["channels"]["websocket"]["port"]))
                         if results and results[-1]["scenario"] == scenario:
                             results[-1]["gateway_process_stopped"] = True
                             dock_address = results[-1].get("dock_socket")
@@ -1013,15 +1171,16 @@ def run(args) -> dict:
     from scripts.build_tui_wheels import wheel_files
 
     target = args.wheel.resolve(strict=True)
-    _, parsed_version, _, tags = parse_wheel_filename(target.name)
+    _, parsed_version, build, tags = parse_wheel_filename(target.name)
     version = str(parsed_version)
     if len(tags) != 1 or any(tag.platform == "any" for tag in tags):
         raise ValueError("Acceptance requires the final native wheel, not an intermediate universal wheel")
-    files, _, _ = wheel_files(target, version, platform=next(iter(tags)).platform)
+    build_tag = f"{build[0]}{build[1]}" if build else None
+    files, _, _ = wheel_files(target, version, platform=next(iter(tags)).platform, build=build_tag)
     if files["nanobot/_build_commit.txt"].decode().strip() != args.commit:
         raise ValueError("Target wheel does not contain the requested candidate commit")
     original_hash = digest(target)
-    scenarios = list(args.scenario or SCENARIOS)
+    scenarios = list(args.scenario or (("upgrade", "restart-failure") if getattr(args, "typescript", False) else SCENARIOS))
     if len(set(scenarios)) != len(scenarios):
         raise ValueError("Select each scenario only once")
     root = args.output.resolve()
@@ -1044,11 +1203,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path)
     parser.add_argument("--baseline-wheel", type=Path)
+    parser.add_argument("--wheelhouse", type=Path, help="Install controller fixtures from local dependency wheels")
     parser.add_argument("--commit")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--scenario", action="append", choices=SCENARIOS)
     parser.add_argument("--workers", type=int, default=1,
                         help="Maximum independent lanes, each with its own installation (default: 1)")
+    parser.add_argument("--typescript", action="store_true", help="Exercise the packaged TypeScript profile")
     parser.add_argument("--dock", action="store_true", help="Verify native macOS background Dock lifecycle")
     parser.add_argument("--phase", choices=("prepare", "verify"), help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -1056,6 +1217,9 @@ def main() -> None:
         parser.error("--workers must be positive")
     if not sys.flags.isolated:
         parser.error("Run with python -I")
+    if args.typescript and (args.workers != 1 or args.dock or
+                            not set(args.scenario or ()) <= {"upgrade", "restart-failure"}):
+        parser.error("TypeScript acceptance supports serial upgrade and restart-failure scenarios")
     if args.dock and sys.platform != "darwin":
         parser.error("--dock requires a real macOS desktop session")
     if args.phase:

@@ -31,6 +31,7 @@ from nanobot.cli.typescript_package import (
     NODE_PAYLOAD,
     PACKAGE_ROOT,
     payload_files,
+    runtime_wheel_filename,
     verify_payload,
 )
 from nanobot.releases import PLATFORMS
@@ -76,10 +77,11 @@ def _verify_architecture(binary: bytes, target: str) -> None:
         raise ValueError(f"TUI executable architecture does not match {target}")
 
 
-def wheel_files(wheel: Path, version: str, *, platform: str = "any") -> tuple[dict[str, bytes], dict[str, int], str]:
+def wheel_files(wheel: Path, version: str, *, platform: str = "any", build: str | None = None) -> tuple[dict[str, bytes], dict[str, int], str]:
     """Verify identity and every RECORD entry for an intermediate or final wheel."""
     prefix = f"nanobot_ai-{version}"
-    if wheel.name != f"{prefix}-py3-none-{platform}.whl":
+    filename = f"{prefix}{'-' + build if build else ''}-py3-none-{platform}.whl"
+    if wheel.name != filename:
         kind = "universal wheel" if platform == "any" else "platform wheel"
         raise ValueError(f"Expected the candidate's {kind} ({version})")
     info_dir = f"{prefix}.dist-info"
@@ -99,7 +101,8 @@ def wheel_files(wheel: Path, version: str, *, platform: str = "any") -> tuple[di
     wheel_metadata = BytesParser().parsebytes(files[f"{info_dir}/WHEEL"])
     if (metadata["Name"] != "nanobot-ai" or metadata["Version"] != version
             or wheel_metadata["Root-Is-Purelib"] != ("true" if platform == "any" else "false")
-            or wheel_metadata.get_all("Tag") != [f"py3-none-{platform}"]):
+            or wheel_metadata.get_all("Tag") != [f"py3-none-{platform}"]
+            or wheel_metadata["Build"] != build):
         raise ValueError("Base wheel metadata does not match the candidate")
     record = f"{info_dir}/RECORD"
     rows = list(csv.reader(io.StringIO(files[record].decode())))
@@ -139,7 +142,9 @@ def build_wheel(wheel: Path, tui_dir: Path, out_dir: Path, target: str, *,
     version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
     platform = MANAGED_PACKAGES[target] if runtime_bundle is not None else PLATFORMS[target]
     tag = f"py3-none-{platform}"
-    output = out_dir / f"nanobot_ai-{version}-{tag}.whl"
+    output = out_dir / (
+        runtime_wheel_filename(version, target) if runtime_bundle is not None else f"nanobot_ai-{version}-{tag}.whl"
+    )
     if output.exists():
         raise FileExistsError(output)
     files, modes, info_dir = wheel_files(wheel, version)
@@ -164,6 +169,8 @@ def build_wheel(wheel: Path, tui_dir: Path, out_dir: Path, target: str, *,
     metadata = BytesParser().parsebytes(files[f"{info_dir}/WHEEL"])
     metadata.replace_header("Root-Is-Purelib", "false")
     metadata.replace_header("Tag", tag)
+    if runtime_bundle is not None and target == "win32-x64":
+        metadata["Build"] = "1"
     files[f"{info_dir}/WHEEL"] = metadata.as_bytes()
     record = f"{info_dir}/RECORD"
     rows = io.StringIO(newline="")

@@ -526,7 +526,7 @@ if sys.argv[4] not in ("", "-"):
     path, expected_hash = fetch_release(sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7] == "1")
 else:
     path = Path(sys.argv[1]).absolute()
-match = re.fullmatch(r"nanobot_ai-(\d+\.\d+\.\d+(?:\.dev\d+|\.post\d+)?)-py3-none-(macosx_13_0_(?:arm64|x86_64)|manylinux_2_17_(?:aarch64|x86_64)|win_amd64)\.whl", path.name)
+match = re.fullmatch(r"nanobot_ai-(\d+\.\d+\.\d+(?:\.dev\d+|\.post\d+)?)(?:-1)?-py3-none-(macosx_(?:13|14)_0_(?:arm64|x86_64)|manylinux_2_(?:17|28)_(?:aarch64|x86_64)|win_amd64)\.whl", path.name)
 if not match or path.is_symlink() or not path.is_file() or not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
     raise SystemExit("Expected a saved native nanobot wheel and its published SHA-256")
 with path.open("rb") as stream:

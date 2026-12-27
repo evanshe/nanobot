@@ -242,7 +242,10 @@ async def verify_installed_release(
     }
 
 
-def install_and_probe(wheel: Path, *, version: str, commit: str, gateway: bool, report: Path | None) -> None:
+def install_and_probe(
+    wheel: Path, *, version: str, commit: str, gateway: bool, report: Path | None,
+    wheelhouse: Path | None = None, typescript_report: Path | None = None,
+) -> None:
     """Exercise the public fresh installer with a real native wheel, no toolchain."""
     wheel = wheel.resolve(strict=True)
     scripts = Path(__file__).resolve().parent
@@ -262,6 +265,8 @@ def install_and_probe(wheel: Path, *, version: str, commit: str, gateway: bool, 
                       XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"),
                       XDG_DATA_HOME=str(root / "data"), APPDATA=str(root / "config"),
                       LOCALAPPDATA=str(root / "data"), TMPDIR=str(root), TMP=str(root), TEMP=str(root))
+        if wheelhouse is not None:
+            system.update(PIP_NO_INDEX="1", PIP_FIND_LINKS=str(wheelhouse.resolve(strict=True)))
         if os.name == "nt":
             system["PATH"] = str(Path(system["SYSTEMROOT"]) / "System32")
             shell = Path(system["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -269,7 +274,14 @@ def install_and_probe(wheel: Path, *, version: str, commit: str, gateway: bool, 
                        str(scripts / "install.ps1"), "-Wheel", str(wheel), "-Sha256", digest]
             python = root / "managed/Scripts/python.exe"
         else:
-            system["PATH"] = "/usr/bin:/bin"
+            installer_tools = root / "installer-tools"
+            installer_tools.mkdir()
+            for name in ("chmod", "dirname", "grep", "id", "mkdir", "uname"):
+                utility = shutil.which(name, path="/usr/bin:/bin")
+                if utility is None:
+                    raise ValueError(f"Missing system installer utility: {name}")
+                (installer_tools / name).symlink_to(utility)
+            system["PATH"] = str(installer_tools)
             command = ["/bin/sh", str(scripts / "install.sh"), "--wheel", str(wheel), "--sha256", digest]
             python = root / "managed/bin/python"
         subprocess.run(command, check=True, cwd=root, env=system, timeout=600)
@@ -283,6 +295,10 @@ def install_and_probe(wheel: Path, *, version: str, commit: str, gateway: bool, 
         if report:
             command.extend(["--report", str(report)])
         subprocess.run(command, check=True, cwd=root, env=system, timeout=120)
+        if typescript_report is not None:
+            subprocess.run([str(python), "-I", str(scripts / "verify_packaged_typescript.py"),
+                            "--wheel", str(wheel), "--report", str(typescript_report)],
+                           check=True, cwd=root, env=system, timeout=240)
 
 
 def main() -> None:
@@ -294,6 +310,8 @@ def main() -> None:
     parser.add_argument("--report", type=Path)
     parser.add_argument("--install-wheel", type=Path,
                         help="First run the public installer against this exact wheel in a disposable home")
+    parser.add_argument("--wheelhouse", type=Path, help="Install from local dependency wheels")
+    parser.add_argument("--typescript-report", type=Path, help="Also run the packaged TypeScript lifecycle probe")
     args = parser.parse_args()
     if args.install_wheel is not None:
         if not sys.flags.isolated:
@@ -301,8 +319,12 @@ def main() -> None:
         if args.report is not None and args.report.exists():
             parser.error("Use a new report path; prior evidence must not be overwritten")
         install_and_probe(args.install_wheel, version=args.version, commit=args.commit,
-                          gateway=args.gateway, report=args.report.resolve() if args.report else None)
+                          gateway=args.gateway, report=args.report.resolve() if args.report else None,
+                          wheelhouse=args.wheelhouse,
+                          typescript_report=args.typescript_report.resolve() if args.typescript_report else None)
         return
+    if args.wheelhouse or args.typescript_report:
+        parser.error("--wheelhouse and --typescript-report require --install-wheel")
     if not sys.flags.isolated or sys.prefix == sys.base_prefix:
         parser.error("Run the disposable installation's python -I, not the build/source interpreter")
     report = args.report.resolve() if args.report else None

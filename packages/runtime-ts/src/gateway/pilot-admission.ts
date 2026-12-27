@@ -81,7 +81,11 @@ export class GatewayPilotAdmission {
       await verify(installationRoot); if (Object.keys(files).length !== inventory.size) throw new GatewayIsolationError('installed pilot payload is incomplete');
     }
     const raw = await privateJson(profile), profileRoot = dirname(profile), source = roots(raw.source), target = roots(raw.target);
-    if (raw.schema_version !== 1 || raw.runtime !== 'typescript' || raw.version !== manifest.version || !['synthetic-fixture', 'explicit-source'].includes(String(raw.provenance)) || !object(raw.source_snapshot) || !Object.keys(raw.source_snapshot).length || !Array.isArray(raw.external_owners_disabled) || !['delivery', 'write_recovery'].every(name => (raw.external_owners_disabled as unknown[]).includes(name))) throw new GatewayIsolationError('complete explicit copied pilot profile required');
+    // The profile's version records its creation release. Packaged upgrades and
+    // recovery retain the same schema and profile bytes across runtime releases.
+    const profileVersionMatches = typeof raw.version === 'string' && raw.version.length > 0 && raw.version.length <= 128
+      && (wheel !== undefined || raw.version === manifest.version);
+    if (raw.schema_version !== 1 || raw.runtime !== 'typescript' || !profileVersionMatches || !['synthetic-fixture', 'explicit-source'].includes(String(raw.provenance)) || !object(raw.source_snapshot) || !Object.keys(raw.source_snapshot).length || !Array.isArray(raw.external_owners_disabled) || !['delivery', 'write_recovery'].every(name => (raw.external_owners_disabled as unknown[]).includes(name))) throw new GatewayIsolationError('complete explicit copied pilot profile required');
     for (const [name, leaf] of [['configRoot', 'config'], ['stateRoot', 'state'], ['workspaceRoot', 'workspace']] as const) if (target[name] !== join(profileRoot, leaf)) throw new GatewayIsolationError('private pilot roots do not match the selected profile');
     const marker = await privateJson(join(target.configRoot, '.typescript-pilot.json')); if (marker.manifest !== profile || marker.runtime !== 'typescript') throw new GatewayIsolationError('private pilot profile owner mismatch');
     for (const path of [...(wheel === undefined ? [installationRoot] : []), profileRoot, ...Object.values(target)]) { const info = await lstat(path); if (!info.isDirectory() || process.getuid && (info.uid !== process.getuid() || info.mode & 0o077)) throw new GatewayIsolationError('pilot roots must be private owned directories'); }
