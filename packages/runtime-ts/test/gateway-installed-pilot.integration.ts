@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createServer, request as requestHttp } from 'node:http';
 import { createHash } from 'node:crypto';
-import { cp, mkdtemp, mkdir, readFile, readlink, readdir, rm, writeFile, chmod } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readlink, readdir, rm, writeFile, chmod, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -775,7 +775,8 @@ test('installed external channel runs OneBot through the selected TypeScript gat
   t.diagnostic('Actual installed CLI and same-version settings mutations, loopback OneBot delivery and staged policy, guarded endpoints, owned synthetic Weixin QR sign-in persisted across restart, bound Cron delivery, and production Chrome controls');
 });
 
-for (const legacy of [false, true]) test(`installed MCP runtime uses a granted ${legacy ? 'proxied SSE' : 'HTTP'} connection in real WebUI turns and settings`, { timeout: 180000 }, async t => {
+for (const mode of ['HTTP', 'proxied SSE', 'OAuth HTTP']) test(`installed MCP runtime uses a granted ${mode} connection in real WebUI turns and settings`, { timeout: 180000 }, async t => {
+  const legacy = mode === 'proxied SSE', oauth = mode === 'OAuth HTTP';
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-installed-mcp-'));
   const installation = join(directory, 'installation');
   const source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
@@ -784,9 +785,63 @@ for (const legacy of [false, true]) test(`installed MCP runtime uses a granted $
   const mcpPath = legacy ? '/sse' : '/mcp';
   const streams = new Map<string, import('node:http').ServerResponse>();
   let streamSequence = 0, messageRequests = 0, proxyRequests = 0;
+  let registrations = 0, exchanges = 0, refreshes = 0;
+  let challenge = '', registeredRedirect = '', mcpBearer = 'fixture-mcp-access';
   let initializations = 0, deletions = 0, invocations = 0, deniedRequests = 0, modelCalls = 0;
   const server = createServer(async (request, response) => {
     const requestUrl = new URL(request.url!, 'http://localhost');
+    if (oauth && requestUrl.pathname === '/.well-known/oauth-authorization-server') {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ issuer: origin, authorization_endpoint: origin + '/authorize', token_endpoint: origin + '/token',
+        registration_endpoint: origin + '/register', code_challenge_methods_supported: ['S256'] }));
+      return;
+    }
+    if (oauth && requestUrl.pathname === '/authorize') {
+      assert.equal(requestUrl.searchParams.get('client_id'), 'fixture-client');
+      assert.equal(requestUrl.searchParams.get('resource'), origin + mcpPath);
+      assert.equal(requestUrl.searchParams.get('scope'), 'fixture:read');
+      assert.equal(requestUrl.searchParams.get('code_challenge_method'), 'S256');
+      assert.equal(requestUrl.searchParams.get('redirect_uri'), registeredRedirect);
+      challenge = requestUrl.searchParams.get('code_challenge')!;
+      const callback = new URL(registeredRedirect);
+      callback.search = new URLSearchParams({ state: requestUrl.searchParams.get('state')!, code: 'fixture-code' }).toString();
+      response.writeHead(302, { location: callback.href }).end();
+      return;
+    }
+    if (oauth && requestUrl.pathname === '/register') {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const registration = JSON.parse(body);
+      assert.deepEqual(registration.grant_types, ['authorization_code', 'refresh_token']);
+      assert.equal(registration.token_endpoint_auth_method, 'none');
+      registeredRedirect = registration.redirect_uris[0];
+      assert.match(registeredRedirect, /^http:\/\/127\.0\.0\.1:\d+\/auth\/mcp\/callback$/u);
+      registrations++;
+      response.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({ client_id: 'fixture-client' }));
+      return;
+    }
+    if (oauth && requestUrl.pathname === '/token') {
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const form = new URLSearchParams(body);
+      assert.equal(form.get('client_id'), 'fixture-client');
+      assert.equal(form.get('resource'), origin + mcpPath);
+      if (form.get('grant_type') === 'refresh_token') {
+        assert.equal(form.get('refresh_token'), 'fixture-refresh');
+        mcpBearer = 'fixture-refreshed-access';
+        refreshes++;
+      } else {
+        assert.equal(form.get('grant_type'), 'authorization_code');
+        assert.equal(form.get('code'), 'fixture-code');
+        assert.equal(form.get('redirect_uri'), registeredRedirect);
+        assert.equal(createHash('sha256').update(form.get('code_verifier')!).digest('base64url'), challenge);
+        exchanges++;
+      }
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ access_token: mcpBearer, token_type: 'Bearer', refresh_token: 'fixture-refresh', expires_in: refreshes ? 600 : 4 }));
+      return;
+    }
+    if (oauth && requestUrl.pathname === '/mcp') assert.equal(request.headers.authorization, 'Bearer ' + mcpBearer);
     if (legacy && requestUrl.pathname === '/sse') {
       assert.equal(request.method, 'GET');
       const id = String(++streamSequence);
@@ -873,7 +928,7 @@ for (const legacy of [false, true]) test(`installed MCP runtime uses a granted $
   await once(proxy, 'listening');
   const proxyAddress = proxy.address();
   assert.ok(proxyAddress && typeof proxyAddress === 'object');
-  await writeFile(services, JSON.stringify({ providers: [{ providerBase: origin + '/v1', apiKey: 'SYNTHETIC_MCP_PROVIDER' }], httpOrigins: [], mcp: { fixture: origin + mcpPath }, ...(legacy ? { mcpProxy: 'http://127.0.0.1:' + proxyAddress.port } : {}) }), { mode: 0o600 });
+  await writeFile(services, JSON.stringify({ providers: [{ providerBase: origin + '/v1', apiKey: 'SYNTHETIC_MCP_PROVIDER' }], httpOrigins: [], mcp: { fixture: origin + mcpPath }, ...(oauth ? { mcpOAuth: { fixture: { issuer: origin, scope: 'fixture:read' } } } : {}), ...(legacy ? { mcpProxy: 'http://127.0.0.1:' + proxyAddress.port } : {}) }), { mode: 0o600 });
   let gateway: ReturnType<typeof launch> | undefined;
   let peer: WebSocket | undefined;
   try {
@@ -911,9 +966,37 @@ for (const legacy of [false, true]) test(`installed MCP runtime uses a granted $
       const payload = await (await fetch(gatewayClient.url + '/api/settings/mcp-presets', { headers: gatewayClient.headers })).json();
       return payload.presets.find((value: ConfigObject) => value.name === name);
     };
-    const save = { name: 'fixture', transport: legacy ? 'sse' : 'streamableHttp', url: origin + mcpPath, enabled_tools: ['echo'], use_proxy: legacy };
+    const save = { name: 'fixture', transport: legacy ? 'sse' : 'streamableHttp', url: origin + mcpPath, enabled_tools: ['echo'], use_proxy: legacy, ...(oauth ? { auth: 'oauth' } : {}) };
     assert.equal((await mutate('custom', { ...save, url: origin + '/denied' })).ok, false);
     assert.equal((await mutate('custom', save)).ok, true);
+    if (oauth) {
+      assert.equal((await mutate('oauth_start', { name: 'missing' })).ok, false);
+      const begin = await mutate('oauth_start', { name: 'fixture' });
+      assert.equal(begin.ok, true, JSON.stringify(begin));
+      const abandoned = begin.result as ConfigObject;
+      assert.equal((await mutate('oauth_cancel', { flow_id: abandoned.flow_id })).ok, true);
+      const start = await mutate('oauth_start', { name: 'fixture' });
+      assert.equal(start.ok, true, JSON.stringify(start));
+      const flow = start.result as ConfigObject;
+      assert.equal(flow.status, 'authorization_required');
+      const statusUrl = gatewayClient.url + '/api/settings/mcp-oauth/status?flow_id=' + flow.flow_id;
+      assert.equal((await fetch(statusUrl)).status, 401);
+      assert.equal((await (await fetch(statusUrl, { headers: gatewayClient.headers })).json()).status, 'authorization_required');
+      const authorization = await fetch(String(flow.authorization_url), { redirect: 'manual' });
+      const callback = authorization.headers.get('location')!;
+      const altered = new URL(callback);
+      altered.port = String(address.port);
+      assert.equal((await mutate('oauth_complete', { flow_id: flow.flow_id, callback_url: altered.href })).ok, false);
+      assert.equal(exchanges, 0);
+      assert.equal((await fetch(callback, { redirect: 'manual' })).status, 200);
+      assert.equal((await (await fetch(statusUrl, { headers: gatewayClient.headers })).json()).status, 'connected');
+      assert.equal((await mutate('oauth_complete', { flow_id: flow.flow_id, callback_url: callback })).ok, false);
+      assert.equal(exchanges, 1);
+      assert.equal(registrations, 2);
+      const credentials = join(directory, 'pilot/config/auth/mcp.json');
+      assert.equal((await stat(credentials)).mode & 0o777, 0o600);
+      assert.equal(JSON.parse(await readFile(credentials, 'utf8')).servers.fixture.tokens.access_token, 'fixture-mcp-access');
+    }
     await until(async () => (await row('fixture'))?.runtime_status === 'connected' ? true : undefined);
     const tested = await mutate('test', { name: 'fixture' });
     assert.equal(tested.ok, true);
@@ -934,6 +1017,7 @@ for (const legacy of [false, true]) test(`installed MCP runtime uses a granted $
     assert.equal(invocations, 1);
     gatewayClient.socket.close();
     await stop(gateway!.child);
+    if (oauth && !refreshes) await new Promise(resolve => setTimeout(resolve, 4200));
     gatewayClient = await connect();
     await until(async () => (await row('fixture'))?.runtime_status === 'connected' ? true : undefined);
     await turn('mcp-after-restart');
@@ -941,6 +1025,12 @@ for (const legacy of [false, true]) test(`installed MCP runtime uses a granted $
     assert.equal((await mutate('remove', { name: 'fixture' })).ok, true);
     assert.equal(await row('fixture'), undefined);
     assert.equal(deniedRequests, 0);
+    if (oauth) {
+      assert.equal(refreshes, 1);
+      assert.equal(exchanges, 1);
+      const store = JSON.parse(await readFile(join(directory, 'pilot/config/auth/mcp.json'), 'utf8'));
+      assert.equal(store.servers.fixture, undefined);
+    }
     await until(() => deletions >= 4 ? true : undefined);
     if (legacy) {
       assert.ok(messageRequests >= 14);

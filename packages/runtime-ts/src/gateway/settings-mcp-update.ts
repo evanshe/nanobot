@@ -43,6 +43,7 @@ async function revokeCredentials(config: Configuration, names: string[], authori
 /** Ordinary saved MCP configuration only. No process, connection, package or OAuth flow starts here. */
 export async function updateMcpConfiguration(current: Configuration, action: McpConfigurationAction, payload: ConfigObject, environment: Readonly<Record<string, string | undefined>>, authority: McpReadAuthority, live?: {
   readonly proxyAvailable: boolean;
+  readonly oauth?: { revoke(names: readonly string[]): Promise<void> };
   hasGrant(name: string): boolean;
   validate(name: string, config: MCPServerConfig): void;
   apply(servers: Record<string, MCPServerConfig>): Promise<void>;
@@ -67,8 +68,11 @@ export async function updateMcpConfiguration(current: Configuration, action: Mcp
   if (Object.keys(servers).length > 256) throw new GatewayReadError(413, 'MCP configuration exceeds server limit'); const next = new Configuration(raw, current.sourcePath, current.userHome, current.oauthSettings), result = await settingsMcpPresets(next, environment, authority); result.requires_restart = true; if (last) result.last_action = last;
   if (removeDirectory) { await authority.storage?.(join(removeDirectory, '.admission')); try { const info = await lstat(removeDirectory); if (!info.isDirectory() || info.isSymbolicLink()) throw new GatewayReadError(403, 'managed MCP directory has unsupported identity'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
   if (createDirectory) { await authority.storage?.(join(createDirectory, '.admission')); await mkdir(createDirectory, { recursive: true, mode: 0o700 }); }
-  await saveConfig(next); await revokeCredentials(current, revoked, authority);
+  await saveConfig(next);
+  const closeBeforeRevoke = revoked.length > 0 && Boolean(live?.oauth);
+  if (closeBeforeRevoke) { await live!.apply(servers); await live!.oauth!.revoke(revoked); }
+  else await revokeCredentials(current, revoked, authority);
   if (removeDirectory) { await authority.storage?.(join(removeDirectory, '.admission')); try { const info = await lstat(removeDirectory); if (info.isSymbolicLink() || !info.isDirectory()) throw new GatewayReadError(403, 'managed MCP directory has unsupported identity'); await rm(removeDirectory, { recursive: true }); const entry = result.last_action as ConfigObject; entry.message += ' Removed managed runtime files.'; entry.managed_paths_removed = [`runtime:mcp/${key}`]; entry.verification = ['config_absent', 'managed_paths_absent']; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
-  if (live) { await live.apply(servers); result.requires_restart = false; return live.project(result); }
+  if (live) { if (!closeBeforeRevoke) await live.apply(servers); result.requires_restart = false; return live.project(result); }
   return result;
 }

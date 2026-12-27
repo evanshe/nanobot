@@ -179,6 +179,12 @@ The TypeScript gateway connects to configurations matching these grants, discove
 
 An explicit `mcpProxy` authorizes an HTTP or SOCKS proxy for remote MCP configurations that enable the proxy toggle. This grant applies to MCP alone. Synthetic proxies must use loopback. The installed test exercises the legacy handshake, settings test and reconnect, chat tool execution and private restart through a loopback HTTP proxy.
 
+### MCP OAuth
+
+A remote MCP endpoint can receive a separate `mcpOAuth` grant naming its approved authorization issuer. The grant can supply a public client ID and a scope. Otherwise the issuer must support dynamic registration of a public client. Issuer metadata must advertise S256 PKCE. Discovery, authorization, registration and exchange endpoints stay within the approved issuer and credential-bearing requests refuse redirects. Synthetic issuers use explicit loopback HTTP ports.
+
+The authenticated settings surface starts, monitors, completes and cancels pending authorizations. Completion can use the local gateway callback or an exact callback URL pasted into the client. TypeScript writes credentials to the selected profile’s private auth store, refreshes usable credentials for tool requests, and removes credentials when operators remove or reset the integration. The installed acceptance uses a synthetic issuer and tool server.
+
 ### Sandboxed stdio and workspace Agent Plugins
 
 An MCP stdio grant names the command, exact arguments, working directory and permitted environment keys. The Linux pilot launches that vector inside its workspace sandbox, with no inherited gateway credentials or network. The MCP owner also exposes advertised resource reads and prompt templates when the configured tool scope allows all tools.

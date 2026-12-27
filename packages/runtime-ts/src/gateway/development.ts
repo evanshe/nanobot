@@ -3,6 +3,7 @@ import { GatewayChannelSettings, projectChannelSettings } from './channel-settin
 import { GatewayChannelCommands } from './channel-commands.ts';
 import { GatewayChannels } from './channels.ts';
 import { GatewayMcpRuntime } from './mcp-runtime.ts';
+import { GatewayMcpOAuth } from './mcp-oauth.ts';
 import { GatewayCliAppsRuntime } from './cli-apps-runtime.ts';
 import { GatewayExtensionSandbox } from './extension-sandbox.ts';
 import { GatewayAgentPlugins } from './agent-plugins.ts';
@@ -119,7 +120,9 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   const mcpAccess = options.pilot?.services.mcp, cliGrants = options.pilot?.services.cliApps;
   const pluginGrants = options.pilot?.services.agentPlugins ?? [];
   const extensionSandbox = new GatewayExtensionSandbox(roots, paths);
-  const mcpRuntime = pluginGrants.length || mcpAccess && Object.keys(mcpAccess).length ? new GatewayMcpRuntime(mcpAccess ?? {}, extensionSandbox, options.pilot?.services.mcpProxy) : undefined;
+  const mcpOAuthGrants = options.pilot?.services.mcpOAuth ?? {};
+  const mcpOAuth = Object.keys(mcpOAuthGrants).length ? new GatewayMcpOAuth(config.runtimeDataDir, path => paths.storage(path)) : undefined;
+  const mcpRuntime = pluginGrants.length || mcpAccess && Object.keys(mcpAccess).length ? new GatewayMcpRuntime(mcpAccess ?? {}, extensionSandbox, options.pilot?.services.mcpProxy, mcpOAuth, mcpOAuthGrants) : undefined;
   const agentPlugins = pluginGrants.length ? new GatewayAgentPlugins(pluginGrants, { read: authorizeRead, storage: path => paths.storage(path) }, mcpRuntime!) : undefined;
   const channelAccess = options.pilot?.services.channels ?? channelGrants(options.channelFixture?.grants, true, options.channelFixture?.adapterBoundary === true);
   const channelConnect = options.pilot?.services.channelConnect ?? [];

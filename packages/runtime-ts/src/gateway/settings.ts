@@ -257,6 +257,46 @@ export class GatewaySettings {
       return { ...(this.#mcpRuntime?.project(projected) ?? projected), last_action: last, requires_restart: false };
     });
   }
+  #mcpRedirect = '';
+  setMcpOAuthCallback(url: string): void { this.#mcpRedirect = url; }
+
+  mcpOAuthStatus(id: unknown): ConfigObject {
+    const oauth = this.#mcpRuntime?.oauth;
+    if (!oauth) throw new GatewayReadError(501, 'MCP OAuth is outside the selected profile grant');
+    return oauth.status(id);
+  }
+
+  mcpOAuthAction(operation: 'start' | 'complete' | 'cancel', payload: ConfigObject): Promise<ConfigObject> {
+    const mcp = this.#mcpRuntime, oauth = mcp?.oauth;
+    if (!mcp || !oauth || !this.#mcpRedirect) throw new GatewayReadError(501, 'MCP OAuth is outside the selected profile grant');
+    if (operation === 'cancel') return Promise.resolve(oauth.cancel(payload.flow_id));
+    if (operation === 'complete') return this.mcpOAuthComplete(payload.callback_url, payload.flow_id ?? null);
+    const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+    if (!mcp.oauthAllowed(name)) throw new GatewayReadError(403, 'MCP OAuth is outside the selected profile grant');
+    return this.#configuration.run(async config => {
+      const configured = Object.hasOwn(config.data.tools.mcpServers, name);
+      if (!configured || payload.use_proxy !== undefined) {
+        await updateMcpConfiguration(config, configured ? 'proxy' : 'enable', payload, this.#mcpEnvironment, this.#mcpAuthority(), mcp);
+      }
+    }).then(() => this.#configuration.run(async config => {
+      const server = Object.hasOwn(config.data.tools.mcpServers, name) ? config.data.tools.mcpServers[name] : undefined;
+      if (!server) throw new GatewayReadError(404, 'MCP server is not configured');
+      if (payload.reset === true || payload.reset === 'true') await mcp.resetOAuth(name);
+      return mcp.startOAuth(name, server, this.#mcpRedirect);
+    }));
+  }
+
+  mcpOAuthComplete(callback: unknown, id?: unknown): Promise<ConfigObject> {
+    const mcp = this.#mcpRuntime, oauth = mcp?.oauth;
+    if (!mcp || !oauth) throw new GatewayReadError(501, 'MCP OAuth is outside the selected profile grant');
+    return this.#configuration.run(config => oauth.complete(id, callback, (name, url) => {
+      const servers = config.data.tools.mcpServers;
+      const server = Object.hasOwn(servers, name) ? servers[name] : undefined;
+      if (!server?.auth || server.url !== url) throw new GatewayReadError(409, 'MCP configuration changed during authorization');
+      return () => mcp.activateOAuth(name, servers);
+    }));
+  }
+
   get mcpSupported(): boolean { return Boolean(this.#mcpRuntime); }
   #mcpAuthority() { return { command: this.#authorizeCommand, read: this.#authorizeRead, storage: (path: string) => this.#configuration.authorizeStorage(path) }; }
   updateMcp(action: McpConfigurationAction, payload: ConfigObject): Promise<ConfigObject> {

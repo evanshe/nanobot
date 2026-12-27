@@ -9,7 +9,7 @@ import { McpResponseLostError } from './mcp.ts';
 import type { McpTransport } from './mcp.ts';
 
 type Options = { policy: OutboundNetworkPolicy; headers: Readonly<Record<string, string>>; allowLoopback: boolean; timeoutMs: number;
-  agent?: (url: URL) => Agent;
+  agent?: (url: URL) => Agent; authorization?: (signal?: AbortSignal) => Promise<string>;
 };
 
 /** The legacy server sends RPC replies on a GET stream and advertises a same-origin POST endpoint. */
@@ -26,6 +26,12 @@ export class McpLegacySseTransport implements McpTransport {
     this.#endpoint = new URL(endpoint);
     this.#options = options;
     this.#client = new ScopedHttpClient(options.policy, options.agent);
+  }
+
+  async #headers(signal: AbortSignal): Promise<Record<string, string>> {
+    const headers = { ...this.#options.headers };
+    if (this.#options.authorization) headers.authorization = await this.#options.authorization(signal);
+    return headers;
   }
 
   #open(): Promise<URL> {
@@ -74,7 +80,7 @@ export class McpLegacySseTransport implements McpTransport {
       const signal = this.#controller.signal;
       this.#stream = (async () => {
         try {
-          const headers = { ...this.#options.headers, accept: 'text/event-stream' };
+          const headers = { ...await this.#headers(signal), accept: 'text/event-stream' };
           await this.#client.get(this.#endpoint.href, { headers, signal, retainBody: false, requireStatus: 200, stopWhen: frame,
             maxBytes: 64 * 1024 * 1024, timeoutMs: 3_600_000, allowLoopback: this.#options.allowLoopback, followRedirects: false });
           throw new Error('MCP legacy SSE stream ended');
@@ -97,7 +103,7 @@ export class McpLegacySseTransport implements McpTransport {
       void this.#open().then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
     });
     signal.throwIfAborted();
-    const headers = { ...this.#options.headers, 'content-type': 'application/json' };
+    const headers = { ...await this.#headers(signal), 'content-type': 'application/json' };
     submitting?.();
     const response = await this.#client.request(endpoint.href, { method: 'POST', headers, signal, allowLoopback: this.#options.allowLoopback,
       body: JSON.stringify({ jsonrpc: '2.0', ...(id ? { id } : {}), method, params }), maxBytes: 64 * 1024 });

@@ -12,6 +12,7 @@ import type { McpListedTool, McpTransport } from '../tools/mcp.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import type { McpGrants } from './mcp-access.ts';
 import type { GatewayExtensionSandbox } from './extension-sandbox.ts';
+import type { GatewayMcpOAuth, McpOAuthGrant } from './mcp-oauth.ts';
 import { GatewayReadError } from './reads.ts';
 
 export type PluginMcpEndpoint = { plugin: string; settings: MCPServerConfig; root: string; data: string; activation: string };
@@ -31,9 +32,12 @@ export class GatewayMcpRuntime {
   #plugins: Record<string, PluginMcpEndpoint> = {};
   readonly #entries = new Map<string, OwnedServer>();
   readonly #proxy?: ProviderProxy;
+  readonly oauth?: GatewayMcpOAuth;
+  readonly #oauthGrants: Readonly<Record<string, McpOAuthGrant>>;
+
   #closed = false;
-  constructor(grants: McpGrants, sandbox: GatewayExtensionSandbox, proxy?: string) {
-    this.#grants = grants; this.#sandbox = sandbox;
+  constructor(grants: McpGrants, sandbox: GatewayExtensionSandbox, proxy?: string, oauth?: GatewayMcpOAuth, oauthGrants: Readonly<Record<string, McpOAuthGrant>> = {}) {
+    this.#grants = grants; this.#sandbox = sandbox; this.oauth = oauth; this.#oauthGrants = oauthGrants;
     this.#proxy = proxy ? new ProviderProxy(proxy) : undefined;
   }
   get proxyAvailable(): boolean { return Boolean(this.#proxy); }
@@ -42,7 +46,8 @@ export class GatewayMcpRuntime {
   get connecting(): boolean { return [...this.#entries.values()].some(entry => entry.state === 'connecting'); }
 
   #authorized(name: string, config: MCPServerConfig): boolean {
-    if (!this.hasGrant(name) || config.auth) return false;
+    if (!this.hasGrant(name) || Boolean(config.auth) !== Object.hasOwn(this.#oauthGrants, name)) return false;
+    if (config.auth && (!this.oauth || Object.keys(config.headers).some(key => /^authorization$/iu.test(key)))) return false;
     const grant = this.#grants[name];
     if (typeof grant !== 'string') {
       return !config.useProxy && (!config.type || config.type === 'stdio') && !config.url && config.command === grant.command &&
@@ -70,10 +75,33 @@ export class GatewayMcpRuntime {
     const allowLoopback = endpoint.protocol === 'http:';
     const policy = new OutboundNetworkPolicy(allowLoopback ? { allowedOrigins: [endpoint.origin] } : {});
     const proxy = config.useProxy ? this.#proxy : undefined;
-    const options = { headers: config.headers, policy, allowLoopback, timeoutMs,
-      ...(proxy ? { agent: (target: URL) => proxy.agent(target.protocol) } : {}) };
+    const agent = proxy ? (target: URL) => proxy.agent(target.protocol) : undefined;
+    const authorization = config.auth ? (signal?: AbortSignal) => this.oauth!.authorization(name, config.url, this.#oauthGrants[name], signal, agent) : undefined;
+    const options = { headers: config.headers, policy, allowLoopback, timeoutMs, agent, authorization };
     return config.type === 'sse' || !config.type && endpoint.pathname.replace(/\/+$/u, '').endsWith('/sse')
       ? new McpLegacySseTransport(url, options) : new McpHttpTransport(url, options);
+  }
+
+  oauthAllowed(name: string): boolean { return Boolean(this.oauth && Object.hasOwn(this.#oauthGrants, name)); }
+
+  startOAuth(name: string, config: MCPServerConfig, redirect: string): Promise<ConfigObject> {
+    if (!this.oauth || !config.auth || !this.#authorized(name, config)) throw new GatewayReadError(403, 'MCP OAuth is outside the selected profile grant');
+    const proxy = config.useProxy ? this.#proxy : undefined;
+    return this.oauth.start(name, config.url, redirect, this.#oauthGrants[name], proxy ? target => proxy.agent(target.protocol) : undefined);
+  }
+
+  async resetOAuth(name: string): Promise<void> {
+    const entry = this.#entries.get(name);
+    this.#entries.delete(name);
+    if (entry) await this.#dispose(entry);
+    await this.oauth!.revoke([name]);
+  }
+
+  async activateOAuth(name: string, configs: Record<string, MCPServerConfig>): Promise<boolean> {
+    await this.apply(configs, name);
+    const entry = this.#entries.get(name);
+    await entry?.ready;
+    return entry?.state === 'connected';
   }
 
   #connect(name: string, config: MCPServerConfig, plugin?: PluginMcpEndpoint): OwnedServer {
@@ -197,6 +225,6 @@ export class GatewayMcpRuntime {
     this.#closed = true;
     const entries = [...this.#entries.values()];
     this.#entries.clear();
-    try { await Promise.all(entries.map(entry => this.#dispose(entry))); } finally { this.#proxy?.close(); }
+    try { await Promise.all(entries.map(entry => this.#dispose(entry))); } finally { await this.oauth?.close(); this.#proxy?.close(); }
   }
 }

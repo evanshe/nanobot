@@ -1,5 +1,6 @@
 import { subagentCapabilities } from './subagent-reads.ts';
 import type { GatewaySubagentReads } from './subagent-reads.ts';
+import { mcpOAuthCallbackPath } from './mcp-oauth.ts';
 import { AUTOMATION_CHAT_CAPABILITY, AUTOMATION_EXECUTION_CAPABILITY, CLI_EXECUTION_CAPABILITY, MCP_EXECUTION_CAPABILITY, PLUGIN_EXECUTION_CAPABILITY } from '../../../client-events/message-capabilities.mts';
 import { GatewayPilotAdmission } from './pilot-admission.ts';
 import type { GatewayWebUI } from './webui.ts';
@@ -65,6 +66,15 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   async function dispatch(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (closing) { response.setHeader('Connection', 'close'); jsonResponse(response, 503, { error: 'gateway is closing' }); return; }
     const parsed = new URL(request.url ?? '/', 'http://gateway.invalid');
+    if (parsed.pathname === mcpOAuthCallbackPath && options.settings) {
+      if (request.method !== 'GET') { jsonResponse(response, 405, { error: 'Method not allowed' }); return; }
+      const flow = await options.settings.mcpOAuthComplete(url + parsed.pathname + parsed.search);
+      const ok = flow.status === 'connected' || flow.status === 'authorized';
+      response.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff' });
+      response.end(ok ? 'MCP authorization complete. You can close this tab.' : 'MCP authorization failed. Return to nanobot to try again.');
+      return;
+    }
     if (await options.localAssets?.serve(request, response, parsed.pathname)) return;
     if (parsed.pathname === '/api/attachments') {
       response.setHeader('Connection', 'close');
@@ -106,7 +116,12 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
       response.once('close', abort);
       try {
         if (parsed.pathname === '/api/remote-instances') { if (!localGatewayResources(request)) throw new GatewayReadError(403, 'remote_connections_local_only'); if (!options.localResources) throw new GatewayReadError(503, 'local_resource_unavailable'); if ([...parsed.searchParams.keys()].some(key => key !== 'check') || parsed.searchParams.getAll('check').some(value => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value))) throw new GatewayReadError(400, 'invalid_health_check'); const checks = parsed.searchParams.getAll('check'); jsonResponse(response, 200, await options.localResources.call(checks.length ? 'health' : 'snapshot', { check: checks })); return; }
-        if (parsed.pathname === '/api/settings/mcp-oauth/status') throw new GatewayReadError(501, 'unsupported capability: webui.mcp.execution.v1');
+        if (parsed.pathname === '/api/settings/mcp-oauth/status' && options.settings) {
+          const ids = parsed.searchParams.getAll('flow_id');
+          if (ids.length !== 1 || !ids[0]) throw new GatewayReadError(400, 'missing MCP OAuth flow ID');
+          jsonResponse(response, 200, options.settings.mcpOAuthStatus(ids[0]));
+          return;
+        }
         if (parsed.pathname === '/api/webui/automations' || parsed.pathname === '/api/webui/automations/chats' || parsed.pathname === '/api/webui/automations/result') { if (!options.automations) throw new GatewayReadError(503, 'automation service unavailable'); jsonResponse(response, 200, await (parsed.pathname.endsWith('/chats') ? options.automations.chats(parsed.searchParams) : parsed.pathname.endsWith('/result') ? options.automations.result(parsed.searchParams) : options.automations.payload())); return; }
         const childTask = /^\/api\/sessions\/([^/]+)\/subagents(?:\/([^/]+)\/webui-thread)?$/.exec(parsed.pathname);
         if (childTask) {
@@ -217,6 +232,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('gateway listener has no TCP address'); }
   url = `http://127.0.0.1:${address.port}`;
+  options.settings?.setMcpOAuthCallback(url + mcpOAuthCallbackPath);
   options.settings?.setWebsocketRunning(true);
   return { url, identity, credentials, async close() { closing = true; options.settings?.setWebsocketRunning(false); credentials.clear(); const stopped = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await sockets.close(); server.closeAllConnections(); const resources = await Promise.allSettled([options.chat?.close(), options.sidebar?.drain(), options.workspaces?.drain(), options.attachments?.close(), options.media?.close(), options.localAttachments?.close(), options.skills?.drain(), options.settings?.drain(), options.previews?.close(), options.transcription?.close()]); await stopped; for (const result of resources) if (result.status === 'rejected') throw result.reason; } };
 }

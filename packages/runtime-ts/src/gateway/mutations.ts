@@ -75,6 +75,11 @@ export class GatewayMutations {
             const result = await this.#admission.withActivity(() => this.#settings!.pluginAction(payload, action.endsWith('.enable')));
             return { event: 'webui_response', request_id: request, ok: true, result };
           }
+          if (required === MCP_EXECUTION_CAPABILITY && this.#settings?.mcpSupported && action.startsWith('settings.mcp.oauth_')) {
+            const operation = action.slice('settings.mcp.oauth_'.length) as 'start' | 'complete' | 'cancel';
+            const result = await this.#admission.withActivity(() => this.#settings!.mcpOAuthAction(operation, payload));
+            return { event: 'webui_response', request_id: request, ok: true, result };
+          }
           if (required === MCP_EXECUTION_CAPABILITY && this.#settings?.mcpSupported &&
               (action === 'settings.mcp.test' || action === 'settings.mcp.reconnect')) {
             const operation = action.slice('settings.mcp.'.length) as 'test' | 'reconnect';

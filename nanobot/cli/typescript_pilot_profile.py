@@ -49,6 +49,7 @@ class PilotServices(TypedDict):
     channelDelivery: NotRequired[bool]
     mcp: NotRequired[dict[str, str | dict[str, Any]]]
     mcpProxy: NotRequired[str]
+    mcpOAuth: NotRequired[dict[str, dict[str, str]]]
     agentPlugins: NotRequired[list[str]]
     cliApps: NotRequired[dict[str, dict[str, Any]]]
 
@@ -59,7 +60,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect", "channelDelivery", "mcp", "mcpProxy", "agentPlugins", "cliApps"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect", "channelDelivery", "mcp", "mcpProxy", "mcpOAuth", "agentPlugins", "cliApps"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -272,6 +273,35 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         if not any(isinstance(grant, str) for grant in result.get("mcp", {}).values()):
             raise ValueError("An MCP proxy requires a remote MCP grant")
         result["mcpProxy"] = proxy
+    if "mcpOAuth" in data:
+        authorities = data["mcpOAuth"]
+        if not isinstance(authorities, dict) or len(cast(dict[str, object], authorities)) > 64:
+            raise ValueError("Invalid explicit MCP OAuth grants")
+        oauth_grants: dict[str, dict[str, str]] = {}
+        for name, authority in cast(dict[str, object], authorities).items():
+            if not isinstance(result.get("mcp", {}).get(name), str) or not isinstance(authority, dict):
+                raise ValueError("An MCP OAuth grant requires an approved remote MCP endpoint")
+            grant = cast(dict[str, object], authority)
+            if set(grant) - {"issuer", "clientId", "scope"}:
+                raise ValueError("Invalid explicit MCP OAuth grant")
+            issuer, client_id = grant.get("issuer"), grant.get("clientId")
+            if not isinstance(issuer, str) or len(issuer) > 2048 or not _mcp_argument(issuer):
+                raise ValueError("Invalid explicit MCP OAuth issuer")
+            url = urlsplit(issuer)
+            local = url.scheme == "http" and url.hostname in {"127.0.0.1", "::1"} and bool(url.port)
+            if not (local or not synthetic and url.scheme == "https" and url.hostname) or url.username or url.password or url.query or url.fragment:
+                raise ValueError("MCP OAuth requires an explicit HTTPS or loopback HTTP issuer")
+            if "clientId" in grant and (not isinstance(client_id, str) or not re.fullmatch(r"[!-~]{1,1024}", client_id)):
+                raise ValueError("Invalid explicit MCP OAuth client")
+            scope = grant.get("scope")
+            if "scope" in grant and (not isinstance(scope, str) or not re.fullmatch(r"[\x20-\x21\x23-\x5b\x5d-\x7e]{1,1024}", scope)):
+                raise ValueError("Invalid explicit MCP OAuth scope")
+            oauth_grants[name] = {
+                "issuer": issuer,
+                **({"clientId": client_id} if isinstance(client_id, str) and client_id else {}),
+                **({"scope": scope} if isinstance(scope, str) and scope else {}),
+            }
+        result["mcpOAuth"] = oauth_grants
     if "channelDelivery" in data:
         delivery = data["channelDelivery"]
         if not isinstance(delivery, bool) or delivery and (not result.get("cron") or not result.get("channels")):
