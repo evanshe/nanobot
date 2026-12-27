@@ -293,3 +293,25 @@ def test_mcp_grants_are_explicit_and_never_imported_from_the_source(tmp_path):
     pilot_config = (profile.parent / "config" / "config.json").read_text()
     assert "EXCLUDED_MCP_TOKEN" not in pilot_config
     assert json.loads(pilot_config)["tools"]["mcpServers"] == {}
+
+
+def test_cli_app_grants_enable_the_pilot_tool_without_importing_installed_apps(tmp_path):
+    source, services = fixture(tmp_path)
+    saved = Path(source["configRoot"]) / "cli-apps"
+    saved.mkdir()
+    (saved / "installed.json").write_text('{"apps":{"old":{"entry_point":"private-app"}}}')
+    data = json.loads(services.read_text())
+    grant = {"entryPoint": "fixture", "strategy": "npm", "packageFile": "./fixture.tgz"}
+    data["cliApps"] = {"cli_fixture": grant, "cli-fixture": grant}
+    services.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Duplicate CLI app plugin identity"):
+        read_services(services, synthetic=True)
+    data["cliApps"] = {"cli-fixture": grant}
+    services.write_text(json.dumps(data))
+    profile = create(tmp_path, source, services)
+    manifest = json.loads(profile.read_text())
+    assert manifest["services"]["cliApps"] == {"cli-fixture": grant}
+    assert "cli" not in manifest["external_owners_disabled"]
+    config = profile.parent / "config"
+    assert json.loads((config / "config.json").read_text())["tools"]["cliApps"]["enable"]
+    assert not (config / "cli-apps" / "installed.json").exists()

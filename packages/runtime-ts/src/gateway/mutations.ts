@@ -1,6 +1,6 @@
 import type { GatewaySubagentReads } from './subagent-reads.ts';
 import type { GatewayLocalResources } from './local-resources.ts';
-import { AUTOMATION_EXECUTION_CAPABILITY, CHANNEL_EXECUTION_CAPABILITY, MCP_EXECUTION_CAPABILITY, PLUGIN_EXECUTION_CAPABILITY, mutationExecutionCapability } from '../../../client-events/message-capabilities.mts';
+import { AUTOMATION_EXECUTION_CAPABILITY, CHANNEL_EXECUTION_CAPABILITY, CLI_EXECUTION_CAPABILITY, MCP_EXECUTION_CAPABILITY, PLUGIN_EXECUTION_CAPABILITY, mutationExecutionCapability } from '../../../client-events/message-capabilities.mts';
 import type { GatewaySkillInstall } from './skill-install.ts';
 import type { GatewayAutomations } from './automations.ts';
 import { createHash } from 'node:crypto';
@@ -66,6 +66,11 @@ export class GatewayMutations {
               : this.#settings!.channelAction(action.slice(action.lastIndexOf('.') + 1) as 'enable' | 'disable' | 'configure' | 'validate', payload));
             return { event: 'webui_response', request_id: request, ok: true, result };
           }
+          if (required === CLI_EXECUTION_CAPABILITY && this.#settings?.cliSupported && action.startsWith('settings.cli_app.')) {
+            const operation = action.slice('settings.cli_app.'.length) as 'install' | 'update' | 'uninstall' | 'test';
+            const result = await this.#admission.withActivity(() => this.#settings!.cliAction(operation, payload));
+            return { event: 'webui_response', request_id: request, ok: true, result };
+          }
           if (required === PLUGIN_EXECUTION_CAPABILITY && this.#settings?.pluginsSupported) {
             const result = await this.#admission.withActivity(() => this.#settings!.pluginAction(payload, action.endsWith('.enable')));
             return { event: 'webui_response', request_id: request, ok: true, result };
@@ -76,7 +81,7 @@ export class GatewayMutations {
             const result = await this.#admission.withActivity(() => this.#settings!.mcpAction(operation, payload));
             return { event: 'webui_response', request_id: request, ok: true, result };
           }
-          if (required && !(required === 'webui.dream.v1' && this.#settings?.dreamSupported || required === AUTOMATION_EXECUTION_CAPABILITY && this.#automations?.cronSupported)) throw new GatewayReadError(501, `unsupported capability: ${required}`);
+          if (required && !(required === 'webui.dream.v1' && this.#settings?.dreamSupported || required === AUTOMATION_EXECUTION_CAPABILITY && this.#automations?.cronSupported || required === CLI_EXECUTION_CAPABILITY && this.#settings?.cliSupported && action === 'settings.runtime_config.update')) throw new GatewayReadError(501, `unsupported capability: ${required}`);
           const rename = action === 'settings.model_configuration.update' && (Object.hasOwn(payload, 'new_name') || Object.hasOwn(payload, 'newName')) && stripPythonWhitespace(settingsModelScalar(payload.new_name ?? payload.newName, 'new_name')) !== stripPythonWhitespace(settingsModelScalar(payload.name ?? null, 'name'));
           if (rename) { if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable'); try { return await this.#admission.withPausedIfIdle(() => false, async () => ({ event: 'webui_response', request_id: request, ok: true, result: await this.#settings!.updateModel(payload) })); } catch (error) { if (error instanceof RuntimeBusyError) throw new GatewayReadError(409, error.message); throw error; } }
           return await this.#admission.withActivity(async () => {

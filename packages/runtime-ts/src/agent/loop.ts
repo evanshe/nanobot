@@ -42,7 +42,7 @@ function inputMetadata(message: InboundMessage): ConfigObject {
   const result: ConfigObject = { timestamp: message.timestamp.toISOString(), input_id: typeof publicId === 'string' && publicId ? `user:${publicId}` : null };
   if (typeof publicId === 'string' && publicId) result.webui_turn_id = publicId;
   const mentions = normalizeSessionMentionsMetadata(message.metadata.session_mentions); if (mentions.length) result.session_mentions = mentions;
-  if (Array.isArray(message.metadata.mcp_presets)) result.mcp_presets = structuredClone(message.metadata.mcp_presets);
+  for (const field of ['mcp_presets', 'cli_apps']) if (Array.isArray(message.metadata[field])) result[field] = structuredClone(message.metadata[field]);
   if (message.media.length) result.media = [...message.media];
   if (Array.isArray(message.metadata.local_media_paths)) result.local_media_paths = structuredClone(message.metadata.local_media_paths);
   return result;

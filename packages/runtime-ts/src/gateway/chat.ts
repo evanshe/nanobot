@@ -2,6 +2,7 @@ import type { GatewaySubagents } from './subagents.ts';
 import type { SubagentOwner, SubagentStatus } from './subagent-status.ts';
 import { prepareTriggerCommand } from './trigger-command.ts';
 import type { GatewayAutomations } from './automations.ts';
+import type { GatewayCliAppsRuntime } from './cli-apps-runtime.ts';
 import type { GatewayMcpRuntime } from './mcp-runtime.ts';
 import { messageToolMentions, rejectDeferredMessage } from './message-capabilities.ts';
 import { referenceNonImageAttachments } from '../agent/media.ts';
@@ -68,6 +69,7 @@ export class GatewayChat {
   readonly #priority = new Map<string, { chat: string; peer: ChatPeer; controller: AbortController; task?: Promise<void> }>();
   readonly #pairingCommands?: GatewayPairingCommands; readonly #statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; readonly #helpCommands?: GatewayHelpCommands; readonly #sessionAccess?: GatewaySessionAccess; readonly #modelCommands?: GatewayModelCommands; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
   readonly #mcpRuntime?: GatewayMcpRuntime;
+  readonly #cliRuntime?: GatewayCliAppsRuntime;
   readonly #dream?: Dream; readonly #subagents?: GatewaySubagents; readonly #automationChat: boolean; readonly #localTriggers?: () => GatewayAutomations;
   readonly #dreamNotifications = new Map<string, { chat: string; controller: AbortController }>();
   readonly #operations = new Set<Promise<void>>(); readonly #detachPendingWork: () => void;
@@ -79,8 +81,8 @@ export class GatewayChat {
   readonly #webuiDefaultRestriction?: () => Promise<boolean>; readonly #workspaceDefaults?: WorkspaceDefaults; readonly #draftScopes = new Map<string, ConfigObject | undefined>();
   readonly #barriers = new Map<string, () => void>(); readonly #detachModelEvents: () => void;
   #closed = false;
-  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { mcpRuntime?: GatewayMcpRuntime; dream?: Dream; subagents?: GatewaySubagents; automationChat?: boolean; localTriggers?: () => GatewayAutomations; pairingCommands?: GatewayPairingCommands; webuiDefaultRestriction?: () => Promise<boolean>; localAttachments?: GatewayLocalAttachments; sessionCommands?: GatewaySessionCommands; statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; helpCommands?: GatewayHelpCommands; sessionAccess?: GatewaySessionAccess; modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
-    this.#mcpRuntime = options.mcpRuntime; this.#dream = options.dream; this.#subagents = options.subagents; this.#automationChat = options.automationChat === true; this.#localTriggers = options.localTriggers; this.#pairingCommands = options.pairingCommands; this.#localAttachments = options.localAttachments; this.#sessionCommands = options.sessionCommands; this.#statusCommands = options.statusCommands; this.#helpCommands = options.helpCommands; this.#sessionAccess = options.sessionAccess; this.#modelCommands = options.modelCommands; this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
+  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { cliRuntime?: GatewayCliAppsRuntime; mcpRuntime?: GatewayMcpRuntime; dream?: Dream; subagents?: GatewaySubagents; automationChat?: boolean; localTriggers?: () => GatewayAutomations; pairingCommands?: GatewayPairingCommands; webuiDefaultRestriction?: () => Promise<boolean>; localAttachments?: GatewayLocalAttachments; sessionCommands?: GatewaySessionCommands; statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; helpCommands?: GatewayHelpCommands; sessionAccess?: GatewaySessionAccess; modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
+    this.#mcpRuntime = options.mcpRuntime; this.#cliRuntime = options.cliRuntime; this.#dream = options.dream; this.#subagents = options.subagents; this.#automationChat = options.automationChat === true; this.#localTriggers = options.localTriggers; this.#pairingCommands = options.pairingCommands; this.#localAttachments = options.localAttachments; this.#sessionCommands = options.sessionCommands; this.#statusCommands = options.statusCommands; this.#helpCommands = options.helpCommands; this.#sessionAccess = options.sessionAccess; this.#modelCommands = options.modelCommands; this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
     this.#webuiDefaultRestriction = options.webuiDefaultRestriction; this.#workspaceDefaults = options.workspaceDefaults ? { ...options.workspaceDefaults, environment: { ...options.workspaceDefaults.environment } } : undefined;
     this.#detachPendingWork = bus.admission.registerPendingWork(() => this.#operations.size > 0);
     // This dedicated bus has one channel adapter; temporary streams share its outbound projection.
@@ -200,7 +202,7 @@ export class GatewayChat {
   }
   async #dispatch(peer: ChatPeer, client: string, fallback: string, value: ConfigObject, authenticatedWebui: boolean): Promise<void> {
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
-    rejectDeferredMessage(value, this.#automationChat && authenticatedWebui && value.webui === true, Boolean(this.#mcpRuntime));
+    rejectDeferredMessage(value, this.#automationChat && authenticatedWebui && value.webui === true, Boolean(this.#mcpRuntime), Boolean(this.#cliRuntime));
     this.connect(peer);
     const type = value.type ?? 'message';
     if (type !== 'attach') { try { this.#bus.admission.check(); } catch (error) { if (error instanceof RuntimeMaintenanceError) throw new GatewayReadError(503, error.message); throw error; } }
@@ -270,9 +272,9 @@ export class GatewayChat {
       } finally { this.#controls.delete(chat); release(); }
     }
     if (type !== 'message') throw new GatewayReadError(501, 'gateway action is not implemented');
-    if (Object.keys(value).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'media', 'locale', 'workspace_scope', 'session_mentions', 'quoted_context', 'intent', 'mcp_presets'].includes(name))) throw new GatewayReadError(501, 'message options are not implemented');
+    if (Object.keys(value).some(name => !['type', 'chat_id', 'content', 'turn_id', 'webui', 'media', 'locale', 'workspace_scope', 'session_mentions', 'quoted_context', 'intent', 'mcp_presets', 'cli_apps'].includes(name))) throw new GatewayReadError(501, 'message options are not implemented');
     if (value.intent !== undefined && (!this.#automationChat || !authenticatedWebui || value.webui !== true || value.intent !== 'create_automation')) throw new GatewayReadError(501, 'automation creation is unavailable');
-    const automationIntent = value.intent === 'create_automation', toolMentions = messageToolMentions(value, authenticatedWebui && value.webui === true, this.#mcpRuntime);
+    const automationIntent = value.intent === 'create_automation', toolMentions = messageToolMentions(value, authenticatedWebui && value.webui === true, this.#mcpRuntime, this.#cliRuntime);
     if (value.session_mentions !== undefined && (!authenticatedWebui || value.webui !== true || !this.#sessionAccess)) throw new GatewayReadError(authenticatedWebui && value.webui === true ? 501 : 403, authenticatedWebui && value.webui === true ? 'session reference owner is not implemented' : 'session references require an authenticated WebUI presentation');
     if (value.quoted_context !== undefined && (!authenticatedWebui || value.webui !== true)) throw new GatewayReadError(403, 'quoted context requires an authenticated WebUI presentation');
     const requestedScope = value.workspace_scope === undefined ? undefined : await this.#workspaceScope(value.workspace_scope, authenticatedWebui);

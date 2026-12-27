@@ -7,9 +7,9 @@ import { createInterface } from 'node:readline';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, readlink, readdir, rm, writeFile, chmod } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readlink, readdir, rm, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OAuthFixture } from './provider-oauth-fixture.ts';
 import { MemoryJournal } from '../src/agent/memory-journal.ts';
@@ -1046,4 +1046,114 @@ test('installed stdio MCP and Agent Plugins execute inside the selected workspac
     await rm(directory, { recursive: true, force: true });
   }
   t.diagnostic('Real sandboxed stdio tools, resources and prompts, live filtered commands, fingerprint-gated plugin MCP and skill, and refusal of an ungranted command vector');
+});
+
+test('installed CLI app settings manage an offline npm extension and execute the updated entry point', { timeout: 220000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-installed-cli-app-')), installation = join(directory, 'installation'), scope = join(directory, 'pilot');
+  const source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
+  for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
+  await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } } }));
+  const privateFile = join(source.configRoot, 'private-fixture');
+  await writeFile(privateFile, 'private fixture outside CLI sandbox');
+  let calls = 0;
+  const provider = createServer(async (request, response) => {
+    assert.equal(request.url, '/v1/chat/completions');
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const input = JSON.parse(body);
+    const selected = (input.tools as { function: { name: string; parameters: { properties: { name: { enum: string[] } } } } }[]).find(row => row.function.name === 'run_cli_app');
+    assert.deepEqual(selected?.function.parameters.properties.name.enum, ['local-kit']);
+    const last = input.messages.at(-1), finished = last.role === 'tool';
+    const ordinary = JSON.stringify(input.messages).includes('Verify normal result');
+    if (finished) assert.match(String(last.content), ordinary ? /CLI fixture v2 mode normal/ : /CLI app local-kit exited 3.+synthetic failure/s);
+    else assert.match(JSON.stringify(last.content), /Selected CLI apps: local-kit/);
+    const tool = { id: 'cli-fixture-' + ++calls, type: 'function', function: { name: 'run_cli_app', arguments: JSON.stringify({
+      name: 'local-kit', args: [ordinary ? 'normal' : 'error', privateFile],
+    }) } };
+    const delta = finished ? { content: 'Installed CLI reply' } : { tool_calls: [{ index: 0, ...tool }] };
+    response.setHeader('Content-Type', 'text/event-stream');
+    response.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: finished ? 'stop' : 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  assert.ok(address && typeof address === 'object');
+  const services = join(directory, 'services.json'), workspace = join(scope, 'workspace');
+  await writeFile(services, JSON.stringify({
+    providers: [{ providerBase: 'http://127.0.0.1:' + address.port + '/v1', apiKey: 'SYNTHETIC_CLI_PROVIDER' }], httpOrigins: [],
+    cliApps: { 'local-kit': { entryPoint: 'fixture-cli', strategy: 'npm', displayName: 'Local Kit Fixture', manager: 'node',
+      managerArgs: ['./vendor/npm/bin/npm-cli.js'], packageFile: './kit-one.tgz', updateFile: './kit-two.tgz' } },
+  }), { mode: 0o600 });
+  let gateway: ReturnType<typeof launch> | undefined;
+  let socket: WebSocket | undefined;
+  try {
+    await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
+    const entry = join(installation, 'nanobot'), profile = join(scope, 'pilot.json');
+    await command(join(installation, 'python-env/bin/python'), ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', scope, '--services', services, '--model', 'installed-cli-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
+    const config = JSON.parse(await readFile(join(scope, 'config/config.json'), 'utf8'));
+    await mkdir(join(workspace, 'vendor'));
+    await cp(join(dirname(process.execPath), '../lib/node_modules/npm'), join(workspace, 'vendor/npm'), { recursive: true, verbatimSymlinks: true });
+    const staging = join(directory, 'package');
+    await mkdir(staging);
+    for (const [version, file] of [[1, 'kit-one.tgz'], [2, 'kit-two.tgz']] as const) {
+      await writeFile(join(staging, 'package.json'), JSON.stringify({ name: 'local-kit-fixture', version: version + '.0.0', bin: { 'fixture-cli': 'cli.cjs' } }));
+      const script = [
+        '#!/usr/bin/env node',
+        "const {existsSync} = require('node:fs');",
+        "const mode = process.argv[2];",
+        "if (existsSync(process.argv[3] || '/unavailable')) { process.exitCode = 4; }",
+        "else if (mode === 'error') { console.error('synthetic failure'); process.exitCode = 3; }",
+        "else console.log('CLI fixture v" + version + " mode ' + mode);",
+      ].join('\n') + '\n';
+      await writeFile(join(staging, 'cli.cjs'), script, { mode: 0o755 });
+      await command('/usr/bin/tar', ['-czf', join(workspace, file), '-C', directory, 'package']);
+    }
+    gateway = launch(entry, profile, directory);
+    const ready = await gateway.ready, url = String(ready.url), secret = config.channels.websocket.tokenIssueSecret;
+    const preflight = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
+    assert.ok(preflight.terminal.webui.capabilities.includes('webui.cli-apps.execution.v1'), JSON.stringify(preflight.terminal.webui));
+    const catalog = await fetch(url + '/api/settings/cli-apps', { headers: { Authorization: 'Bearer ' + preflight.api_token } });
+    const catalogPayload = await catalog.json();
+    assert.equal(catalog.status, 200, JSON.stringify(catalogPayload));
+    assert.ok(catalogPayload.apps.some((item: ConfigObject) => item.name === 'local-kit' && item.install_supported === true));
+
+    const browser = browserDriver({ url, secret, browserRoot: join(directory, 'cli-browser'), cliSettings: { name: 'local-kit', display: 'Local Kit Fixture' } });
+    try {
+      assert.deepEqual(await browser.next(), { cliInstalled: true, cliTested: true, cliUpdated: true });
+      await browser.done();
+    } finally { if (browser.child.exitCode === null) browser.child.kill('SIGTERM'); }
+    const auth = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
+    assert.ok(auth.terminal.webui.capabilities.includes('webui.cli-apps.execution.v1'));
+    const headers = { Authorization: 'Bearer ' + auth.api_token }, frames: ConfigObject[] = [];
+    const peer = socket = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + auth.token);
+    peer.on('message', bytes => frames.push(JSON.parse(bytes.toString())));
+    await once(peer, 'open');
+    async function until<T>(read: () => T | undefined): Promise<T> {
+      for (let attempt = 0; attempt < 240; attempt++) {
+        const found = read(); if (found !== undefined) return found;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.fail('The local CLI app exchange did not settle. ' + JSON.stringify(frames.slice(-10).map(({ event, error, detail, request_id, turn_id }) => ({ event, error, detail, request_id, turn_id }))));
+    }
+    for (const [id, text] of [['cli-normal', 'Verify normal result'], ['cli-error', 'Verify failure result']]) {
+      peer.send(JSON.stringify({ type: 'message', chat_id: id, turn_id: id, content: text, cli_apps: [{ name: 'local-kit' }], webui: true }));
+      assert.equal((await until(() => frames.find(row => row.event === 'turn_end' && row.turn_id === id))).outcome, 'completed');
+    }
+    const thread = await (await fetch(url + '/api/sessions/' + encodeURIComponent('websocket:cli-normal') + '/webui-thread', { headers })).json();
+    assert.equal(thread.events.find((row: ConfigObject) => row.event === 'user_message').cli_apps[0].name, 'local-kit');
+    peer.send(JSON.stringify({ type: 'webui_request', request_id: 'not-granted', action: 'settings.cli_app.install', payload: { name: 'wrong' } }));
+    assert.equal(((await until(() => frames.find(row => row.request_id === 'not-granted'))).error as ConfigObject).status, 403);
+    peer.send(JSON.stringify({ type: 'webui_request', request_id: 'cli-remove', action: 'settings.cli_app.uninstall', payload: { name: 'local-kit' } }));
+    assert.equal((await until(() => frames.find(row => row.request_id === 'cli-remove'))).ok, true);
+    const after = await (await fetch(url + '/api/settings/cli-apps?installed_only=1', { headers })).json();
+    assert.equal(after.installed_count, 0);
+    assert.equal(calls, 4);
+  } finally {
+    socket?.close();
+    if (gateway) await stop(gateway.child);
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+  t.diagnostic('Production Chromium installed, tested and updated a local npm package, the selected gateway executed the updated CLI from model calls including a nonzero result, and authenticated removal cleared the receipts');
 });

@@ -41,6 +41,40 @@ try {
     await call('Page.reload'); await until(() => evaluate(`(${switcher})?.getAttribute('aria-checked') === 'true'`));
     assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
     console.log(JSON.stringify({ dreamToggle: true, restoredAfterReload: true, restartRequired: true }));
+  } else if (args.cliSettings) {
+    await evaluate("location.hash = '/settings?section=apps'");
+    const cliFilter = "document.querySelector('[role=radiogroup] input[value=cli]')";
+    await until(() => evaluate("!!(" + cliFilter + ")"));
+    await evaluate("(" + cliFilter + ").closest('label').click()");
+
+    const heading = "Array.from(document.querySelectorAll('article')).find(row => row.querySelector('h3')?.textContent === " + JSON.stringify(args.cliSettings.display) + ")";
+    const ready = "document.querySelector('button[role=switch][aria-label=\"Ready only\"]')";
+    await until(() => evaluate("!!(" + ready + ")"));
+    if (await evaluate("(" + ready + ").getAttribute('aria-checked') === 'true'")) await evaluate("(" + ready + ").click()");
+    const installer = "(" + heading + ")?.querySelector('button[aria-label=\"Install app\"]')";
+    await until(() => evaluate("!!(" + installer + ") && !(" + installer + ").disabled"));
+    await evaluate("(" + installer + ").click()");
+    const resultFor = async action => {
+      const request = await until(() => outgoing.find(frame => frame.action === 'settings.cli_app.' + action && frame.payload?.name === args.cliSettings.name));
+      const result = await until(() => incoming.find(frame => frame.request_id === request.request_id));
+      assert.equal(result.ok, true, JSON.stringify(result.error));
+      assert.equal(result.result.last_action.ok, true);
+      return result.result.last_action;
+    };
+    await resultFor('install');
+    const installedMenu = "(" + heading + ")?.querySelector('button[aria-label=\"App ready\"]')";
+    for (const [menu, action] of [['Test app', 'test'], ['Update app', 'update']]) {
+      await until(() => evaluate("!!(" + installedMenu + ") && !(" + installedMenu + ").disabled"));
+      const point = await evaluate("(() => { const item = (" + installedMenu + "); item.scrollIntoView({block:" + JSON.stringify("center") + "}); const r = item.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()");
+      for (const kind of ['mousePressed', 'mouseReleased']) await call('Input.dispatchMouseEvent', { type: kind, ...point, button: 'left', clickCount: 1 });
+      const choice = "Array.from(document.querySelectorAll('[role=menuitem]')).find(item => item.textContent.trim() === " + JSON.stringify(menu) + ")";
+      await until(() => evaluate("!!(" + choice + ") && (" + choice + ").getAttribute('data-disabled') === null"));
+      await evaluate("(" + choice + ").click()");
+      const result = await resultFor(action);
+      if (action === 'test') assert.match(result.output, /CLI fixture v1/);
+    }
+    assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
+    console.log(JSON.stringify({ cliInstalled: true, cliTested: true, cliUpdated: true }));
   } else if (args.channelSettings) {
     await evaluate(`location.hash = '/settings?section=channels'`);
     const enabledOnly = `document.querySelector('button[role="switch"][aria-label="Enabled only"]')`;

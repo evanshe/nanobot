@@ -182,3 +182,9 @@ The TypeScript gateway connects to configurations matching these grants, discove
 An MCP stdio grant names the command, exact arguments, working directory and permitted environment keys. The Linux pilot launches that vector inside its workspace sandbox, with no inherited gateway credentials or network. The MCP owner also exposes advertised resource reads and prompt templates when the configured tool scope allows all tools.
 
 An explicit Agent Plugin grant allows the settings surface to activate a workspace package through its existing fingerprint marker. Active plugin skills enter the model context and skills catalog. Plugin MCP components have the package mounted read-only and receive their own managed writable data directory. Changes to package contents invalidate the activation and close the plugin’s connections. Ordinary configured MCP servers retain precedence if their names collide with a plugin component.
+
+### CLI apps and catalog extensions
+
+A selected profile can grant named CLI apps in `cliApps`. Grants bind the entry point, the package strategy, the workspace artifacts used for installation and updates, and any package manager command. The private installation uses offline package inputs for npm, pip and uv. Bundled apps validate their existing executable. Homebrew uses the granted local formula and requires an available Homebrew installation.
+
+TypeScript owns the installed application state, managed plugin skill, live settings operations and the `run_cli_app` tool. Installation, testing, updates and removal control the isolated package generation. The gateway runs commands as argument vectors inside the workspace sandbox and supplies command failures to the model. Installed application mentions can narrow the permitted names for a turn.

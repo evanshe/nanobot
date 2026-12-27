@@ -49,6 +49,7 @@ class PilotServices(TypedDict):
     channelDelivery: NotRequired[bool]
     mcp: NotRequired[dict[str, str | dict[str, Any]]]
     agentPlugins: NotRequired[list[str]]
+    cliApps: NotRequired[dict[str, dict[str, Any]]]
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
@@ -57,7 +58,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect", "channelDelivery", "mcp", "agentPlugins"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents", "channels", "channelProxy", "channelConnect", "channelDelivery", "mcp", "agentPlugins", "cliApps"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -187,6 +188,36 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
                 raise ValueError("Channel sign-in requires an explicit platform grant")
             selected.append(name)
         result["channelConnect"] = selected
+    if "cliApps" in data:
+        rows = data["cliApps"]
+        if not isinstance(rows, dict) or len(cast(dict[str, object], rows)) > 64:
+            raise ValueError("Invalid explicit CLI app grants")
+        apps: dict[str, dict[str, Any]] = {}
+        identities: set[str] = set()
+        for name, entry in cast(dict[str, object], rows).items():
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name) or not isinstance(entry, dict):
+                raise ValueError("Invalid explicit CLI app grant")
+            identity = name.replace("_", "-")
+            if identity in identities:
+                raise ValueError("Duplicate CLI app plugin identity")
+            identities.add(identity)
+            row = cast(dict[str, Any], entry)
+            strategy, executable = row.get("strategy", "bundled"), row.get("entryPoint")
+            args: object = row.get("managerArgs", [])
+            if (
+                set(row) - {"entryPoint", "strategy", "displayName", "version", "packageFile", "updateFile", "manager", "managerArgs"}
+                or not isinstance(executable, str) or not _cli_arg(executable)
+                or strategy not in ("bundled", "npm", "pip", "uv", "brew")
+                or not _cli_arg(row.get("displayName", name)) or not _cli_arg(row.get("version", "local"))
+                or strategy != "bundled" and (not re.fullmatch(r"[a-zA-Z0-9._+-]+", executable) or not _cli_arg(row.get("packageFile")))
+                or strategy == "bundled" and (bool(set(row) & {"packageFile", "updateFile", "manager"}) or bool(args))
+                or any(field in row and not _cli_arg(row[field]) for field in ("packageFile", "updateFile", "manager"))
+                or not isinstance(args, list) or len(cast(list[object], args)) > 16
+                or not all(_cli_arg(arg) for arg in cast(list[object], args))
+            ):
+                raise ValueError("Invalid CLI app executable or package grant")
+            apps[name] = row
+        result["cliApps"] = apps
     if "agentPlugins" in data:
         value = data["agentPlugins"]
         if not isinstance(value, list) or len(cast(list[object], value)) > 64:
@@ -240,6 +271,10 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
 
 
 _CHANNEL_PATH_FIELDS = {"attachmentsDir", "attachments_dir", "databasePath", "database_path", "mediaDir", "media_dir", "stateDir", "state_dir"}
+
+
+def _cli_arg(value: object) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 4096 and not re.search(r"[\x00-\x1f]", value)
 
 
 def _mcp_argument(value: object) -> bool:
@@ -640,7 +675,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
         web = tools.setdefault("web", {})
         web.update({"useProxy": False, "fetch": {"useJinaReader": False}, "search": {"apiKey": "", "baseUrl": ""}})
         web.pop("use_proxy", None)
-        tools.update({"webuiAllowRemotePackageInstall": False, "mcpServers": {}, "imageGeneration": {"enabled": False}, "cliApps": {"enable": False}, "my": {"enable": False}})
+        tools.update({"webuiAllowRemotePackageInstall": False, "mcpServers": {}, "imageGeneration": {"enabled": False}, "cliApps": {"enable": bool(services.get("cliApps"))}, "my": {"enable": False}})
         tools.pop("webui_allow_remote_package_install", None)
         presets = _remap(raw.get("modelPresets", raw.get("model_presets", {})), mapping)
         for preset in presets.values():
@@ -670,7 +705,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
                 note = f"{isolated} copied subagent task(s) remain isolated because their original parent conversation generation could not be verified."
                 projection_notes.append(note)
                 warnings.warn(note, stacklevel=2)
-        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["delivery", *([] if services.get("channels") else ["channels"]), "tracing", *([] if services.get("agentPlugins") else ["plugins"]), *([] if services.get("mcp") else ["mcp"]), "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"]), *([] if services.get("triggers") else ["triggers"]), *([] if services.get("subagents") else ["subagents"])]}
+        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["delivery", *([] if services.get("channels") else ["channels"]), "tracing", *([] if services.get("agentPlugins") else ["plugins"]), *([] if services.get("mcp") else ["mcp"]), *([] if services.get("cliApps") else ["cli"]), "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"]), *([] if services.get("triggers") else ["triggers"]), *([] if services.get("subagents") else ["subagents"])]}
         if projection_notes:
             manifest["projection_notes"] = projection_notes
         _private_json(staging / "pilot.json", manifest)
