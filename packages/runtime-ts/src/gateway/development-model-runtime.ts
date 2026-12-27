@@ -81,15 +81,12 @@ export class DevelopmentModelRuntime {
           ...xaiHeaders, 'x-xai-token-auth': 'xai-grok-cli', 'x-authenticateresponse': 'authenticate-response',
           'x-grok-client-identifier': 'nanobot', 'x-grok-client-mode': 'headless', accept: 'text/event-stream',
         };
-        const adapter = { ...options, apiKey: token.access, extraHeaders: headers };
+        const adapter = { ...options, apiKey: token.access, errorSecrets: [token.refresh ?? '', token.account_id ?? ''], extraHeaders: headers };
         const catalogApi = provider === 'github_copilot' && options.automaticAccountApi && request.model ? oauth.copilotModelApi(request.model, options.responses ? 'responses' : 'chat_completions') : undefined;
         if (catalogApi) adapter.responses = catalogApi.api === 'responses' ? { fallbackToChat: catalogApi.fallbackToChat, reasoningReplay: 'encrypted' } : undefined;
         if (adapter.responses) adapter.responsesOwner = createHash('sha256').update(key + ':' + token.binding).digest('hex');
-        const id = key + ':' + generation + ':' + createHash('sha256').update(JSON.stringify([token.access, adapter.responses])).digest('hex');
-        const output = await this.#invoke(id, adapter, request, wrapped, signal, lease);
-        const response = output.finish_reason === 'error' && output.content
-          ? { ...output, content: output.content.replaceAll(token.access, '[redacted]') }
-          : output;
+        const id = key + ':' + generation + ':' + createHash('sha256').update(JSON.stringify([token.access, token.refresh, adapter.responses])).digest('hex');
+        const response = await this.#invoke(id, adapter, request, wrapped, signal, lease);
         if (attempt || visible || response.error_status_code !== 401) return attempt ? {
           ...response, request_count: (response.request_count ?? 1) + 1,
           usage: response.usage ? { ...response.usage, request_count: response.usage.request_count + 1 } : null,

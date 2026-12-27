@@ -26,7 +26,7 @@ export type ChatCallbacks = { onStreamRecover?: () => void | Promise<void>; onCo
 export type ChatProviderOptions = {
   apiBase: string; apiKey?: string; proxy?: string; defaultModel?: string; extraHeaders?: Record<string, string>;
   extraBody?: ConfigObject; extraQuery?: Record<string, string>; idleTimeoutMs?: number; requestTimeoutMs?: number;
-  disableRedirects?: boolean; responsesOwner?: string; nativeCompaction?: boolean; responses?: { fallbackToChat: boolean; reasoningReplay?: 'plaintext' | 'encrypted'; reasoningNone?: boolean };
+  errorSecrets?: readonly string[]; disableRedirects?: boolean; responsesOwner?: string; nativeCompaction?: boolean; responses?: { fallbackToChat: boolean; reasoningReplay?: 'plaintext' | 'encrypted'; reasoningNone?: boolean };
   modelPrefix?: boolean | string[]; compatibility?: ChatCompatibility; azure?: boolean;
   oauth?: 'openai_codex' | 'github_copilot' | 'xai_grok'; automaticAccountApi?: boolean; codexFastMode?: boolean | 'ultrafast';
   openCodeAffinity?: boolean; native?: 'anthropic' | 'bedrock'; reasoningOwner?: string;
@@ -156,8 +156,10 @@ export class OpenAIChatProvider {
       catch (error) {
         if (signal?.aborted) throw signal.reason;
         if (this.#closed) throw controller.signal.reason;
-        if (controller.signal.reason instanceof ChatTransportError) return chatFailure(controller.signal.reason);
-        return chatFailure(error instanceof TypeError && /fetch failed|terminated/.test(error.message) ? new ChatTransportError(error.message, { kind: 'connection' }) : error);
+        const privateValues = (fields: Record<string, string> | undefined) => Object.entries(fields ?? {}).filter(([name]) => /authorization|api[-_]?key|token|cookie|secret/i.test(name)).map(([, value]) => value);
+        const secrets = [this.#options.apiKey ?? '', ...this.#options.errorSecrets ?? [], ...privateValues(this.#options.extraHeaders), ...privateValues(this.#options.extraQuery)];
+        if (controller.signal.reason instanceof ChatTransportError) return chatFailure(controller.signal.reason, secrets);
+        return chatFailure(error instanceof TypeError && /fetch failed|terminated/.test(error.message) ? new ChatTransportError(error.message, { kind: 'connection' }) : error, secrets);
       } finally { signal?.removeEventListener('abort', abort); this.#controllers.delete(controller); controller.abort(); }
     })());
   }
@@ -237,8 +239,13 @@ export class OpenAIChatProvider {
     const options = { method: 'POST' as const, headers, body: JSON.stringify(body), signal };
     const response = await (this.#proxy?.fetch(url, options) ?? fetch(url, { ...options, redirect: this.#options.disableRedirects || isLocalChatEndpoint(this.#options.apiBase) ? 'manual' : 'follow' }));
     if (!response.ok) {
-      const body = await response.text(); let payload: unknown; try { payload = JSON.parse(body); } catch { payload = null; }
-      throw new ChatTransportError(`HTTP ${response.status}: ${body.slice(0, 500)}`, { status: response.status, headers: response.headers, ...(object(payload) ? { payload } : {}) });
+      const detail = await providerErrorBody(response);
+      let payload: unknown; try { payload = JSON.parse(detail); } catch { payload = null; }
+      const fields = object(payload) && object(payload.error) ? payload.error : payload;
+      const message = object(fields)
+        ? typeof fields.message === 'string' ? fields.message : typeof fields.error === 'string' ? fields.error : ''
+        : detail;
+      throw new ChatTransportError(`HTTP ${response.status}${message ? ': ' + message : ''}`, { status: response.status, headers: response.headers, ...(object(payload) ? { payload } : {}) });
     }
     return response;
   }
@@ -494,6 +501,21 @@ export class OpenAIChatProvider {
     return { content: content || null, reasoning_content: reasoning || null, finish_reason: finish, tool_calls: tools.finish(), usage };
   }
 }
+async function providerErrorBody(response: Response): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader(), parts: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) return Buffer.concat(parts).toString('utf8');
+      size += chunk.value.length;
+      if (size > 64 * 1024) return '';
+      parts.push(chunk.value);
+    }
+  } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+}
+
 async function* sseJson(body: ReadableStream<Uint8Array>, responses = false): AsyncGenerator<ConfigObject> {
   const reader = body.getReader(), decoder = new TextDecoder(); let buffer = '', lines: string[] = [];
   try {
@@ -518,7 +540,7 @@ async function* sseJson(body: ReadableStream<Uint8Array>, responses = false): As
         if (hasError) {
           const message = object(error) && typeof error.message === 'string' && error.message ? error.message : 'An error occurred during streaming';
           let payload: unknown = error; if (typeof error === 'string') try { payload = JSON.parse(error); } catch { /* Plain error text has no structured metadata. */ }
-          throw new ChatTransportError(`${message}: ${typeof error === 'string' ? error : JSON.stringify(error)}`, object(payload) ? { payload } : {});
+          throw new ChatTransportError(typeof error === 'string' ? error : message, object(payload) ? { payload } : {});
         }
         yield parsed;
       }

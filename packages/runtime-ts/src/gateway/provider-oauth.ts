@@ -209,17 +209,34 @@ export class GatewayProviderOAuth {
     if (this.#closed || account.flow !== flow || flow.abort.signal.aborted || flow.expires <= Date.now()) throw new GatewayReadError(409, 'Provider sign-in expired or was cancelled.');
   }
 
-  async #listen(flow: Flow, port: number, path: string): Promise<number> {
+  async #listen(flow: Flow, port: number, path: string, xai: boolean): Promise<number> {
     const listener = createServer((request, response) => {
       let url: URL;
       try { url = new URL(request.url || '/', 'http://127.0.0.1'); }
       catch { response.writeHead(400); response.end('Invalid provider authorization response.'); return; }
-      const state = url.searchParams.get('state'), code = url.searchParams.get('code');
       const port = (listener.address() as AddressInfo | null)?.port;
-      const host = request.headers.host;
-      const accepted = request.method === 'GET' && port && [`localhost:${port}`, `127.0.0.1:${port}`].includes(host ?? '') && url.origin === 'http://127.0.0.1' && url.pathname === path && stateMatches(state, flow.state) && code && code.length <= 4096 && !flow.abort.signal.aborted;
+      const host = request.headers.host, origin = request.headers.origin;
+      const local = port && [`localhost:${port}`, `127.0.0.1:${port}`].includes(host ?? '') && url.origin === 'http://127.0.0.1' && url.pathname === path && !flow.abort.signal.aborted;
+      const xaiOrigin = 'https://accounts.x.ai';
+      const allowedOrigin = xai && origin === xaiOrigin;
+      const headers: Record<string, string> = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' };
+      if (local && allowedOrigin) {
+        headers['access-control-allow-origin'] = xaiOrigin;
+        headers.vary = 'Origin';
+        headers['access-control-allow-private-network'] = 'true';
+      }
+      if (request.method === 'OPTIONS') {
+        const names = request.headers['access-control-request-headers'];
+        if (local && allowedOrigin && request.headers['access-control-request-method'] === 'GET' && (!names || names.trim().toLowerCase() === 'content-type')) {
+          response.writeHead(204, { ...headers, 'access-control-allow-methods': 'GET, OPTIONS', 'access-control-allow-headers': 'Content-Type' });
+        } else response.writeHead(403, { 'cache-control': 'no-store' });
+        response.end();
+        return;
+      }
+      const state = url.searchParams.get('state'), code = url.searchParams.get('code');
+      const accepted = local && request.method === 'GET' && (!xai || !origin || allowedOrigin) && stateMatches(state, flow.state) && code && code.length <= 4096;
       if (accepted) flow.code ??= code;
-      response.writeHead(accepted ? 200 : 400, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      response.writeHead(accepted ? 200 : 400, headers);
       response.end(accepted ? 'Authorization received. Return to nanobot to finish sign-in.' : 'Invalid provider authorization response.');
     });
     flow.listener = listener;
@@ -256,7 +273,7 @@ export class GatewayProviderOAuth {
       } else {
         const callback = provider === 'openai_codex' ? '/auth/callback' : '/callback';
         const fixedPort = provider === 'openai_codex' ? 1455 : 0;
-        const port = !remoteBrowser || provider === 'xai_grok' ? await this.#listen(flow, fixedPort, callback).catch(error => {
+        const port = !remoteBrowser || provider === 'xai_grok' ? await this.#listen(flow, fixedPort, callback, provider === 'xai_grok').catch(error => {
           if (provider === 'openai_codex' && (error as NodeJS.ErrnoException).code === 'EADDRINUSE') return fixedPort;
           throw error;
         }) : fixedPort;

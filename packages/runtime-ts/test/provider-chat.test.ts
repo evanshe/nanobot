@@ -455,3 +455,25 @@ test('registered gateway transport plans match actual Python adapter wire rules 
     });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test('provider HTTP and SSE errors redact complete credentials before bounding diagnostics', async () => {
+  const apiKey = 'SYNTHETIC_LONG_CREDENTIAL_' + 'x'.repeat(1024);
+  const refresh = 'SYNTHETIC_PRIVATE_REFRESH_' + 'r'.repeat(750);
+  const detail = { message: 'synthetic diagnostic ' + apiKey + ' trailing marker', access_token: refresh, client_secrets: { one: 'SYNTHETIC_OTHER_SENSITIVE_VALUE' }, code: 'invalid_argument' };
+  for (const stream of [false, true]) {
+    await stub(async base => {
+      const provider = new OpenAIChatProvider({ apiBase: base, apiKey, errorSecrets: [refresh] });
+      try {
+        const response = stream ? await provider.chatStream(request) : await provider.chat(request);
+        assert.equal(response.finish_reason, 'error');
+        assert.equal(response.error_code, 'invalid_argument');
+        assert.match(response.content!, /synthetic diagnostic \[redacted\] trailing marker/u);
+        assert.doesNotMatch(JSON.stringify(response), /SYNTHETIC_LONG_CREDENTIAL|SYNTHETIC_PRIVATE_REFRESH|SYNTHETIC_OTHER_SENSITIVE_VALUE/u);
+        assert.ok(response.content!.length <= 530);
+      } finally { await provider.close(); }
+    }, response => {
+      response.writeHead(stream ? 200 : 400, { 'content-type': stream ? 'text/event-stream' : 'application/json' });
+      response.end(stream ? `data: ${JSON.stringify({ error: detail })}\n\n` : JSON.stringify({ error: detail }));
+    });
+  }
+});

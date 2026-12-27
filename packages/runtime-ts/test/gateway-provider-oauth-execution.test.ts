@@ -93,7 +93,19 @@ test('authenticated OAuth login, account execution, coalesced refresh, restart a
         const callback = new URL(url.searchParams.get('redirect_uri')!);
         callback.searchParams.set('state', url.searchParams.get('state')!);
         callback.searchParams.set('code', 'synthetic-code');
-        assert.equal((await fetch(callback)).status, 200);
+        const origin = 'https://accounts.x.ai';
+        const headers = { Origin: origin, 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Private-Network': 'true', 'Access-Control-Request-Headers': 'content-type' };
+        const preflight = await fetch(callback, { method: 'OPTIONS', headers });
+        assert.equal(preflight.status, 204);
+        assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+        assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
+        const blocked = await fetch(callback, { method: 'OPTIONS', headers: { ...headers, Origin: 'https://synthetic.invalid' } });
+        assert.equal(blocked.status, 403);
+        assert.equal(blocked.headers.get('access-control-allow-origin'), null);
+        assert.equal((await fetch(callback, { headers: { Origin: 'https://synthetic.invalid' } })).status, 400);
+        const accepted = await fetch(callback, { headers: { Origin: origin } });
+        assert.equal(accepted.status, 200);
+        assert.equal(accepted.headers.get('access-control-allow-origin'), origin);
       } else {
         assert.equal(begin.user_code, 'SYN-CODE');
         assert.equal((await peer.settings('settings.provider.oauth_complete', args)).status, 'pending');

@@ -31,15 +31,29 @@ function retryAfterText(text: string): number | null {
   }
   return null;
 }
-export function chatFailure(error: unknown): ChatResponse {
+function redactProviderError(value: string, secrets: readonly string[]): string {
+  let safe = value;
+  for (const secret of [...new Set(secrets)].sort((left, right) => right.length - left.length)) {
+    if (secret) safe = safe.replaceAll(secret, '[redacted]').replaceAll(JSON.stringify(secret).slice(1, -1), '[redacted]');
+  }
+  return safe
+    .replace(/\b(?:Bearer|Basic)\s+[^\s"'<>;,]+/giu, '[redacted credential]')
+    .replace(/(["']?(?:access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|token|api[-_]?key|authorization(?:[-_]?code)?|password|cookie|client[-_]?secret|code[-_]?verifier)["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+)/giu, '$1[redacted]')
+    .replace(/\b(?:https?|socks5h?):\/\/[^\s/@]+@/giu, '[redacted URL credentials]@');
+}
+export function chatFailure(error: unknown, secrets: readonly string[] = []): ChatResponse {
   const typed = error instanceof ChatTransportError ? error : null;
-  const detail = error instanceof Error ? error.message : String(error);
+  const safeDetail = redactProviderError(error instanceof Error ? error.message : String(error), secrets);
+  const detail = safeDetail.slice(0, 500);
   const payload = typed?.payload, nested = payload && object(payload.error) ? payload.error : {};
-  const token = (value: unknown): string | null => value === undefined || value === null ? null : String(value).trim().toLowerCase() || null;
+  const token = (value: unknown): string | null => {
+    if (typeof value !== 'string' || !/^[a-z0-9_.:/-]{1,160}$/iu.test(value) || redactProviderError(value, secrets) !== value) return null;
+    return value.toLowerCase();
+  };
   const retry = typed ? retryAfter(typed.headers) : null, header = typed?.headers.get('x-should-retry')?.trim().toLowerCase();
   return { content: `Error calling LLM: ${detail}`, reasoning_content: null, tool_calls: [], usage: null, finish_reason: 'error',
     error_status_code: typed?.status ?? null, error_kind: typed?.kind ?? null, error_type: token(nested.type || payload?.type), error_code: token(nested.code || payload?.code),
-    error_retry_after_s: retry, error_should_retry: typed?.shouldRetry ?? (header === 'true' ? true : header === 'false' ? false : null), retry_after: retry ?? retryAfterText(detail) };
+    error_retry_after_s: retry, error_should_retry: typed?.shouldRetry ?? (header === 'true' ? true : header === 'false' ? false : null), retry_after: retry ?? retryAfterText(safeDetail) };
 }
 // LLMProvider.is_transient_response ordering: explicit policy, status, kind, legacy text.
 export function isTransientChatResponse(response: ChatResponse): boolean {

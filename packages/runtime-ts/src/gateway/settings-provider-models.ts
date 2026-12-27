@@ -1,3 +1,4 @@
+import type { DevelopmentTransportBinding } from './development-model.ts';
 import type { GatewayProviderOAuth } from './provider-oauth.ts';
 import { ProviderProxy, providerProxyAddress } from '../provider/proxy.ts';
 import { ScopedHttpClient } from '../execution/http.ts';
@@ -62,8 +63,8 @@ async function load(client: ScopedHttpClient, url: URL, headers: Record<string, 
 export class GatewayProviderModels {
   readonly #oauth?: GatewayProviderOAuth;
   readonly #proxy?: { address: string; transport: ProviderProxy };
-  readonly #client = new ScopedHttpClient(); readonly #bases: ReadonlySet<string>; readonly #environment: Readonly<Record<string, string | undefined>>; readonly #pending = new Map<Promise<ConfigObject>, AbortController>(); #closed = false;
-  constructor(options: { oauth?: GatewayProviderOAuth; providerProxy?: string; bases?: readonly string[]; environment: Readonly<Record<string, string | undefined>> }) { if ((options.bases?.length ?? 0) > 32) throw new TypeError('at most thirty-two approved model catalog endpoints are allowed'); this.#bases = new Set((options.bases ?? []).map(approvedBase)); this.#environment = Object.freeze({ ...options.environment }); this.#oauth = options.oauth; if (options.providerProxy) this.#proxy = { address: options.providerProxy, transport: new ProviderProxy(options.providerProxy) }; }
+  readonly #client = new ScopedHttpClient(); readonly #bindings: readonly DevelopmentTransportBinding[]; readonly #environment: Readonly<Record<string, string | undefined>>; readonly #pending = new Map<Promise<ConfigObject>, AbortController>(); #closed = false;
+  constructor(options: { oauth?: GatewayProviderOAuth; providerProxy?: string; bindings?: readonly DevelopmentTransportBinding[]; environment: Readonly<Record<string, string | undefined>> }) { if ((options.bindings?.length ?? 0) > 32) throw new TypeError('at most thirty-two approved model catalog endpoints are allowed'); this.#bindings = (options.bindings ?? []).map(binding => ({ providerBase: approvedBase(binding.providerBase), apiKey: binding.apiKey })); this.#environment = Object.freeze({ ...options.environment }); this.#oauth = options.oauth; if (options.providerProxy) this.#proxy = { address: options.providerProxy, transport: new ProviderProxy(options.providerProxy) }; }
   read(config: Configuration, query: URLSearchParams, external?: AbortSignal, oauthStatus?: (spec: SettingsProviderSpec) => SettingsOAuthStatus): Promise<ConfigObject> {
     if (this.#closed) return Promise.reject(new GatewayReadError(503, 'model catalog owner is closing')); if (this.#pending.size >= 4) return Promise.reject(new GatewayReadError(503, 'too many model catalog requests'));
     query = new URLSearchParams(query);
@@ -125,7 +126,7 @@ export class GatewayProviderModels {
     const apiBase = expand(connection.apiBase) || spec.default_api_base || (spec.name === 'openai' ? 'https://api.openai.com/v1' : ''); if (!apiBase) return { ...base, status: 'missing_api_base', message: 'Configure an API base URL to load models.' };
     const apiKey = expand(connection.apiKey); if (!(spec.name === 'azure_openai' || spec.is_oauth || spec.is_local || spec.is_direct) && !apiKey) return { ...base, status: 'not_configured', message: 'Configure this provider before loading models.' };
     let authorized: string; try { authorized = approvedBase(apiBase); } catch { throw new GatewayReadError(501, 'model catalog endpoint is outside approved endpoint authority'); }
-    if (!this.#bases.has(authorized)) throw new GatewayReadError(501, 'model catalog endpoint is outside approved endpoint authority');
+    if (!this.#bindings.some(binding => binding.providerBase === authorized && binding.apiKey === (apiKey ?? ''))) throw new GatewayReadError(501, 'model catalog endpoint is outside approved endpoint authority');
     const network = resolveEnvRefs(config.data.network.proxy ?? '', { ...this.#environment });
     const selectedProxy = connection.useProxy && typeof network === 'string' && network ? providerProxyAddress(network) : undefined;
     if (connection.useProxy && (!this.#proxy || selectedProxy !== this.#proxy.address)) throw new GatewayReadError(501, 'Provider proxy is outside the approved transport scope.');

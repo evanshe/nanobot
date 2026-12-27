@@ -49,7 +49,7 @@ test('saved provider proxy uses the launch-approved route for actual conversatio
   const proxy = await providerProxyFixture(origin);
   let runtime: Awaited<ReturnType<typeof startIsolatedDevelopmentGateway>> | undefined, bridge: Awaited<ReturnType<typeof startInternalWebUIBridge>> | undefined, socket: WebSocket | undefined;
   try {
-    runtime = await startIsolatedDevelopmentGateway({ enabled: true, source, target, registeredProviders: true, providerProxyFixture: proxy.url, secret: 'synthetic-proxy-gateway', version: '0.4.2', providerBase: origin + '/v1', apiKey: 'SYNTHETIC_PROXY_PROVIDER_KEY', model: 'synthetic-proxy-model' });
+    runtime = await startIsolatedDevelopmentGateway({ enabled: true, source, target, registeredProviders: true, providerProxyFixture: proxy.url, additionalProviders: [{ providerBase: origin + '/second', apiKey: 'SYNTHETIC_SECOND_KEY' }], secret: 'synthetic-proxy-gateway', version: '0.4.2', providerBase: origin + '/v1', apiKey: 'SYNTHETIC_PROXY_PROVIDER_KEY', model: 'synthetic-proxy-model' });
     bridge = await startInternalWebUIBridge(runtime);
     const auth = await (await fetch(bridge.url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic-proxy-gateway' } })).json();
     const frames: ConfigObject[] = [];
@@ -65,6 +65,16 @@ test('saved provider proxy uses the launch-approved route for actual conversatio
     }
     await settings('proxy:url', 'settings.runtime_config.update', { values: { 'network.proxy': proxy.url } });
     await settings('proxy:provider', 'settings.provider.update', { provider: 'openai', use_proxy: true });
+    const inactive = await settings('proxy:inactive', 'settings.provider.create', { name: 'Inactive catalog', api_base: origin + '/v1', api_key: 'SYNTHETIC_PROXY_PROVIDER_KEY' });
+    const providerName = String((inactive.result as ConfigObject).created_provider);
+    assert.match(providerName, /^custom-/u);
+    await settings('proxy:move', 'settings.provider.update', { provider: providerName, api_base: origin + '/second' });
+    const inactiveCatalog = () => fetch(bridge!.url + '/api/settings/provider-models?provider=' + providerName, { headers: { Authorization: 'Bearer ' + auth.api_token } });
+    assert.equal((await inactiveCatalog()).status, 501);
+    await settings('proxy:inactive-route', 'settings.provider.update', { provider: providerName, use_proxy: true });
+    assert.equal((await inactiveCatalog()).status, 501);
+    assert.equal(models, 0);
+    assert.equal(proxy.paths.length, 0);
     const rawConfig = await readFile(join(target.configRoot, 'config.json'), 'utf8');
     await settings('proxy:foreign', 'settings.runtime_config.update', { values: { 'network.proxy': 'http://127.0.0.1:1' } }, false);
     assert.equal(await readFile(join(target.configRoot, 'config.json'), 'utf8'), rawConfig);
