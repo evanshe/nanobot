@@ -49,3 +49,8 @@ The service manifest can grant one `providerProxy` URL. It seeds the private `ne
 The same-version Linux x64 pilot supports the registered compatible adapters on approved connections, native Anthropic Messages, Azure Responses with an API key, Bedrock Converse with a bearer API key, and instance-owned Codex, Copilot and xAI OAuth accounts. Codex WebSocket execution and Responses HTTP/SSE, continuation and compaction are bound to the approved endpoint and account where applicable. The pilot leaves Azure managed identity and the AWS host credential chain to the Python runtime because copied pilot profiles carry explicit service grants and own their authorization state. Python remains the default runtime. General session write recovery stays outside the pilot authorization scope.
 
 Local comparisons use the actual Python provider contracts and isolated loopback services. Installed coverage includes production browser and TUI, restart, isolated SSH and explicitly proxied Codex login, refresh and WebSocket execution.
+
+### 6.1 review follow-ups
+
+- If xAI returns HTTP 401 during its hosted-search recovery after the first response showed output, the gateway can surface an authentication error because its OAuth retry gate still sees the original output. An ordinary pre-output HTTP 401 can refresh the credential once.
+- The xAI model catalog can report `supports_backend_search: true`. An ordinary preset needs an explicit `x_search` tool declaration to enable that search and its default `max_turns`. The model catalog flag alone does not change the model request.
