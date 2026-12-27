@@ -45,6 +45,7 @@ export type AgentRunSpec = {
   maxIterationsMessage?: string; events?: EventSink;
   onCheckpoint?: (checkpoint: AgentCheckpoint) => Promise<void>;
   injectionCallback?: (signal: AbortSignal) => Promise<readonly ConfigObject[]>;
+  onInjected?: (accepted: readonly ConfigObject[], transcript: readonly ConfigObject[]) => Promise<void>;
   terminalInjectionCallback?: (signal: AbortSignal) => Promise<readonly ConfigObject[]>;
   prepareRequest?: (messages: readonly ConfigObject[], tools: readonly ConfigObject[], signal: AbortSignal) => Promise<ConfigObject[]>;
   governor?: AgentContextGovernor;
@@ -97,7 +98,9 @@ export class AgentRunner {
       signal.throwIfAborted();
       const accepted = snapshot.filter(row => row.role === 'user' && row.content !== null && row.content !== undefined && (typeof row.content === 'string' ? Boolean(stripPythonWhitespace(row.content)) : Array.isArray(row.content) ? row.content.length > 0 : true));
       if (!accepted.length) return false;
-      messages.push(...structuredClone(accepted)); result.had_injections = true; return true;
+      messages.push(...structuredClone(accepted));
+      await spec.onInjected?.(accepted, messages);
+      result.had_injections = true; return true;
     };
     let providerState = spec.providerStateEnabled ? spec.providerState ?? null : null;
     const runId = randomUUID(), lengths: string[] = []; let sequence = 0, empty = 0, lastStreamedContent = '';

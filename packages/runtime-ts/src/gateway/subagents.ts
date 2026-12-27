@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AgentRunner } from '../agent/runner.ts';
 import type { AgentRunResult, AgentTools } from '../agent/runner.ts';
 import { persistAgentMessages } from '../agent/persistence.ts';
+import { ContextWindowExceededError } from '../agent/requests.ts';
+import type { OrdinaryMemoryArchiver } from '../agent/memory-archive.ts';
 import type { ContextBuilder } from '../agent/context.ts';
 import type { AgentRuntime } from '../agent/loop.ts';
 import { RetryingAgentModel } from '../agent/retry.ts';
@@ -10,7 +13,8 @@ import { EventSink } from '../bus/index.ts';
 import type { RuntimeAdmission } from '../bus/admission.ts';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
-import { withFileExclusions } from '../execution/files.ts';
+import { currentFileExclusions, withCapturedFileExclusions, withFileExclusions } from '../execution/files.ts';
+import type { FileExclusions } from '../execution/files.ts';
 import { withWorkspaceScope } from '../security/workspace.ts';
 import type { WorkspaceScope } from '../security/workspace.ts';
 import type { SessionState } from '../session/state.ts';
@@ -31,10 +35,12 @@ type Task = {
   tools: AgentTools; runtime: AgentRuntime; scope: WorkspaceScope; inbox: Message[];
   done: Promise<void>; settled: () => void; release: () => void; inline: boolean; suppressNotice: boolean;
   partial: string; lastProgressAt: number; persistence: Promise<void>;
+  execution?: Promise<void>; fileExclusions: FileExclusions;
 };
 export type SubagentOptions = {
   sessions: SessionState; context: ContextBuilder; dataDirectory: string; admission: RuntimeAdmission;
   concurrency: number; maxIterations: number; maxResultChars: number;
+  archive?: Pick<OrdinaryMemoryArchiver, 'archive'>;
   changed?: (owner: SubagentOwner, status: SubagentStatus) => Promise<void>;
   announce?: (owner: SubagentOwner, status: SubagentStatus) => Promise<void>;
 };
@@ -78,13 +84,13 @@ export class GatewaySubagents {
   }
 
   create(spec: CreateSpec, signal: AbortSignal): Promise<SubagentStatus> {
-    const work = this.#create(spec, signal);
+    const work = this.#create(spec, currentFileExclusions(), signal);
     this.#admissions.add(work);
     void work.finally(() => this.#admissions.delete(work)).catch(() => {});
     return work;
   }
 
-  async #create(spec: CreateSpec, signal: AbortSignal): Promise<SubagentStatus> {
+  async #create(spec: CreateSpec, fileExclusions: FileExclusions, signal: AbortSignal): Promise<SubagentStatus> {
     this.#options.admission.check();
     signal.throwIfAborted();
     if (this.#closed || this.#tasks.size + this.#admissions.size >= maxActive) throw new GatewayReadError(503, 'subagent capacity exceeded');
@@ -107,7 +113,7 @@ export class GatewaySubagents {
       task = { owner: spec.owner, scope: spec.scope, status, child, tools: spec.tools, inline: spec.inline || !spec.owner.durable,
         runtime: spec.temperature === undefined ? spec.runtime : { ...spec.runtime, temperature: spec.temperature },
         controller: new AbortController(), inbox: [], release, done, settled, partial: '', suppressNotice: false,
-        lastProgressAt: 0, persistence: Promise.resolve() };
+        lastProgressAt: 0, fileExclusions, persistence: Promise.resolve() };
       this.#tasks.set(status.task_id, task);
       this.#queue.push(task);
       await this.#notify(task);
@@ -140,11 +146,13 @@ export class GatewaySubagents {
       if (task.status.state !== 'queued') continue;
       this.#running++;
       task.status.state = task.status.phase = 'running';
-      void this.#run(task).finally(() => { this.#running--; this.#pump(); }).catch(() => {});
+      task.execution = withCapturedFileExclusions(task.fileExclusions, () => this.#run(task))
+        .finally(() => { this.#running--; this.#pump(); });
+      void task.execution.catch(() => {});
     }
   }
 
-  async #observe(task: Task, transcript?: readonly ConfigObject[]): Promise<void> {
+  async #observe(task: Task, transcript?: readonly ConfigObject[], delivered: readonly string[] = []): Promise<void> {
     if (task.status.state === 'running' && task.partial) {
       task.status.result = task.partial;
       task.status.partial = true;
@@ -153,16 +161,20 @@ export class GatewaySubagents {
     task.status.elapsed_seconds = Math.round(Math.max(0, (task.status.completed_at ?? seconds()) - task.status.created_at) * 10) / 10;
     const snapshot = structuredClone(task.status);
     const save = task.persistence.catch(() => {}).then(async () => {
+      snapshot.receipts = { ...task.status.receipts };
+      for (const id of delivered) if (snapshot.receipts[id] === 'accepted') snapshot.receipts[id] = 'delivered';
       if (task.child) {
         const draft = await this.#options.sessions.read(task.child.key);
         if (!draft || draft.generation !== task.child.generation) throw unavailable();
         draft.metadata.subagent_task = snapshot;
         if (transcript) {
           draft.messages = [];
-          await persistAgentMessages(draft, transcript.filter(message => message.role !== 'system'), { dataDirectory: this.#options.dataDirectory });
+          const messages = transcript.filter(message => message.role !== 'system').map(({ _subagent_receipt: _receipt, ...message }) => message);
+          await persistAgentMessages(draft, messages, { dataDirectory: this.#options.dataDirectory });
         }
         await this.#options.sessions.prepareInput(draft);
       }
+      for (const id of delivered) if (task.status.receipts[id] === 'accepted') task.status.receipts[id] = 'delivered';
       if (task.owner.durable) await this.#options.changed?.(task.owner, snapshot).catch(() => {});
     });
     task.persistence = save;
@@ -170,7 +182,7 @@ export class GatewaySubagents {
   }
 
   async #run(task: Task): Promise<void> {
-    let result: AgentRunResult | undefined;
+    let result: AgentRunResult | undefined, error: unknown;
     const signal = task.controller.signal;
     try {
       await this.#observe(task);
@@ -195,43 +207,61 @@ export class GatewaySubagents {
         }
       });
       const runtime = task.runtime;
+      const initialMessages: ConfigObject[] = [{ role: 'system', content: prompt }, { role: 'user', content: task.status.task_description }];
+      const archive = this.#options.archive;
       const execute = () => withWorkspaceScope(task.scope, () => new AgentRunner().run({
-        initialMessages: [{ role: 'system', content: prompt }, { role: 'user', content: task.status.task_description }],
+        initialMessages,
         model: new RetryingAgentModel(runtime.model, { events }), modelName: runtime.modelName, tools: task.tools,
         maxIterations: this.#options.maxIterations, maxToolResultChars: this.#options.maxResultChars, maxTokens: runtime.maxTokens,
         temperature: runtime.temperature, reasoningEffort: runtime.reasoningEffort, contextWindowTokens: runtime.contextWindowTokens,
         sessionKey: subagentKey(task.status.task_id), events, finalizeOnMaxIterations: false,
+        providerStateEnabled: task.owner.durable && runtime.providerStateEnabled,
+        consolidateHistory: archive ? async (accepted, previousSummary, archiveSignal) => {
+          const source = accepted.filter(message => message.role !== 'system' && message.role !== 'developer');
+          const maxTokens = Math.min(512, runtime.maxTokens);
+          return archive.archive({
+            sourceMessages: source, history: accepted, runtime: { ...runtime, maxTokens },
+            sessionKey: subagentKey(task.status.task_id), previousSummary, tools: [], persist: false,
+            inputTokenBudget: Math.max(0, runtime.contextWindowTokens - maxTokens - 1024),
+            fallbackMaxTokens: maxTokens,
+          }, archiveSignal);
+        } : undefined,
         maxIterationsMessage: 'Task stopped at its iteration limit before producing a final response.',
         onCheckpoint: async checkpoint => {
           signal.throwIfAborted();
           task.status.phase = checkpoint.phase;
           task.status.iteration = checkpoint.iteration;
-          const transcript = [...checkpoint.preceding_messages, ...checkpoint.assistant_message ? [checkpoint.assistant_message] : [], ...checkpoint.completed_tool_results];
+          const transcript = [...initialMessages, ...checkpoint.preceding_messages, ...checkpoint.assistant_message ? [checkpoint.assistant_message] : [], ...checkpoint.completed_tool_results];
           await this.#observe(task, transcript);
         },
         injectionCallback: async injectionSignal => {
           injectionSignal.throwIfAborted();
           const batch = task.inbox.splice(0);
           if (!batch.length) return [];
-          for (const item of batch) task.status.receipts[item.id] = 'delivered';
-          await this.#observe(task);
-          return batch.map(item => ({ role: 'user', content: item.text }));
+          return batch.map(item => ({ role: 'user', content: item.text, _subagent_receipt: item.id }));
+        },
+        onInjected: async (accepted, transcript) => {
+          const receipts = accepted.flatMap(message => typeof message._subagent_receipt === 'string' ? [message._subagent_receipt] : []);
+          await this.#observe(task, transcript, receipts);
         },
       }, signal));
-      result = task.owner.durable ? await execute() : await withFileExclusions(await this.#options.context.memoryResourcePaths(), execute);
-    } catch { /* Interpret cancellation and execution failures at the task boundary. */ }
-    await this.#finish(task, result);
+      const run = () => withFileExclusions([join(this.#options.context.workspace, 'HEARTBEAT.md')], execute, { writesOnly: true });
+      result = task.owner.durable ? await run() : await withFileExclusions(await this.#options.context.memoryResourcePaths(), run);
+    } catch (failure) { error = failure; }
+    await this.#finish(task, result, error);
   }
 
-  async #finish(task: Task, result?: AgentRunResult): Promise<void> {
+  async #finish(task: Task, result?: AgentRunResult, failure?: unknown): Promise<void> {
     const status = task.status;
     if (!activeSubagentStates.has(status.state)) return;
     const cancelled = task.controller.signal.aborted;
     status.state = cancelled ? 'cancelled' : result?.stop_reason === 'completed' ? 'done'
       : result?.stop_reason === 'max_iterations' ? 'incomplete' : 'error';
     status.phase = status.state;
-    status.stop_reason = cancelled ? 'cancelled' : result?.stop_reason ?? 'error';
-    status.error = status.state === 'error' ? result?.stop_reason === 'empty_final_response' ? 'The child model returned no final response.' : 'Subagent execution failed.' : null;
+    const contextExceeded = failure instanceof ContextWindowExceededError;
+    status.stop_reason = cancelled ? 'cancelled' : contextExceeded ? 'context_window_exceeded' : result?.stop_reason ?? 'error';
+    status.error = status.state === 'error' ? contextExceeded ? 'The child task could not fit in its model context after consolidation.'
+      : result?.stop_reason === 'empty_final_response' ? 'The child model returned no final response.' : 'Subagent execution failed.' : null;
     status.result = cancelled || status.state === 'incomplete' ? task.partial || null : result?.stop_reason === 'completed'
       ? reply(result.final_content ?? '', this.#options.maxResultChars) : null;
     status.partial = status.state !== 'done' && Boolean(status.result);
@@ -321,15 +351,15 @@ export class GatewaySubagents {
     if (queued) {
       const index = this.#queue.indexOf(task);
       if (index !== -1) this.#queue.splice(index, 1);
-      void this.#finish(task).catch(() => {});
+      task.execution = this.#finish(task);
+      void task.execution.catch(() => {});
     } else void this.#observe(task).catch(() => {});
   }
   async #waitForCancellation(task: Task): Promise<void> {
     const stop = new AbortController();
     try {
       const timeout = delay(5000, false, { signal: stop.signal, ref: false });
-      const settled = await Promise.race([task.done.then(() => true), timeout]);
-      if (!settled) await this.#finish(task);
+      await Promise.race([task.done, timeout]);
     } finally { stop.abort(); }
   }
   async cancel(owner: SubagentOwner, id: string): Promise<SubagentStatus> {
@@ -343,13 +373,13 @@ export class GatewaySubagents {
   async cancelParent(key: string): Promise<void> {
     const tasks = [...this.#tasks.values()].filter(task => task.owner.key === key);
     for (const task of tasks) { task.suppressNotice = true; this.#requestStop(task); }
-    await Promise.allSettled(tasks.map(task => this.#waitForCancellation(task)));
+    await Promise.allSettled(tasks.map(task => task.execution ?? task.done));
   }
   async close(): Promise<void> {
     this.#closed = true;
     const tasks = [...this.#tasks.values()];
     for (const task of tasks) { task.suppressNotice = true; this.#requestStop(task); }
-    await Promise.allSettled([...tasks.map(task => this.#waitForCancellation(task)), ...this.#admissions]);
+    await Promise.allSettled([...tasks.map(task => task.execution ?? task.done), ...this.#admissions]);
     await Promise.allSettled([...this.#notices]);
     this.#detach();
   }

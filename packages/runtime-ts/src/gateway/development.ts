@@ -133,9 +133,10 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   if (scopedShell) tools.register(scopedShell);
   if (options.scopedHttpTools && config.data.tools.web.enable) tools.register(createHttpTool({ policy: new OutboundNetworkPolicy({ allowedCidrs: config.data.tools.ssrfWhitelist, ...(options.pilot ? { allowedOrigins: options.pilot.services.httpOrigins } : {}) }), ...(config.data.tools.web.userAgent ? { headers: { 'User-Agent': config.data.tools.web.userAgent } } : {}) }));
   const dataDirectory = join(roots.configRoot, 'runtime-data');
+  let archiver: OrdinaryMemoryArchiver | undefined;
   const subagents = subagentsAllowed ? new GatewaySubagents({ sessions: store.state, admission: bus.admission, context, dataDirectory,
     concurrency: Math.min(128, config.data.agents.defaults.maxConcurrentSubagents), maxIterations: config.data.agents.defaults.maxToolIterations,
-    maxResultChars: config.data.agents.defaults.maxToolResultChars, changed: async (owner, status) => { await chat?.notifySubagent(owner, status); }, announce: async (owner, status) => { await chat?.deliverSubagent(owner, status); } }) : undefined;
+    maxResultChars: config.data.agents.defaults.maxToolResultChars, archive: { archive: (spec, signal) => archiver!.archive(spec, signal) }, changed: async (owner, status) => { await chat?.notifySubagent(owner, status); }, announce: async (owner, status) => { await chat?.deliverSubagent(owner, status); } }) : undefined;
   const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory, workspaceScopes: new WorkspaceScopeResolver(defaults), tools,
     toolsForTurn: (session, message, base, runtime, scope) => {
       if (message.metadata._automation_turn || message.channel !== 'websocket') return base;
@@ -173,7 +174,8 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
       });
       await dream.recover().catch(() => { console.warn('Dream transaction requires attention; its pending state was retained.'); });
     }
-    sessionCommands = new GatewaySessionCommands({ state: store.state, configuration, runtime: modelRuntime, context, defaults, journal, archiver: new OrdinaryMemoryArchiver(journal), bus });
+    archiver = new OrdinaryMemoryArchiver(journal);
+    sessionCommands = new GatewaySessionCommands({ state: store.state, configuration, runtime: modelRuntime, context, defaults, journal, archiver, bus });
     const statusCommands = new GatewayStatusCommands({ configuration, runtime: modelRuntime, state: store.state, version: options.version, estimate: (session, history, signal) => estimateGatewayStatusPrompt(context, session, history, defaults, signal) });
     const helpCommands = new GatewayHelpCommands(configuration.environment, Boolean(dream), localTriggersAllowed), modelCommands = new GatewayModelCommands(configuration, modelRuntime), sessionAccess = new GatewaySessionAccess(store.state);
     uploads = await GatewayAttachments.create(join(roots.configRoot, 'staging')); media = await GatewayMedia.create(join(roots.configRoot, 'media'), store.state, defaults, { localAttachments, authorizeRead }); chat = new GatewayChat(loop, store.state, bus, { pairingCommands: new GatewayPairingCommands(configuration, () => webui?.broadcastPairing()), webuiDefaultRestriction: () => workspaceOwner ? workspaceOwner.defaultRestrictToWorkspace() : Promise.resolve(true), localAttachments, sessionCommands, statusCommands, dream, subagents, automationChat: cronAllowed, ...(localTriggersAllowed ? { localTriggers: () => automations! } : {}), helpCommands, sessionAccess, modelCommands, streaming: true, uploads, media, workspaceDefaults: defaults });

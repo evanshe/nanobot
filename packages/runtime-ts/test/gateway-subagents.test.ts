@@ -7,6 +7,13 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
+import { ContextBuilder } from '../src/agent/context.ts';
+import type { AgentModel } from '../src/agent/runner.ts';
+import { RuntimeAdmission } from '../src/bus/admission.ts';
+import { currentFileExclusions, withFileExclusions } from '../src/execution/files.ts';
+import { GatewaySubagents } from '../src/gateway/subagents.ts';
+import type { ChatResponse } from '../src/provider/chat.ts';
+import { WorkspaceScope } from '../src/security/workspace.ts';
 import type { ConfigObject } from '../src/config/decoder.ts';
 import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
 import type { SubagentOwner, SubagentStatus } from '../src/gateway/subagent-status.ts';
@@ -29,7 +36,7 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
   for (const path of [...Object.values(source), target.configRoot]) await mkdir(path);
   const key = 'websocket:subagent-parent';
   const childRequests: ConfigObject[] = [];
-  let releaseChild: (() => void) | undefined;
+  let releaseChild: (() => void) | undefined, releaseFollowup: (() => void) | undefined;
   const provider = createServer(async (request, response) => {
     try {
       const chunks = [];
@@ -53,7 +60,11 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
         if (latest === 'Fixture first child') {
           await new Promise<void>(resolve => { releaseChild = resolve; response.once('close', resolve); });
           delta = { content: 'Initial child finding' };
-        } else if (latest === 'New child information') delta = { content: 'Child answer after receiving the message' };
+        } else if (latest === 'New child information') {
+          assert.ok(messages.some(message => message.content === 'Fixture first child'));
+          await new Promise<void>(resolve => { releaseFollowup = resolve; response.once('close', resolve); });
+          delta = { content: 'Child answer after receiving the message' };
+        }
         else delta = { content: 'Queued child unexpectedly ran' };
       } else if (latest === 'Create fixture subagents') {
         finish = 'tool_calls';
@@ -129,6 +140,13 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
     assert.equal(stopped.state, 'cancelled');
     assert.equal((await manager.cancel(owner, queued.task_id)).state, 'cancelled');
     releaseChild?.();
+    const releaseInjected = await until(() => releaseFollowup, 'child follow-up was not sent to the model');
+    const checkpoint = await fetch(taskEndpoint + '/' + running.task_id + '/webui-thread', { headers: auth });
+    const injectedThread = JSON.stringify(await checkpoint.json());
+    assert.match(injectedThread, /Fixture first child/);
+    assert.match(injectedThread, /New child information/);
+    assert.equal((await manager.check(owner, running.task_id)).receipts[String(receipt.message_id)], 'delivered');
+    releaseInjected();
     const done = await until<SubagentStatus>(async () => {
       const status = await manager.check(owner, running.task_id);
       return status.state === 'done' ? status : undefined;
@@ -136,7 +154,9 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
     assert.equal(done.receipts[String(receipt.message_id)], 'delivered');
     assert.match(String(done.result), /after receiving the message/);
     const completed = await fetch(taskEndpoint + '/' + running.task_id + '/webui-thread', { headers: auth });
-    assert.match(JSON.stringify(await completed.json()), /after receiving the message/);
+    const completedThread = JSON.stringify(await completed.json());
+    assert.match(completedThread, /Fixture first child/);
+    assert.match(completedThread, /after receiving the message/);
     const missed = await fetch(taskEndpoint + '?scope=window', { headers: auth });
     assert.deepEqual((await missed.json()).tasks, []);
     const tracked = await fetch(taskEndpoint + '?scope=window&track=' + running.task_id, { headers: auth });
@@ -180,11 +200,92 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
     assert.equal(childRequests.length, 2);
   } finally {
     releaseChild?.();
+    releaseFollowup?.();
     socket?.terminate();
     const closed = await Promise.allSettled([bridge?.close(), runtime?.close()]);
     provider.closeAllConnections();
     await new Promise<void>(resolve => provider.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
     for (const item of closed) if (item.status === 'rejected') throw item.reason;
+  }
+});
+
+test('queued children retain their captured file restrictions and parent cancellation waits for physical cleanup', { timeout: 12_000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-subagent-cancel-'));
+  const workspace = join(directory, 'workspace');
+  await mkdir(workspace);
+  const store = await openSessionStore({ workspace, sessionsRoot: join(directory, 'state') });
+  const scope = await WorkspaceScope.create(workspace, 'restricted');
+  const admission = new RuntimeAdmission();
+  const manager = new GatewaySubagents({ sessions: store.state, context: new ContextBuilder(workspace), dataDirectory: workspace,
+    admission, concurrency: 1, maxIterations: 2, maxResultChars: 4000,
+    archive: { archive: async spec => {
+      assert.equal(spec.persist, false);
+      assert.deepEqual(spec.tools, []);
+      assert.ok(spec.sourceMessages.every(message => message.role !== 'system'));
+      assert.equal(spec.fallbackMaxTokens, 128);
+      return String(spec.sourceMessages[0]?.content).startsWith('Archive this task') ? 'A bounded private task summary' : null;
+    } },
+  });
+  const outcome = { content: 'Child stopped', reasoning_content: null, finish_reason: 'stop', tool_calls: [], usage: null } satisfies ChatResponse;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let entered = false;
+  const tools = { definitions: [], validate: () => [], execute: async () => ({ status: 'ok' as const, content: '' }) };
+  try {
+    const parent = await store.state.get('websocket:slow-cleanup');
+    await store.state.prepareInput(parent);
+    const owner = { key: parent.key, generation: parent.generation, turnId: 'owner', durable: true, logContent: true };
+    const privateParent = await store.state.get('websocket:private-capture');
+    await store.state.prepareInput(privateParent);
+    const temporary = { ...owner, key: privateParent.key, generation: privateParent.generation, durable: false, logContent: false };
+    const forbiddenA = join(workspace, 'parent-a'), forbiddenB = join(workspace, 'parent-b');
+    const base = { inline: false, scope, tools };
+    const signal = new AbortController().signal;
+    const first = await withFileExclusions([forbiddenA], () => manager.create({ ...base, owner, text: 'Held child',
+      runtime: { runtimeId: 'test', modelName: 'fixture', maxTokens: 128, contextWindowTokens: 8192, temperature: 0,
+        model: { chatStream: async () => { entered = true; await held; return outcome; } } },
+    }, signal));
+    await until(() => entered || undefined, 'held child was not admitted');
+    let exclusions: ReturnType<typeof currentFileExclusions> | undefined;
+    const queued = withFileExclusions([forbiddenB], () => manager.create({ ...base, owner: temporary, text: 'Private child',
+      runtime: { runtimeId: 'test', modelName: 'fixture', maxTokens: 128, contextWindowTokens: 8192, temperature: 0,
+        model: { chatStream: async () => { exclusions = currentFileExclusions(); return outcome; } } },
+    }, signal));
+    assert.equal((await manager.cancel(owner, first.task_id)).state, 'stopping');
+    let cleaned = false;
+    const cleanup = manager.cancelParent(owner.key).then(() => { cleaned = true; });
+    await delay(30);
+    assert.equal(cleaned, false);
+    assert.equal(exclusions, undefined);
+    release();
+    await cleanup;
+    assert.equal((await manager.check(owner, first.task_id)).state, 'cancelled');
+    assert.equal((await queued).state, 'done');
+    const captured = exclusions as ReturnType<typeof currentFileExclusions> | undefined;
+    assert.ok(captured);
+    assert.ok(captured.all.includes(forbiddenB));
+    assert.ok(captured.all.includes(join(workspace, 'memory')));
+    assert.ok(!captured.all.includes(forbiddenA));
+    assert.ok(captured.writes.includes(join(workspace, 'HEARTBEAT.md')));
+    let compactedRequests = 0;
+    const compactedRuntime = { runtimeId: 'test', modelName: 'fixture', maxTokens: 128, contextWindowTokens: 4096, temperature: 0,
+      model: { chatStream: async (request: Parameters<AgentModel['chatStream']>[0]) => {
+        assert.match(JSON.stringify(request.messages), /A bounded private task summary/);
+        compactedRequests++;
+        return outcome;
+      } },
+    };
+    const compacted = await manager.create({ ...base, owner: temporary, text: 'Archive this task ' + 'x'.repeat(3000), runtime: compactedRuntime }, signal);
+    assert.equal(compacted.state, 'done');
+    const overflow = await manager.create({ ...base, owner: temporary, text: 'Cannot archive this task ' + 'x'.repeat(3000), runtime: compactedRuntime }, signal);
+    assert.equal(overflow.state, 'error');
+    assert.equal(overflow.stop_reason, 'context_window_exceeded');
+    assert.equal(compactedRequests, 1);
+  } finally {
+    release();
+    await manager.close();
+    await store.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });
