@@ -225,3 +225,9 @@ Generated background and service commands select Python explicitly. The updater 
 The Python SDK keeps its existing in-process hook and tool APIs. `Nanobot.from_config()` checks the selected configuration, workspace, and resolved managed store paths before initializing the agent. The Python trigger, onboarding, and WebUI launch commands apply the same store checks before writing. A copied TypeScript pilot requires its owning gateway. Python SDK instances created from a configuration hold the shared profile lease until shutdown cancels and drains active operations and closes the runtime. Session, memory, and runtime clients retained by callers reject operations after shutdown starts. The SDK acceptance runs a real workspace tool with per-call hooks and checks the lease and pilot refusal paths.
 
 The Chromium missed-stream test waits for the turn to persist while reconnections are paused. It then verifies history recovery and checks that Chromium missed the live completion frames.
+
+### 6.7 second review follow-ups
+
+- **P1** A `nanobot.tools` entry point that registers exclusively in the subagent scope can run without appearing in the instance dependency record. Keep instances that use subagent-only Python entry points on their original Python installation and select `--runtime python` explicitly.
+- **P1** When an SDK operation completes between the close request and its cancellation pass, the task that called `bot.run()` can be cancelled after it has moved on to other work. Use a dedicated task for SDK turns that may overlap with shutdown.
+- **P2** Dependency records match entry point names. They cannot distinguish a same-name replacement from another package or resolve ambiguity between distributions advertising the same name. Preserve the installed provider distribution for each recorded entry point.
