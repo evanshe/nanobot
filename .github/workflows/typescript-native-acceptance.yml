@@ -2,12 +2,26 @@ name: Packaged TypeScript acceptance
 
 on:
   workflow_dispatch:
+    inputs:
+      base_run_id:
+        description: Optional verified base-candidate workflow run ID
+        type: string
+      base_artifact_id:
+        description: Exact retained installable-candidate artifact ID from that run
+        type: string
+      base_manifest_sha256:
+        description: Reviewed SHA-256 of the original candidate manifest
+        type: string
+      candidate_commit:
+        description: Exact commit of that versioned candidate
+        type: string
   push:
     branches: [migration/typescript-runtime]
     paths: ['.github/workflows/typescript-native-acceptance.yml']
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   native:
@@ -28,7 +42,20 @@ jobs:
     env:
       NATIVE_TARGET: ${{ matrix.target }}
       LINUX_ABI: ${{ matrix.linux_abi }}
+      CANDIDATE_COMMIT: ${{ inputs.candidate_commit || github.sha }}
+      BASE_RUN: ${{ inputs.base_run_id }}
+      BASE_ARTIFACT: ${{ inputs.base_artifact_id }}
+      BASE_MANIFEST: ${{ inputs.base_manifest_sha256 }}
     steps:
+      - name: Validate the candidate selector
+        run: |
+          [[ "$CANDIDATE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n "$BASE_RUN$BASE_ARTIFACT$BASE_MANIFEST" ]]; then
+            [[ "$BASE_RUN" =~ ^[0-9]+$ && "$BASE_ARTIFACT" =~ ^[0-9]+$ && "$BASE_MANIFEST" =~ ^[0-9a-f]{64}$ ]]
+          else
+            [[ "$CANDIDATE_COMMIT" == "$GITHUB_SHA" ]]
+          fi
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -36,11 +63,13 @@ jobs:
         with:
           python-version: '3.11'
       - uses: oven-sh/setup-bun@v2
+        if: ${{ env.BASE_ARTIFACT == '' }}
         with:
           bun-version: 1.3.13
           bun-download-url: ${{ runner.os == 'Windows' && 'https://github.com/oven-sh/bun/releases/download/bun-v1.3.13/bun-windows-x64-baseline.zip' || '' }}
 
       - name: Build frontend assets, TUI and Python wheel
+        if: ${{ env.BASE_ARTIFACT == '' }}
         run: |
           python -m pip install build
           (cd tui && bun install --frozen-lockfile && bun run build &&
@@ -49,9 +78,75 @@ jobs:
           python -m build --wheel --outdir "$RUNNER_TEMP/python-dist"
           wheel=$(find "$RUNNER_TEMP/python-dist" -name '*.whl' -print -quit)
           python -m pip install "$wheel"
+          python -m scripts.build_tui_wheels --wheel "$wheel" --tui-dir tui/dist \
+            --target "$NATIVE_TARGET" --out-dir "$RUNNER_TEMP/base-native"
+
+      - name: Retrieve the verified base candidate
+        if: ${{ env.BASE_ARTIFACT != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ env.BASE_ARTIFACT }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/base-native
+          run-id: ${{ env.BASE_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: Restore the exact candidate source
+        run: |
+          source="$GITHUB_WORKSPACE"
+          if [[ -n "$BASE_ARTIFACT" ]]; then
+            python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "base-native"
+          raw = (root / "artifacts/release-manifest.json").read_bytes()
+          if hashlib.sha256(raw).hexdigest() != os.environ["BASE_MANIFEST"]:
+              raise ValueError("Retained base manifest differs from the reviewed digest")
+          if json.loads(raw)["candidate_commit"] != os.environ["CANDIDATE_COMMIT"]:
+              raise ValueError("Retained base manifest differs from the reviewed candidate")
+          PY
+            source="$RUNNER_TEMP/candidate-source"
+            git -c core.hooksPath=/dev/null clone --no-local --no-checkout "$RUNNER_TEMP/base-native/source.git" "$source"
+            git -C "$source" -c core.hooksPath=/dev/null checkout --detach "$CANDIDATE_COMMIT"
+            [[ "$(git -C "$source" rev-parse HEAD)" == "$CANDIDATE_COMMIT" ]]
+          fi
+          printf 'CANDIDATE_SOURCE=%s\n' "$source" >> "$GITHUB_ENV"
+
+      - name: Resolve the exact base wheel
+        run: |
+          cd "$CANDIDATE_SOURCE"
+          python - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+          from scripts.native_acceptance_input import acceptance_input
+
+          tags = {
+              "linux-x64": "manylinux_2_17_x86_64", "linux-arm64": "manylinux_2_17_aarch64",
+              "darwin-x64": "macosx_13_0_x86_64", "darwin-arm64": "macosx_13_0_arm64",
+              "win32-x64": "win_amd64",
+          }
+          version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          directory = Path(os.environ["RUNNER_TEMP"]) / "base-native"
+          if os.environ.get("BASE_ARTIFACT"):
+              directory /= "artifacts"
+          record = acceptance_input(directory, tag=tags[os.environ["NATIVE_TARGET"]],
+                                    commit=os.environ["CANDIDATE_COMMIT"], manifest_sha256=os.environ.get("BASE_MANIFEST", ""),
+                                    version=version)
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as handle:
+              handle.write("ACCEPTANCE_BASE_WHEEL=" + record["wheel"] + "\n")
+          PY
+      - name: Prepare controller dependencies for the verified base
+        if: ${{ env.BASE_ARTIFACT != '' }}
+        run: |
+          python -m pip install --only-binary=:all: "$ACCEPTANCE_BASE_WHEEL"
 
       - name: Build and verify production runtime on the target ABI
         run: |
+          cd "$CANDIDATE_SOURCE"
           mkdir "$RUNNER_TEMP/node-input"
           node_version=$(python -c 'from nanobot.cli.typescript_package import NODE_VERSION; print(NODE_VERSION)')
           node_archive=$(python -c 'import os; from nanobot.cli.typescript_package import archive_name; print(archive_name(os.environ["NATIVE_TARGET"]))')
@@ -75,9 +170,10 @@ jobs:
 
       - name: Build the enhanced native wheel and cache offline dependencies
         run: |
+          cd "$CANDIDATE_SOURCE"
           python -m scripts.build_tui_wheels \
-            --wheel "$(find "$RUNNER_TEMP/python-dist" -name '*.whl' -print -quit)" \
-            --tui-dir tui/dist --target "$NATIVE_TARGET" --runtime-bundle "$RUNNER_TEMP/runtime-bundle" \
+            --wheel "$ACCEPTANCE_BASE_WHEEL" \
+            --target "$NATIVE_TARGET" --runtime-bundle "$RUNNER_TEMP/runtime-bundle" \
             --out-dir "$RUNNER_TEMP/native-wheel"
           wheel=$(find "$RUNNER_TEMP/native-wheel" -name '*.whl' -print -quit)
           python -m pip download --only-binary=:all: --dest "$RUNNER_TEMP/wheelhouse" "$wheel"
@@ -86,16 +182,41 @@ jobs:
 
       - name: Verify offline public installer, Python default, and TypeScript lifecycle
         run: |
+          cd "$CANDIDATE_SOURCE"
           python -I scripts/verify_installed_release.py --install-wheel "$ACCEPTANCE_WHEEL" \
-            --wheelhouse "$RUNNER_TEMP/wheelhouse" --version "$ACCEPTANCE_VERSION" --commit "$GITHUB_SHA" --gateway \
+            --wheelhouse "$RUNNER_TEMP/wheelhouse" --version "$ACCEPTANCE_VERSION" --commit "$CANDIDATE_COMMIT" --gateway \
             --report "$RUNNER_TEMP/native-install.json" --typescript-report "$RUNNER_TEMP/native-typescript.json"
 
       - name: Verify private TypeScript update and recovery with unmodified candidate
         run: |
+          cd "$CANDIDATE_SOURCE"
           python -I scripts/verify_packaged_update.py --typescript --wheel "$ACCEPTANCE_WHEEL" \
-            --wheelhouse "$RUNNER_TEMP/wheelhouse" --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/native-update"
+            --wheelhouse "$RUNNER_TEMP/wheelhouse" --commit "$CANDIDATE_COMMIT" --output "$RUNNER_TEMP/native-update"
 
-      - name: Retain only structured evidence
+      - name: Bind acceptance evidence to the exact wheel
+        run: |
+          cd "$CANDIDATE_SOURCE"
+          cp "$RUNNER_TEMP/native-abi.json" "$RUNNER_TEMP/native-install.json" "$RUNNER_TEMP/native-typescript.json" \
+            "$RUNNER_TEMP/native-update/packaged-update-report.json" "$RUNNER_TEMP/native-wheel/"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from scripts.prepare_typescript_release import accepted_artifact
+
+          accepted_artifact(Path(os.environ["RUNNER_TEMP"]) / "native-wheel", version=os.environ["ACCEPTANCE_VERSION"],
+                            target=os.environ["NATIVE_TARGET"], candidate_commit=os.environ["CANDIDATE_COMMIT"])
+          PY
+
+      - name: Retain the accepted exact wheel and its reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: typescript-accepted-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-wheel/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Retain structured diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:

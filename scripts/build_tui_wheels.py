@@ -136,7 +136,7 @@ def release_bundle(tui_dir: Path, target: str, *, root: Path = ROOT) -> dict[str
     return bundle
 
 
-def build_wheel(wheel: Path, tui_dir: Path, out_dir: Path, target: str, *,
+def build_wheel(wheel: Path, tui_dir: Path | None, out_dir: Path, target: str, *,
                 root: Path = ROOT, runtime_bundle: Path | None = None) -> Path:
     """Combine the verified UI and optional TypeScript runtime into a native wheel."""
     version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
@@ -147,14 +147,25 @@ def build_wheel(wheel: Path, tui_dir: Path, out_dir: Path, target: str, *,
     )
     if output.exists():
         raise FileExistsError(output)
-    files, modes, info_dir = wheel_files(wheel, version)
     asset = f"nanobot-tui-{target}" + (".exe" if target.startswith("win32-") else "")
-    bundle = release_bundle(tui_dir, target, root=root)
-    for name, content in bundle.items():
-        compress = name == asset and runtime_bundle is not None
-        path = f"nanobot/tui/bin/{name}" + (".xz" if compress else "")
-        files[path] = lzma.compress(content) if compress else content
-        modes[path] = stat.S_IFREG | (0o755 if name == asset and not compress else 0o644)
+    if tui_dir is None:
+        if runtime_bundle is None:
+            raise ValueError("Augmenting a native wheel requires the verified runtime bundle")
+        files, modes, info_dir = wheel_files(wheel, version, platform=PLATFORMS[target])
+        asset_path = "nanobot/tui/bin/" + asset
+        binary = files.pop(asset_path)
+        if modes.pop(asset_path) != 0o100755:
+            raise ValueError("The accepted base wheel does not have an executable TUI")
+        _verify_architecture(binary, target)
+        files[asset_path + ".xz"] = lzma.compress(binary)
+        modes[asset_path + ".xz"] = 0o100644
+    else:
+        files, modes, info_dir = wheel_files(wheel, version)
+        for name, content in release_bundle(tui_dir, target, root=root).items():
+            compress = name == asset and runtime_bundle is not None
+            path = f"nanobot/tui/bin/{name}" + (".xz" if compress else "")
+            files[path] = lzma.compress(content) if compress else content
+            modes[path] = stat.S_IFREG | (0o755 if name == asset and not compress else 0o644)
     if runtime_bundle is not None:
         runtime_files = {name: path.read_bytes() for name, path in payload_files(runtime_bundle).items()}
         verify_payload(runtime_files, version=version, target=target)
@@ -201,13 +212,15 @@ def build_wheel(wheel: Path, tui_dir: Path, out_dir: Path, target: str, *,
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, required=True)
-    parser.add_argument("--tui-dir", type=Path, required=True)
+    parser.add_argument("--tui-dir", type=Path, help="Use TUI archives with a universal input wheel")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--target", choices=PLATFORMS)
     parser.add_argument("--runtime-bundle", type=Path, help="Verified native TypeScript payload for --target")
     args = parser.parse_args()
     if args.runtime_bundle is not None and args.target is None:
         parser.error("--runtime-bundle requires --target")
+    if args.tui_dir is None and args.runtime_bundle is None:
+        parser.error("Supply TUI archives or augment an existing native wheel using --runtime-bundle")
     for target in [args.target] if args.target else PLATFORMS:
         result = build_wheel(
             args.wheel, args.tui_dir, args.out_dir, target,

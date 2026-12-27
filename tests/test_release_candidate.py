@@ -182,3 +182,57 @@ def test_retained_source_survives_file_only_artifact_transport(tmp_path, source,
     checkout = tmp_path / "checkout"
     git(tmp_path, "clone", str(restored), str(checkout))
     assert (checkout / "pyproject.toml").read_bytes() == (root / "pyproject.toml").read_bytes()
+
+
+def test_typescript_handoff_requires_exact_native_wheel_and_recovery_evidence(tmp_path):
+    import json
+
+    from nanobot.cli.typescript_package import NODE_VERSION, runtime_wheel_filename
+    from scripts.prepare_typescript_release import accepted_artifact, artifact_record
+
+    version, target, commit = "0.4.2", "linux-x64", "a" * 40
+    wheel = tmp_path / runtime_wheel_filename(version, target)
+    wheel.write_bytes(b"fixture wheel identity only")
+    digest = artifact_record(wheel).sha256
+    abi = {
+        "target": target, "node_version": NODE_VERSION, "version": version, "native": {
+            name: {} for name in (
+                "node", "packages/runtime-ts/native/build/Release/session_fs.node",
+                "packages/runtime-ts/node_modules/sqlite3/build/Release/node_sqlite3.node",
+            )
+        },
+    }
+    install = {"version": version, "candidate_commit": commit, "platform": "Linux", "machine": "x86_64",
+               "frontend_build_tools_on_path": False, "native_protocol_probe": "1",
+               "gateway_ready": True, "gateway_process_stopped": True}
+    lifecycle = {
+        "wheel": wheel.name, "wheel_sha256": digest, "service_command": "systemd", "frontend_tools_on_path": False,
+        "served_module_entrypoints": 1, **dict.fromkeys(
+            ("cooperative_stop", "protected_restart", "copied_legacy_wal_attachment", "supervisor_exit_recovery",
+             "parked_http_admission_refused", "busy_update_refused"), True),
+    }
+    journey = {"target_sha256": digest, "target_unmodified": True, "phase": "succeeded",
+               "authenticated_history_preserved": True, "sqlite_records_preserved": True,
+               "continued_write_and_second_start": True}
+    update = {"version": version, "candidate_commit": commit, "platform": "Linux", "machine": "x86_64",
+              "target_sha256": digest, "journey_count": 3,
+              "scenarios": [{**journey, "scenario": "upgrade"}, {
+                  **journey, "scenario": "restart-failure", "phase": "restored",
+                  "typescript_startup_failure_observed": True, "subsequent_update": journey,
+              }]}
+    paths = {name: tmp_path / filename for name, filename in {
+        "abi": "native-abi.json", "install": "native-install.json", "lifecycle": "native-typescript.json",
+        "update": "packaged-update-report.json",
+    }.items()}
+    for name, report in (("abi", abi), ("install", install), ("lifecycle", lifecycle), ("update", update)):
+        paths[name].write_text(json.dumps(report), encoding="utf-8")
+    assert accepted_artifact(tmp_path, version=version, target=target, candidate_commit=commit).sha256 == digest
+
+    wrong_recovery = {**update, "scenarios": [update["scenarios"][0], {**update["scenarios"][1], "phase": "failed"}]}
+    paths["update"].write_text(json.dumps(wrong_recovery), encoding="utf-8")
+    with pytest.raises(ValueError, match="update and recovery did not pass"):
+        accepted_artifact(tmp_path, version=version, target=target, candidate_commit=commit)
+    paths["update"].write_text(json.dumps(update), encoding="utf-8")
+    wheel.write_bytes(b"changed candidate")
+    with pytest.raises(ValueError, match="exact linux-x64 wheel"):
+        accepted_artifact(tmp_path, version=version, target=target, candidate_commit=commit)
