@@ -28,6 +28,8 @@ import { acceptAppearanceSettings } from './gateway-browser-appearance.mjs';
 import { acceptTemporaryModel } from './gateway-browser-temporary-model.mjs';
 import { acceptSessionReferences } from './gateway-browser-session-mentions.mjs';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer as createTcpServer } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -36,10 +38,20 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 process.env.NANOBOT_API_URL = args.gateway;
 process.chdir(join(root, 'webui'));
 const { createServer } = await import(pathToFileURL(join(root, 'webui/node_modules/vite/dist/node/index.js')).href);
-const server = await createServer({ configFile: join(root, 'webui/vite.config.ts'), mode: 'test', server: { port: 0, strictPort: false } });
+const server = await createServer({
+  configFile: join(root, 'webui/vite.config.ts'),
+  mode: 'test',
+  cacheDir: join(args.browserRoot, 'vite-cache'),
+  server: { host: '127.0.0.1', strictPort: true },
+});
 let chromium, socket, diagnose, messageGates, marketplace, automations, release, metadata, fileEdit, sessionControls, localAttachment, sessionReferences, boundCustom, quotedSelection, helpCommand, newCommand, dreamGate, workspaceSelection, transcription, safety, agentSystem, usage, pairing, services, runtimeSecurity, providerApi, mcp;
 try {
-  await server.listen(); const local = server.resolvedUrls.local[0];
+  const reservation = createTcpServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const { port: httpPort } = reservation.address();
+  await new Promise((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
+  await server.listen(httpPort); const local = server.resolvedUrls.local[0];
   chromium = spawn('/usr/bin/chromium', ['--headless', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${args.browserRoot}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] }); let errors = ''; chromium.stderr.on('data', bytes => { errors += bytes; });
   const until = async check => { const deadline = Date.now() + 30000; while (true) { const result = await check(); if (result) return result; if (Date.now() > deadline) throw new Error('browser acceptance timed out: ' + errors.slice(-1000)); await new Promise(resolve => setTimeout(resolve, 20)); } };
   const port = await until(async () => { try { return (await readFile(join(args.browserRoot, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; } catch { return null; } });
