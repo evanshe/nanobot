@@ -206,3 +206,10 @@ CLI and MCP execution and extension skills apply to the selected profile workspa
 MCP imports reject malformed allowlists. Explicit selections can name a listed MCP resource or prompt. If a stdio process exits or a legacy SSE stream ends, its tools leave the active registry until the operator reconnects. Stored OAuth credentials are bound to the approved client and scope in addition to the issuer and resource. Reauthorize connections with credentials from the earlier pilot format.
 
 When a workspace plugin can no longer be fingerprinted within the approved limits, the gateway disables it and revokes its tools while other integrations continue. CLI uninstall preserves workspace plugin directories whose contents no longer match the installation receipt.
+
+### 6.6 second review follow-ups
+
+- **P1** CLI apps and long-lived stdio MCP processes can reach protected memory files from temporary conversations. Use these extensions in persistent conversations until temporary execution has its own filesystem boundary.
+- **P1** A generated MCP resource or prompt tool name can equal the original name of a native MCP tool. Selecting that generated name can also grant the native tool. Use distinct names when configuring an allowlist.
+- **P1** An explicit MCP server named `plugin-foo` can share a selection name with workspace Agent Plugin `foo`. The catalog can show one row while distributing tools from both owners. Use distinct server and plugin selection names.
+- **P2** An OAuth client or scope change invalidates prior credentials. The catalog can still report an authorization for that URL. Start a fresh authorization after changing the client or scope.
