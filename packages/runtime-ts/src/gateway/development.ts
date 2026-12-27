@@ -86,13 +86,14 @@ import { startGatewayHttp } from './http.ts';
 import type { GatewayHttp } from './http.ts';
 import { validateGatewayIsolation, GatewayIsolationError } from './isolation.ts';
 import type { GatewayRoots } from './isolation.ts';
-export type DevelopmentGatewayOptions = { pilot?: GatewayPilotAdmission; channelFixture?: { grants: unknown; python: string; adapterBoundary?: boolean }; localResources?: Omit<GatewayLocalResourcesOptions, 'directory'>; localAssets?: GatewayLocalClientAssets; oauthMetadata?: GatewayOAuthMetadataOptions; oauthFixtures?: readonly OAuthAccess[]; dreamFixture?: boolean; cronFixture?: boolean; localTriggerFixture?: boolean; subagentFixture?: boolean; providerProxyFixture?: string; operatorListener?: { identity: unknown }; responses?: boolean; registeredProviders?: boolean; marketplace?: { testOrigin?: string; allowedOrigins?: readonly string[] }; releaseMetadata?: GatewayReleaseMetadataOptions; installation?: unknown; cliCatalog?: GatewayCliCatalogOptions; enabled: boolean; scopedFileTools?: boolean; scopedExecTools?: boolean; scopedHttpTools?: boolean; source: GatewayRoots; target: GatewayRoots; secret: string; version: string; providerBase: string; model: string; apiKey?: string; additionalProjectRoots?: readonly string[]; additionalProviders?: readonly { providerBase: string; apiKey?: string }[]; port?: number };
+export type DevelopmentGatewayOptions = { pilot?: GatewayPilotAdmission; channelFixture?: { grants: unknown; python: string; adapterBoundary?: boolean }; localResources?: Omit<GatewayLocalResourcesOptions, 'directory'>; localAssets?: GatewayLocalClientAssets; oauthMetadata?: GatewayOAuthMetadataOptions; oauthFixtures?: readonly OAuthAccess[]; dreamFixture?: boolean; cronFixture?: boolean; localTriggerFixture?: boolean; subagentFixture?: boolean; providerProxyFixture?: string; operatorListener?: { identity: unknown }; responses?: boolean; registeredProviders?: boolean; marketplace?: { testOrigin?: string; allowedOrigins?: readonly string[] }; releaseMetadata?: GatewayReleaseMetadataOptions; installation?: unknown; cliCatalog?: GatewayCliCatalogOptions; enabled: boolean; protectedStartup?: boolean; scopedFileTools?: boolean; scopedExecTools?: boolean; scopedHttpTools?: boolean; source: GatewayRoots; target: GatewayRoots; secret: string; version: string; providerBase: string; model: string; apiKey?: string; additionalProjectRoots?: readonly string[]; additionalProviders?: readonly { providerBase: string; apiKey?: string }[]; port?: number };
 /** Shared isolated composition; only a verified installed admission enables public pilot authority. */
-export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewayOptions): Promise<{ gateway: GatewayHttp; roots: GatewayRoots; operatorUrl?: string; maintenance(): () => void; internal: { webui: GatewayWebUI; attachments: GatewayAttachments; background: GatewayBackground; dream?: Dream; subagents?: GatewaySubagents; maximumMessageBytes: number }; close(): Promise<void> }> {
+export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewayOptions): Promise<{ gateway: GatewayHttp; roots: GatewayRoots; operatorUrl?: string; activate(): Promise<void>; maintenance(): () => void; internal: { webui: GatewayWebUI; attachments: GatewayAttachments; background: GatewayBackground; dream?: Dream; subagents?: GatewaySubagents; maximumMessageBytes: number }; close(): Promise<void> }> {
   if (options.pilot !== undefined && (!(options.pilot instanceof GatewayPilotAdmission) || options.source !== options.pilot.source || options.target !== options.pilot.target || options.localAssets !== options.pilot.assets)) throw new GatewayIsolationError('installed pilot admission identity mismatch');
   if (options.scopedHttpTools !== undefined && typeof options.scopedHttpTools !== 'boolean') throw new GatewayIsolationError('scoped HTTP tools require explicit boolean selection');
   if (options.scopedExecTools !== undefined && typeof options.scopedExecTools !== 'boolean') throw new GatewayIsolationError('scoped shell tools require explicit boolean selection');
   if (options.scopedFileTools !== undefined && typeof options.scopedFileTools !== 'boolean') throw new GatewayIsolationError('scoped file tools require explicit boolean selection');
+  if (options.protectedStartup && !options.pilot?.packaged) throw new GatewayIsolationError('protected startup requires a verified wheel');
   if (options.enabled !== true) throw new GatewayIsolationError('TypeScript development runtime requires explicit opt-in');
   if (!options.secret?.trim() || !options.version || options.version.length > 80 || /[^\x20-\x7e]/.test(options.version) || !options.model?.trim() || options.model.length > 200 || /[^\x20-\x7e]/.test(options.model)) throw new TypeError('explicit development authentication/version/model is required');
   if (options.port !== undefined && (!Number.isSafeInteger(options.port) || options.port < 0 || options.port > 65535)) throw new RangeError('invalid development listener port');
@@ -235,22 +236,36 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     let channelSettings: GatewayChannelSettings | undefined;
     if (Object.keys(channelAccess).length) {
       const { sendProgress, sendToolHints, showReasoning, showCompactionNotices } = config.data.channels;
-      channels = new GatewayChannels(channelConfig, { python: options.pilot?.pythonExecutable ?? options.channelFixture!.python, directory: roots.configRoot, workspace: roots.workspaceRoot, connects: channelConnect, channelProxy: options.pilot?.services.channelProxy, policy: { sendProgress, sendToolHints, showReasoning, showCompactionNotices }, toolHintMaxLength: config.data.agents.defaults.toolHintMaxLength, sendMaxRetries: config.data.channels.sendMaxRetries, pairingChanged: () => webui?.broadcastPairing(), bus, loop, commands: new GatewayChannelCommands({ sessions: store.state, loop, help: helpCommands, models: modelCommands, status: statusCommands, commands: sessionCommands }), authorizeMedia: authorizeRead, transcribe: (path, signal) => transcription!.transcribeFile(path, signal) });
+      channels = new GatewayChannels(channelConfig, { python: options.pilot?.pythonExecutable ?? options.channelFixture!.python, directory: roots.configRoot, workspace: roots.workspaceRoot, connects: channelConnect, channelProxy: options.pilot?.services.channelProxy, policy: { sendProgress, sendToolHints, showReasoning, showCompactionNotices }, toolHintMaxLength: config.data.agents.defaults.toolHintMaxLength, sendMaxRetries: config.data.channels.sendMaxRetries, pairingChanged: () => webui?.broadcastPairing(), bus, loop, commands: new GatewayChannelCommands({ sessions: store.state, loop, help: helpCommands, models: modelCommands, status: statusCommands, commands: sessionCommands }), authorizeMedia: authorizeRead, transcribe: (path, signal) => transcription!.transcribeFile(path, signal) }, options.protectedStartup);
       channelSettings = new GatewayChannelSettings(configuration, channelAccess, channelConnect, channels);
       if (channelDeliveryAllowed) channelDelivery = new GatewayChannelDelivery(channels, store.state, loop, bus);
     }
-    await cliRuntime?.refresh(config);
-    if (agentPlugins) await agentPlugins.refresh(config);
-    else await mcpRuntime?.apply(config.data.tools.mcpServers);
+    const connectExtensions = async () => {
+      await cliRuntime?.refresh(config);
+      if (agentPlugins) await agentPlugins.refresh(config);
+      else await mcpRuntime?.apply(config.data.tools.mcpServers);
+    };
+    if (!options.protectedStartup) await connectExtensions();
     const settings = await GatewaySettings.create(configuration, { mcpRuntime, agentPlugins, cliRuntime, channelSettings, liveWebsocketAddress: Boolean(options.pilot), channelState: name => channels?.state(name), oauth, providerProxy, dreamSupported: Boolean(dream), oauthMetadata: options.oauthMetadata, listenerHosts: healthIdentity ? operatorListenerHosts : undefined, releaseMetadata: options.releaseMetadata, installation, cliCatalog: options.cliCatalog, mcpCommandPath: '/usr/bin:/bin', authorizeCommand: path => paths.command(path), authorizeRead, onPairingChanged: () => webui?.broadcastPairing(), usageLedger, transcriptionUpdates: true, background, version: options.version, workspaces, scopedHttpTools: options.scopedHttpTools === true, scopedExecTools: options.scopedExecTools === true, scopedFileTools: options.scopedFileTools === true, developmentRuntimeUpdates: true, developmentProviderUpdates: true, activeProviderKeys: ['openai'], developmentModelRuntime: modelRuntime, modelReferences: store.state, onRuntimeModelChanged: (model, modelPreset) => { bus.publishNowait({ kind: 'runtime_model_changed', model, modelPreset }); }, onModelReferencesRenamed: keys => chat!.notifyModelReferences(keys), modelCatalogBindings: bindings }), mutations = new GatewayMutations(chat, { localResources, skillInstall, automations, subagents: subagentReads, onSidebarUpdated: state => webui?.broadcastSidebar(state), admission: bus.admission, sidebar, workspaces, skills, starPrompt, settings, hasAutomations: async () => false });
     previews = new GatewayFilePreviews(store.state, defaults, { authorizeRead, mediaDirectory: join(roots.configRoot, 'media') });
     webui = new GatewayWebUI({ transcription, chat, temporary, mutations, previews, localAttachments });
+    const resumeStartup = options.protectedStartup ? bus.admission.pauseBeforeStart() : undefined;
     gateway = await startGatewayHttp({ admission: bus.admission, pilot: options.pilot, webui: options.pilot ? webui : undefined, localResources, localAssets: options.localAssets, marketplace, automations, subagents: subagentReads, transcription, maximumMessageBytes, secret: options.secret, version: options.version, port: options.port, commands: helpCommands, chat, attachments: uploads, media, localAttachments, skills, reads: new GatewayReads(store.state, defaults, media, (key, generation) => chat!.runningTurn(key, generation) ?? temporary.runningTurn(key, generation)), sidebar, workspaces, settings, previews });
     if (options.pilot && object(config.data.channels.websocket)) { config.data.channels.websocket.port = Number(new URL(gateway.url).port); config.data.channels.websocket.host = '127.0.0.1'; await saveConfig(config); }
-    await automations.start();
+    if (!options.protectedStartup) await automations.start();
     if (healthIdentity) health = await startGatewayHealthListener({ host: config.data.gateway.host, port: config.data.gateway.port, identity: healthIdentity, status: () => ({ ready: true, websocket: 'running', maintenance: bus.admission.paused }) });
     if (dream) dreamSchedule = await GatewayDreamSchedule.open({ path: join(roots.stateRoot, 'dream-schedule.json'), authorize: path => paths.storage(path), timezone: config.data.agents.defaults.timezone, config: config.data.agents.defaults.dream, owner: dream, admission: bus.admission });
-    let closing: Promise<void> | undefined;
-    return { gateway, roots, maintenance: () => loop.maintenance(), ...(health ? { operatorUrl: health.url } : {}), internal: { webui, attachments: uploads, background, dream, subagents, maximumMessageBytes }, close() { closing ??= settle(); return closing; } };
+    let closing: Promise<void> | undefined, activating: Promise<void> | undefined;
+    const activate = async () => {
+      if (!resumeStartup) return;
+      activating ??= (async () => {
+        await connectExtensions();
+        channels?.start(channelConfig);
+        await automations!.start();
+        resumeStartup();
+      })();
+      await activating;
+    };
+    return { gateway, roots, activate, maintenance: () => loop.maintenance(), ...(health ? { operatorUrl: health.url } : {}), internal: { webui, attachments: uploads, background, dream, subagents, maximumMessageBytes }, close() { closing ??= settle(); return closing; } };
   } catch (error) { await settle().catch(() => {}); throw error; }
 }

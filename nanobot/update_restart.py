@@ -155,11 +155,19 @@ def _start_gateway(directory: Path, previous: ProfileReceipt, grant: DataStartup
 
 def _wait_verified(profiles: list[ProfileReceipt], spec: WorkerSpec, *,
                    maintenance: bool | None, deadline: float) -> list[ProfileReceipt]:
+    packaged = {item.id: item for item in profiles if item.launch is not None and item.launch.pilot_profile is not None}
     while True:
         try:
             return [verify_restarted_profile(profile, version=spec.version, job_id=spec.plan_id,
                                              maintenance=maintenance) for profile in profiles]
         except ValueError:
+            if packaged:
+                for item in inspect_profiles(spec.baseline.environment):
+                    receipt = item.receipt
+                    previous = packaged.get(receipt.id)
+                    if (previous is not None and item.state == "stopped" and receipt.update_job_id == spec.plan_id
+                            and receipt.version == spec.version and receipt.run_id != previous.run_id):
+                        raise ValueError("A reviewed TypeScript gateway exited before confirming readiness") from None
             if time.monotonic() >= deadline:
                 raise ValueError("The reviewed gateways did not confirm target-version readiness in time") from None
             time.sleep(0.1)

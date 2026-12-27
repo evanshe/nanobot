@@ -9,8 +9,10 @@ import http.client
 import json
 import os
 import plistlib
+import re
 import shlex
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -23,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 from websockets.sync.client import connect
@@ -32,10 +35,12 @@ from nanobot.cli.typescript_windows_profile import check_windows_pilot_acl
 from nanobot.data_access import data_access
 from nanobot.installation_lock import (
     InstallationBusyError,
+    file_access,
     installation_access,
     installation_state_dir,
     pending_update_path,
 )
+from nanobot.process_runtime import process_is_running
 from nanobot.release_feed import ReleaseTarget
 from nanobot.releases import ReleaseArtifact
 from nanobot.update_backup import BackupSource
@@ -159,6 +164,44 @@ def stream_with_contention(
     return held, health_latency, first_text
 
 
+def verify_supervisor_exit(
+    root: Path, profile: Path, previous: ProfileReceipt, port: int, selectors: tuple[str, ...],
+) -> None:
+    child = next(json.loads(line)["pid"] for line in reversed(Path(previous.log_path).read_text("utf-8").splitlines())
+                 if line.startswith('{"ready":true'))
+    assert child != previous.pid and process_is_running(child)
+    instance_lock = profile / "run/gateway.typescript-owner.lock"
+    if os.name == "nt":
+        try:
+            with file_access(instance_lock, exclusive=True):
+                raise AssertionError("The Windows runtime did not retain its independent instance lock")
+        except BlockingIOError:
+            pass
+        os.kill(previous.pid, signal.SIGTERM)
+    else:
+        os.kill(child, signal.SIGSTOP)
+        try:
+            os.kill(previous.pid, signal.SIGKILL)
+            wait_for(lambda: not process_is_running(previous.pid))
+            try:
+                with data_access(previous.data_paths, updating=True):
+                    raise AssertionError("Killing the supervisor released live runtime stores")
+            except InstallationBusyError:
+                pass
+            contender = subprocess.run(
+                [sys.executable, "-I", "-m", "nanobot", "gateway", "--runtime", "typescript",
+                 "--foreground", "--port", str(port), *selectors], cwd=root,
+                capture_output=True, timeout=12, check=False,
+            )
+            assert contender.returncode, "A second gateway entered a live instance after supervisor death"
+        finally:
+            with suppress(ProcessLookupError):
+                os.kill(child, signal.SIGCONT)
+    wait_for(lambda: not process_is_running(previous.pid) and not process_is_running(child))
+    cli(root, "nanobot", "gateway", "--runtime", "typescript", "--background", "--port", str(port), *selectors)
+    wait_for(lambda: json.loads(request(port, "/health")).get("ready"))
+
+
 def probe(wheel: Path) -> dict[str, object]:
     retained = {key: value for key, value in os.environ.items() if key.upper() in {
         "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS",
@@ -255,7 +298,13 @@ def probe(wheel: Path) -> dict[str, object]:
                     service_command = plistlib.loads(xml.encode())["ProgramArguments"]
             config = json.loads((pilot / "config/config.json").read_text("utf-8"))
             web = config["channels"]["websocket"]
-            assert b"<html" in request(web["port"], "/")
+            html = request(web["port"], "/")
+            assert b"<html" in html
+            entrypoints = re.findall(rb'<script\b[^>]*\bsrc="(/assets/[^"]+\.js)"', html)
+            assert entrypoints
+            for entry in entrypoints:
+                body = request(web["port"], entry.decode())
+                assert body and b"<html" not in body[:128]
             database = next((pilot / "state").glob("*/sessions.sqlite3"))
             previous = next(p.receipt for p in inspect_profiles(sys.prefix) if p.state == "running")
             log_path = Path(previous.log_path)
@@ -282,13 +331,27 @@ def probe(wheel: Path) -> dict[str, object]:
                 lease.reserve()
             pending_update_path().parent.mkdir(parents=True, exist_ok=True)
             write_record(pending_update_path(), {"schema_version": 2, "job_id": spec.plan_id, "version": spec.version})
-            with installation_access(allow_incomplete=True):
+            def check_parked(path: Path, payload: object) -> None:
+                if path.name == "activation.json":
+                    connection = http.client.HTTPConnection("127.0.0.1", web["port"], timeout=3)
+                    try:
+                        connection.request("GET", "/")
+                        response = connection.getresponse()
+                        assert response.status == 503
+                        response.read()
+                    finally:
+                        connection.close()
+                write_record(path, payload)
+
+            with (installation_access(allow_incomplete=True),
+                  patch("nanobot.update_restart.write_record", side_effect=check_parked)):
                 run_restarts(directory)
             current = verify_restarted_profile(previous, version=nanobot.__version__, job_id=spec.plan_id, maintenance=False)
             assert current.run_id != previous.run_id and current.launch == previous.launch
             with closing(sqlite3.connect(database)) as reader:
                 count = reader.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
             assert count >= 2 and JobStatus.read(directory).phase == Phase.SUCCEEDED
+            verify_supervisor_exit(root, pilot, current, port, selectors)
             if service_command is not None:
                 cli(root, "nanobot", "gateway", "stop", *selectors)
                 with (root / "generated-service.log").open("w", encoding="utf-8") as log:
@@ -310,6 +373,8 @@ def probe(wheel: Path) -> dict[str, object]:
                 "service_command": service, "busy_update_refused": True, "cooperative_stop": True, "protected_restart": True,
                 "cold_node_rss_bytes": startup["rss_bytes"],
                 "preserved_session_rows": count, "copied_legacy_wal_attachment": True, "frontend_tools_on_path": False,
+                "served_module_entrypoints": len(entrypoints), "parked_http_admission_refused": True,
+                "supervisor_exit_recovery": True,
             }
         finally:
             with suppress(ValueError):

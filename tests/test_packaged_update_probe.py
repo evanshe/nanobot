@@ -651,3 +651,26 @@ def test_serial_lanes_resolve_baseline_dependencies_and_keep_recovery_chains_on_
         interpreters = {python for _, python in rows}
         assert len(interpreters) == 1
         assert Path(next(iter(interpreters))).is_relative_to(case_root.parent / "managed")
+
+
+def test_typescript_restart_failure_reaches_the_packaged_runtime(tmp_path):
+    target = wheel(tmp_path, "0.4.2")
+    runtime = "nanobot/ts_runtime/"
+    name = "packages/runtime-ts/src/gateway/development.ts"
+    source = b"  const usageLedger = await GatewayUsageLedger.open('fixture');"
+    with ZipFile(target, "a") as archive:
+        archive.writestr(runtime + "manifest.json", json.dumps({
+            "version": "0.4.2", "files": {name: hashlib.sha256(source).hexdigest()},
+        }))
+        archive.writestr(runtime + name, source)
+        archive.writestr("nanobot/update_restart.py", b"# Python restart owner\n")
+    original = digest(target)
+    fault = fixture_wheel(target, tmp_path / "fault", "0.4.2.dev0", scenario="restart-failure")
+    with ZipFile(fault) as archive:
+        contents = archive.read(runtime + name)
+        manifest = json.loads(archive.read(runtime + "manifest.json"))
+        assert b"options.protectedStartup" in contents
+        assert b"Injected TypeScript SQLite startup failure" in contents
+        assert manifest == {"version": "0.4.2.dev0", "files": {name: hashlib.sha256(contents).hexdigest()}}
+        assert archive.read("nanobot/update_restart.py") == b"# Python restart owner\n"
+    assert digest(target) == original

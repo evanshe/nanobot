@@ -12,7 +12,7 @@ import hashlib
 import os
 import sys
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Literal, Self
 from uuid import uuid4
@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 import nanobot
 from nanobot.config.home import get_home_path
 from nanobot.data_access import (
+    DataLease,
     DataStartupGrant,
     data_access,
     profile_data_access,
@@ -193,7 +194,8 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
                            verbose: bool = False,
                            grant: DataStartupGrant | None = None,
                            cooperative_stop: bool = False,
-                           launch_options: GatewayStartOptions | None = None) -> Generator[ProfileReceipt]:
+                           launch_options: GatewayStartOptions | None = None,
+                           copied_data_lease: DataLease | None = None) -> Generator[ProfileReceipt]:
     """Record an already-claimed gateway and retain its profile after shutdown."""
     state_path = str(instance.paths.state_path.resolve())
     directory = installation_state_dir() / "profiles"
@@ -220,12 +222,15 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
     )
     if grant is not None and grant.participant != receipt.id:
         raise ValueError("Startup grant belongs to a different gateway instance")
-    profile_access = (
-        data_access(receipt.data_paths, grant=grant)
-        if options.pilot_profile is not None
-        else profile_data_access(home=Path(receipt.home), data_dir=Path(receipt.data_dir),
-                                 config=Path(receipt.config), workspace=Path(receipt.workspace), grant=grant)
-    )
+    if copied_data_lease is not None:
+        if options.pilot_profile is None or not copied_data_lease.covers_exactly(receipt.data_paths):
+            raise ValueError("The supplied data lease does not own this copied profile")
+        profile_access = nullcontext()
+    elif options.pilot_profile is not None:
+        profile_access = data_access(receipt.data_paths, grant=grant)
+    else:
+        profile_access = profile_data_access(home=Path(receipt.home), data_dir=Path(receipt.data_dir),
+                                             config=Path(receipt.config), workspace=Path(receipt.workspace), grant=grant)
     with profile_access:
         with FileLock(str(directory / "profiles.lock"), timeout=5):
             _save(directory, receipt)

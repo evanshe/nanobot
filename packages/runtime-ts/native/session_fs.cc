@@ -30,21 +30,22 @@ static bool descriptor(napi_env env, napi_value input, int32_t* fd) {
   return napi_get_value_int32(env, input, fd) == napi_ok && *fd >= 0;
 }
 static napi_value lock(napi_env env, napi_callback_info info) {
-  napi_value args[2]; size_t argc = 2; int32_t fd; bool release = false;
+  napi_value args[3]; size_t argc = 3; int32_t fd; bool release = false, shared = false;
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  if (argc != 2 || !descriptor(env, args[0], &fd) || napi_get_value_bool(env, args[1], &release) != napi_ok)
-    return fail(env, "Expected a file descriptor and unlock flag");
+  if (argc < 2 || !descriptor(env, args[0], &fd) || napi_get_value_bool(env, args[1], &release) != napi_ok ||
+      (argc == 3 && napi_get_value_bool(env, args[2], &shared) != napi_ok))
+    return fail(env, "Expected a file descriptor, unlock flag and optional shared mode");
   bool granted = true;
 #ifdef _WIN32
   HANDLE handle = (HANDLE)_get_osfhandle(fd); OVERLAPPED position = {};
   BOOL ok = release ? UnlockFileEx(handle, 0, 1, 0, &position)
-    : LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &position);
+    : LockFileEx(handle, (shared ? 0 : LOCKFILE_EXCLUSIVE_LOCK) | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &position);
   if (!ok) {
     if (!release && GetLastError() == ERROR_LOCK_VIOLATION) granted = false;
     else return fail(env, "Windows session lock operation failed");
   }
 #else
-  if (flock(fd, release ? LOCK_UN : LOCK_EX | LOCK_NB) != 0) {
+  if (flock(fd, release ? LOCK_UN : (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0) {
     if (!release && (errno == EAGAIN || errno == EWOULDBLOCK)) granted = false;
     else return fail(env, strerror(errno));
   }

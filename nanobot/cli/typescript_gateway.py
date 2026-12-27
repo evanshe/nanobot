@@ -12,7 +12,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import AsyncGenerator, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass
 from importlib.metadata import distribution
 from pathlib import Path
@@ -28,14 +28,14 @@ from nanobot.config.runtime_owner import (
     RuntimeOwnershipError,
     require_typescript_tool_compatibility,
 )
-from nanobot.data_access import data_access, typescript_profile_data_paths
+from nanobot.data_access import DataLease, data_access, typescript_profile_data_paths
 from nanobot.gateway.runtime import (
     GatewayInstance,
     GatewayRuntime,
     GatewayRuntimePaths,
     GatewayStartOptions,
 )
-from nanobot.installation_lock import FileLease, installation_access
+from nanobot.installation_lock import FileLease, file_access, installation_access
 from nanobot.runtime_admission import RuntimeBusyError
 
 if TYPE_CHECKING:
@@ -239,9 +239,16 @@ class _GatewayControl:
 
 async def _supervise(
     profile: TypeScriptProfile, bundle: TypeScriptPackage, runtime: GatewayRuntime,
-    receipt: ProfileReceipt, executable: Path, startup: GatewayStartup | None, installation: FileLease,
+    receipt: ProfileReceipt, executable: Path, startup: GatewayStartup | None,
+    installation: FileLease, data: DataLease, owner: FileLease | None, owner_path: Path,
 ) -> int:
     message = _wheel_launch(bundle, health=receipt, protected=startup is not None)
+    if os.name == "nt":
+        message["windowsLocks"] = {
+            "shared": [str(installation.path), *map(str, data.shared_lock_paths())],
+            "owner": str(owner_path),
+        }
+    inherited_descriptors = () if owner is None else (installation.fileno(), owner.fileno(), *data.descriptors())
     job: WindowsJob | None = None
     if os.name == "nt":
         from nanobot.execution._windows_job import WindowsJob
@@ -270,7 +277,7 @@ async def _supervise(
             cwd=profile.path.parent, env=_environment(profile.path),
             creationflags=job.creation_flags if job is not None else 0,
             start_new_session=os.name != "nt",
-            pass_fds=(installation.fileno(),) if os.name != "nt" else (),
+            pass_fds=inherited_descriptors,
         )
         if job is not None:
             job.assign_and_resume(process.pid)
@@ -345,15 +352,27 @@ def run_packaged_gateway(
         if startup is not None:
             startup.validate_installation()
         bundle = TypeScriptPackage.installed()
+        owner_path = runtime.paths.state_path.with_suffix(".typescript-owner.lock")
+        # Windows range locks belong to the process, so the verified Node
+        # worker takes these locks itself. The ordinary process claim still
+        # serializes two concurrent supervisor starts.
+        owner_scope = nullcontext() if os.name == "nt" else file_access(owner_path, exclusive=True)
+        if os.name == "nt":
+            with file_access(owner_path, exclusive=True):
+                pass
         with (
+            owner_scope as owner,
+            data_access(typescript_profile_data_paths(profile.path), grant=startup.grant if startup else None) as data,
             runtime.foreground_instance(options),
             record_gateway_profile(
                 instance, runtime, data_dir=instance.config_path.parent, workspace=profile.path.parent / "workspace",
                 port=options.port, verbose=options.verbose, grant=startup.grant if startup else None,
-                cooperative_stop=True, launch_options=options,
+                cooperative_stop=True, launch_options=options, copied_data_lease=data,
             ) as receipt,
         ):
             if startup is not None:
                 startup.validate_profile(receipt)
             executable = bundle.materialize_node(profile.path.parent / "run/typescript-bin")
-            return asyncio.run(_supervise(profile, bundle, runtime, receipt, executable, startup, installation))
+            return asyncio.run(_supervise(
+                profile, bundle, runtime, receipt, executable, startup, installation, data, owner, owner_path,
+            ))

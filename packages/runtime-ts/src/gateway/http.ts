@@ -232,7 +232,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
     }
     jsonResponse(response, 404, { error: 'API route not found' });
   }
-  const sockets = bindGatewaySockets(server, credentials, identity, options.chat, options.attachments, options.transcription, options.maximumMessageBytes, options.pilot ? options.webui : undefined);
+  const sockets = bindGatewaySockets(server, credentials, identity, options.chat, options.attachments, options.transcription, options.maximumMessageBytes, options.pilot ? options.webui : undefined, () => options.admission?.paused === true);
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port ?? 0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('gateway listener has no TCP address'); }

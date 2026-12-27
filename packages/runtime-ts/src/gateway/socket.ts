@@ -12,7 +12,7 @@ import { GatewayReadError } from './reads.ts';
 import { object } from '../config/decoder.ts';
 
 /** Authenticated loopback transport; WebUI authority comes only from the composed owner. */
-export function bindGatewaySockets(server: Server, credentials: GatewayCredentials, identity: GatewayIdentity, chat?: GatewayChat, attachments?: GatewayAttachments, transcription?: GatewayTranscription, maximumMessageBytes = 1024 * 1024, webui?: GatewayWebUI): { close(): Promise<void> } {
+export function bindGatewaySockets(server: Server, credentials: GatewayCredentials, identity: GatewayIdentity, chat?: GatewayChat, attachments?: GatewayAttachments, transcription?: GatewayTranscription, maximumMessageBytes = 1024 * 1024, webui?: GatewayWebUI, paused?: () => boolean): { close(): Promise<void> } {
   if (!Number.isSafeInteger(maximumMessageBytes) || maximumMessageBytes < 1024 || maximumMessageBytes > 41943040) throw new RangeError('invalid WebSocket message limit');
   let closed = false;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: maximumMessageBytes, perMessageDeflate: false });
@@ -20,7 +20,7 @@ export function bindGatewaySockets(server: Server, credentials: GatewayCredentia
     socket.on('error', () => {});
     const url = new URL(request.url ?? '/', 'http://gateway.invalid');
     const reject = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-    if (closed) { reject('503 Service Unavailable'); return; }
+    if (closed || paused?.()) { reject('503 Service Unavailable'); return; }
     if (url.pathname !== '/ws') { reject('404 Not Found'); return; }
     const protocols = url.searchParams.getAll('terminal_protocol'), instances = url.searchParams.getAll('terminal_instance');
     if (protocols.length && (protocols.length !== 1 || protocols[0] !== '1' || instances.length !== 1 || instances[0] !== identity.gatewayId)) { reject('409 Conflict'); return; }

@@ -152,6 +152,15 @@ class DataLease:
                 stack.enter_context(lease.inherit_for_exec())
             yield
 
+    def covers_exactly(self, paths: Iterable[str | Path]) -> bool:
+        return not self.exclusive and self.roots == _canonical_roots(paths)
+
+    def descriptors(self) -> tuple[int, ...]:
+        return tuple(lease.fileno() for lease in self._files)
+
+    def shared_lock_paths(self) -> tuple[Path, ...]:
+        return tuple(lease.path for lease in self._files if not lease.exclusive)
+
     def reserve(self) -> None:
         """Keep participating writers out through handoff, crash and repair."""
         if self.job_id is None or not self.exclusive:

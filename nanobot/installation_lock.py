@@ -30,6 +30,8 @@ class FileLease:
     """An OS lease owned by the enclosing file_access context."""
 
     _handle: BinaryIO = field(repr=False)
+    path: Path
+    exclusive: bool
 
     def fileno(self) -> int:
         """Expose a held descriptor to an explicitly supervised child."""
@@ -99,7 +101,8 @@ def _lock_windows(handle: BinaryIO, *, exclusive: bool) -> None:
 @contextmanager
 def file_access(path: Path, *, exclusive: bool) -> Generator[FileLease]:
     """Hold a nonblocking OS lease; never replace or delete its file."""
-    path = io_path(path)
+    absolute = path.absolute()
+    path = io_path(absolute)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(descriptor, "a+b") as handle:
@@ -114,7 +117,7 @@ def file_access(path: Path, *, exclusive: bool) -> Generator[FileLease]:
             if exc.errno in {errno.EAGAIN, errno.EACCES}:
                 raise BlockingIOError(errno.EAGAIN, "The file lease is held") from exc
             raise
-        yield FileLease(handle)
+        yield FileLease(handle, absolute, exclusive)
 
 
 @contextmanager

@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, parse, sep, dirname, relative, basename } from 'node:path';
-import { lstat, mkdir, open, readFile, readdir, readlink, stat, unlink, chmod } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, readlink, realpath, stat, unlink, chmod } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { atomicPrivateWrite, fsyncDirectory, windowsEntry, withNamespaceLock } from './files.ts';
 const identity = /^[0-9a-f]{32}$/;
@@ -35,8 +35,11 @@ export async function canonicalStoragePath(value: string, links = new Set<string
     if (!part || part === '.') continue; if (part === '..') { current = dirname(current); continue; }
     const candidate = join(current, part);
     if (windows) {
-      if (windowsEntry(candidate) === 2) throw new Error('A Windows storage path uses an unsupported reparse point');
-      current = candidate;
+      const identity = windowsEntry(candidate);
+      if (identity === 2) throw new Error('A Windows storage path uses an unsupported reparse point');
+      // Native realpath expands aliases such as Win32 short names. Missing
+      // suffixes retain their spelling under the verified existing parent.
+      current = identity === 1 ? await realpath(candidate) : candidate;
       continue;
     }
     let symbolic = false;

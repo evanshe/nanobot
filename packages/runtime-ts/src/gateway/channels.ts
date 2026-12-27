@@ -319,12 +319,18 @@ export class GatewayChannels {
   readonly #detachPending: () => void;
   readonly #options: WorkerOptions;
   #closed = false;
-  constructor(grants: ChannelGrants, options: WorkerOptions) {
+  constructor(grants: ChannelGrants, options: WorkerOptions, parked = false) {
     if (!isAbsolute(options.python)) throw new TypeError('Channel transports require an explicit Python interpreter');
     this.#options = options;
-    for (const [name, config] of Object.entries(grants)) if (this.#enabled(name, config)) this.#workers.set(name, new ChannelWorker(name, config, options));
+    if (!parked) this.start(grants);
     this.#detach = options.bus.subscribeOutbound(message => this.#workers.get(message.channel.split('.', 1)[0])?.publish(message));
     this.#detachPending = options.bus.admission.registerPendingWork(() => [...this.#workers.values()].some(worker => worker.hasPendingSetup));
+  }
+  start(grants: ChannelGrants): void {
+    if (this.#closed) return;
+    for (const [name, config] of Object.entries(grants)) {
+      if (!this.#workers.has(name) && this.#enabled(name, config)) this.#workers.set(name, new ChannelWorker(name, config, this.#options));
+    }
   }
   #enabled(name: string, config: ConfigObject): boolean {
     return [...allowedChannelInstances(name, config).values()].some(instance => (instance.enabled ?? config.enabled) === true);

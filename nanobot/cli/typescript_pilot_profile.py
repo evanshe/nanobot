@@ -387,11 +387,13 @@ _WEBUI_STORES = {"sidebar-state.json", "workspace-state.json", "star-prompt.json
 
 def _absolute(raw: str | Path) -> Path:
     path = Path(raw)
-    if not path.is_absolute() or path.resolve() != path or any(char in str(path) for char in "\0\r\n"):
+    if not path.is_absolute() or any(char in str(path) for char in "\0\r\n"):
         raise ValueError("Pilot roots must be explicit canonical absolute paths")
     from nanobot.cli.typescript_windows_profile import require_windows_local_storage
 
     require_windows_local_storage(path)
+    if path.resolve() != path:
+        raise ValueError("Pilot roots must be explicit canonical absolute paths")
     return path
 
 
@@ -420,8 +422,8 @@ def _private_json(path: Path, value: object) -> None:
 
 def _snapshot(source: Path, target: Path, records: dict[str, tuple[int, int, int, int, str]], budget: list[int]) -> None:
     info = source.lstat()
-    if (source.resolve() != source
-            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    if (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or source.resolve() != source
             or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode))
             or stat.S_ISREG(info.st_mode) and info.st_nlink != 1):
         raise ValueError("Source snapshot contains an alias or unsupported file")

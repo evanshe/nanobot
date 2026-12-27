@@ -266,7 +266,19 @@ def transport():
     elif scenario in {"import-failure", "restore-interruption"}:
         files["nanobot/__init__.py"] = b"raise RuntimeError('Injected candidate import failure')\n"
     elif scenario == "restart-failure":
-        files["nanobot/update_restart.py"] = b"raise RuntimeError('Injected candidate startup failure')\n"
+        if runtime_manifest in files:
+            relative = "packages/runtime-ts/src/gateway/development.ts"
+            runtime_source = "nanobot/ts_runtime/" + relative
+            location = b"  const usageLedger = await GatewayUsageLedger.open("
+            files[runtime_source] = replace_once(files[runtime_source], location, b"""  if (options.protectedStartup) {
+    throw new Error('Injected TypeScript SQLite startup failure');
+  }
+""" + location)
+            payload = json.loads(files[runtime_manifest])
+            payload["files"][relative] = hashlib.sha256(files[runtime_source]).hexdigest()
+            files[runtime_manifest] = json.dumps(payload).encode()
+        else:
+            files["nanobot/update_restart.py"] = b"raise RuntimeError('Injected candidate startup failure')\n"
     record = replacement + "RECORD"
     rows = io.StringIO()
     writer = csv.writer(rows, lineterminator="\n")
@@ -784,6 +796,9 @@ def verify(root: Path) -> dict:
     restored = case["scenario"] not in {"upgrade", "upgrade-again", "skipped-preview", "worker-exit"}
     status = JobStatus.read(directory)
     assert status.phase == (Phase.RESTORED if restored else Phase.SUCCEEDED), status
+    if case.get("typescript") and case["scenario"] == "restart-failure":
+        raw_log = (root / "pilot/logs/gateway.log").read_text(encoding="utf-8")
+        assert "Injected TypeScript SQLite startup failure" in raw_log
     expected = case["baseline_version"] if restored else case["target_version"]
     receipt = ready(root, expected)
     assert receipt.run_id != before["run_id"], "Update did not restart the gateway"
@@ -804,6 +819,7 @@ def verify(root: Path) -> dict:
             "authenticated_history_preserved": True, "sqlite_records_preserved": True if sqlite_expected else None,
             "scheduled_delivery_preserved": True if before.get("delivery") is not None else None,
             "continued_write_and_second_start": True,
+            "typescript_startup_failure_observed": True if case.get("typescript") and case["scenario"] == "restart-failure" else None,
             "dock_socket": str(_dock_socket(root)) if _dock_supported(root) else None,
             "dock_restart_verified": True if _dock_supported(root) else None}
 

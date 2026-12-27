@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 type NativeFiles = {
   publishDirectory(from: number, source: string, to: number, target: string): boolean;
-  lock(fd: number, release: boolean): boolean;
+  lock(fd: number, release: boolean, shared?: boolean): boolean;
   setTimes(fd: number, accessNs: bigint, modifiedNs: bigint): void;
   windowsEntry?(path: string): number;
   descriptorPath?(fd: number): string;
