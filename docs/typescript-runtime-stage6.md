@@ -109,3 +109,9 @@ The Cron executor reads only its managed schedule and audit files. A Cron-only p
 The TypeScript subagent tool creates child tasks, checks status, queues messages and cancels individual tasks within the current parent conversation generation. A child captures the parent runtime and workspace scope, with its own bounded task slot, message queue, execution and cancellation. A temporary chat waits for its child inline and keeps child content in memory. Background tasks use private child sessions to retain status and transcripts. Their terminal result appears in the owning conversation.
 
 The owner distinguishes queued, running, cancelled, failed, incomplete and completed work. After restart, an abandoned child is marked interrupted, and accepted messages that never reached the child become undelivered. The runtime does not rerun interrupted children. Stopping, resetting or deleting the parent drains its active children. A different conversation or generation cannot inspect or cancel its work.
+
+### Installed subagent controls
+
+A private installed profile opts in with `"subagents": true` in the services manifest. The gateway publishes the existing WebUI task, event and history capabilities. The task dock and result archive read parent-owned tasks, refresh from saved revisions, open the private child transcript and cancel the selected task. Task windows include current work along with requested historical turns and tracked tasks. A temporary conversation does not expose a public task archive.
+
+The same-version installed fixture starts three tasks from the production browser, checks live progress, cancels one from its drawer, reads a completed child's thread, and kills and restarts the Node gateway while another child is active. The reopened gateway shows the interrupted task and retains the completed and cancelled results without new child model calls. The compiled TUI sees the same committed result in the parent conversation.

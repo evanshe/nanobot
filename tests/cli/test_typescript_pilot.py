@@ -182,3 +182,14 @@ def test_trigger_grant_preserves_disabled_metadata_and_excludes_copied_deliverie
         assert (root / folder / "fixture.json").is_file()
     assert (private / "runs" / "fixture.json").is_file()
     assert json.loads((root / "triggers.json").read_text()) == triggers
+
+
+def test_subagent_execution_requires_an_explicit_private_profile_grant(tmp_path: Path) -> None:
+    source, services = fixture(tmp_path)
+    registry = json.loads(services.read_text())
+    services.write_text(json.dumps({**registry, "subagents": True}))
+    profile = create(tmp_path, source, services)
+    owner = json.loads(profile.read_text())
+    assert owner["services"]["subagents"] is True
+    assert "subagents" not in owner["external_owners_disabled"]
+    assert {"cron", "triggers", "delivery", "channels", "write_recovery"}.issubset(owner["external_owners_disabled"])

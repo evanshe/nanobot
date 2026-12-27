@@ -38,6 +38,7 @@ class PilotServices(TypedDict):
     dream: NotRequired[bool]
     cron: NotRequired[bool]
     triggers: NotRequired[bool]
+    subagents: NotRequired[bool]
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
@@ -46,7 +47,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers", "subagents"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -118,6 +119,10 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         if not isinstance(data["triggers"], bool):
             raise ValueError("Local trigger authority must be an explicit boolean")
         result["triggers"] = data["triggers"]
+    if "subagents" in data:
+        if not isinstance(data["subagents"], bool):
+            raise ValueError("Subagent authority must be an explicit boolean")
+        result["subagents"] = data["subagents"]
     return result
 
 
@@ -263,7 +268,7 @@ def _verify_snapshot(records: dict[str, tuple[int, int, int, int, str]]) -> None
 def _rewrite_copied_data(root: Path, mapping: list[tuple[Path, Path]]) -> None:
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
-        if relative.parts[0] == "workspace" and (len(relative.parts) < 2 or relative.parts[1] not in {".nanobot", "memory", "sessions", "cron", "triggers"}) and path.name != ".workspace":
+        if relative.parts[0] == "workspace" and (len(relative.parts) < 2 or relative.parts[1] not in {".nanobot", "memory", "sessions", "cron", "triggers", "subagents"}) and path.name != ".workspace":
             continue
         if not path.is_file() or path.name.endswith(("-wal", "-shm")):
             continue
@@ -408,7 +413,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
             _disable_copied_cron(temporary["configRoot"])
         if services.get("triggers"):
             _isolate_copied_triggers(temporary["workspaceRoot"], temporary["configRoot"])
-        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["delivery", "channels", "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"]), *([] if services.get("triggers") else ["triggers"])]}
+        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["delivery", "channels", "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"]), *([] if services.get("triggers") else ["triggers"]), *([] if services.get("subagents") else ["subagents"])]}
         if projection_notes:
             manifest["projection_notes"] = projection_notes
         _private_json(staging / "pilot.json", manifest)

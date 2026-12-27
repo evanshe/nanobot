@@ -41,6 +41,41 @@ try {
     await call('Page.reload'); await until(() => evaluate(`(${switcher})?.getAttribute('aria-checked') === 'true'`));
     assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
     console.log(JSON.stringify({ dreamToggle: true, restoredAfterReload: true, restartRequired: true }));
+  } else if (args.subagents) {
+    await evaluate(`document.querySelector('[aria-label="Message input"]').focus()`);
+    await call('Input.insertText', { text: 'Start the installed fixture subagents' });
+    for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    const started = await until(() => incoming.find(frame => frame.event === 'subagent_task' && frame.task?.label === 'Installed cancellable child' && frame.task.state === 'running'));
+    const trigger = `document.querySelector('[data-testid="subagent-task-dock-trigger"]')`;
+    await until(() => evaluate(`!!(${trigger})`));
+    await evaluate(`if ((${trigger}).getAttribute('aria-expanded')==='false') (${trigger}).click()`);
+    const active = `document.querySelector('[data-subagent-surface="activity"][data-subagent-id="${started.task.task_id}"]')`;
+    await until(() => evaluate(`!!(${active})`));
+    await evaluate(`(${active}).click()`);
+    await until(() => evaluate(`document.querySelector('[role="dialog"]')?.innerText.includes('Installed cancellable child')`));
+    const stop = `[...document.querySelectorAll('[role="dialog"] button[aria-label]')].find(node=>node.getAttribute('aria-label').includes('Stop') && node.getAttribute('aria-label').includes('Installed cancellable child'))`;
+    await until(() => evaluate(`!!(${stop})`));
+    await evaluate(`(${stop}).click()`);
+    const cancel = await until(() => outgoing.find(frame => frame.action === 'subagent.cancel' && frame.payload.task_id === started.task.task_id));
+    const stopped = await until(() => incoming.find(frame => frame.request_id === cancel.request_id));
+    assert.equal(stopped.ok, true, JSON.stringify(stopped.error));
+    assert.equal(stopped.result.state, 'cancelled');
+    const close = `[...document.querySelectorAll('[role="dialog"] button')].find(node=>node.textContent.trim()==='Close' || node.getAttribute('aria-label')==='Close')`;
+    await until(() => evaluate(`!!(${close})`));
+    await evaluate(`(${close}).click()`);
+    const done = await until(() => incoming.find(frame => frame.event === 'subagent_task' && frame.task?.label === 'Installed completed child' && frame.task.state === 'done'));
+    const interrupted = await until(() => incoming.find(frame => frame.event === 'subagent_task' && frame.task?.label === 'Installed restart child' && frame.task.state === 'running' && frame.task?.partial === true));
+    const disclosure = `document.querySelector('[data-subagent-results-summary]')`;
+    await until(() => evaluate(`!!(${disclosure})`));
+    await evaluate(`if ((${disclosure}).getAttribute('aria-expanded')==='false') (${disclosure}).click()`);
+    const complete = `document.querySelector('[data-subagent-surface="archive"][data-subagent-id="${done.task.task_id}"]')`;
+    await until(() => evaluate(`!!(${complete})?.offsetParent`));
+    await evaluate(`(${complete}).click()`);
+    await until(() => evaluate(`document.querySelector('[role="dialog"]')?.innerText.includes('Installed subagent finding')`));
+    assert.ok(responses.some(url => url.includes('/subagents/' + done.task.task_id + '/webui-thread')));
+    assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
+    console.log(JSON.stringify({ subagents: true, progress: true, cancelled: true, results: true,
+      chat: started.chat_id, completed: done.task.task_id, cancelledId: started.task.task_id, interrupted: interrupted.task.task_id }));
   } else if (args.triggerSettings) {
     await evaluate(`location.hash = '/settings?section=automations'`);
     const tasks = `[...document.querySelectorAll('button')].find(node=>node.textContent.trim()==='Tasks')`;

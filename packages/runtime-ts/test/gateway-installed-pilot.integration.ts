@@ -73,11 +73,12 @@ function browserDriver(input: ConfigObject) {
   return { child, async next(): Promise<ConfigObject> { const row = await iterator.next(); assert.equal(row.done, false, errors); return JSON.parse(row.value); }, async done() { const [status] = await exit; lines.close(); assert.equal(status, 0, errors); } };
 }
 
-test('public installed production Chrome and TUI share one execution, recover disconnect and process restart, and use installed local assets over real SSH', { timeout: 300000 }, async t => {
+test('public installed production Chrome and TUI share one execution, recover disconnect and process restart, and use installed local assets over real SSH', { timeout: 360000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-stage5-public-'));
   const installation = join(directory, 'installation'), source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
   for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
   let calls = 0, dreamCalls = 0, cronCalls = 0, triggerCalls = 0, release: (() => void) | undefined;
+  const childRequests = new Map<string, number>();
   const providerPaths: string[] = [], oauthFixture = new OAuthFixture(), codexWires: ConfigObject[] = [];
   const codexSockets = new WebSocketServer({ noServer: true });
   t.after(() => { for (const peer of codexSockets.clients) peer.terminate(); codexSockets.close(); });
@@ -101,6 +102,24 @@ test('public installed production Chrome and TUI share one execution, recover di
       }
       const last = (parsed.messages as ConfigObject[] | undefined)?.at(-1);
       const content = String(last?.content ?? '');
+      if (content === 'Start the installed fixture subagents' || typeof last?.tool_call_id === 'string' && last.tool_call_id.startsWith('installed_child_')) {
+        const create = content === 'Start the installed fixture subagents';
+        const labels = ['completed', 'cancellable', 'restart'];
+        const delta = create ? { tool_calls: labels.map((label, index) => ({ index, id: 'installed_child_' + index, type: 'function',
+          function: { name: 'subagent', arguments: JSON.stringify({ action: 'create', task: 'Installed ' + label + ' child task', label: 'Installed ' + label + ' child' }) } })) }
+          : { content: 'Installed parent delegated three tasks' };
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: create ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+        return;
+      }
+      if (/^Installed (?:completed|cancellable|restart) child task$/u.test(content)) {
+        assert.match(String(parsed.messages[0].content), /# Subagent/u);
+        childRequests.set(content, (childRequests.get(content) ?? 0) + 1);
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        if (content.includes('completed')) response.end('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Installed subagent finding' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+        else response.write('data: {"choices":[{"delta":{"content":"Installed partial child activity"},"finish_reason":null}]}\n\n');
+        return;
+      }
       const creatingCron = content.includes('Create an installed synthetic reminder');
       const runningCron = content.includes('The scheduled time has arrived.') && content.includes('Installed synthetic task');
       if (content.includes('Installed local delivery from stdin')) {
@@ -175,7 +194,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   const proxy = await providerProxyFixture(oauthFixture.origin);
   t.after(() => proxy.close());
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, tools: { exec: { enable: true }, web: { enable: false } } }));
-  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], dream: true, cron: true, triggers: true, providerProxy: proxy.url, oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
+  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], dream: true, cron: true, triggers: true, subagents: true, providerProxy: proxy.url, oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
   await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
   const python = join(installation, 'python-env/bin/python'), profile = join(directory, 'pilot/pilot.json');
   await command(python, ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', join(directory, 'pilot'), '--services', services, '--model', 'synthetic-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
@@ -187,6 +206,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   assert.ok(bootstrap.terminal.webui.capabilities.includes('webui.dream.v1'));
   assert.ok(bootstrap.terminal.webui.capabilities.includes('webui.automation-chat.v1'));
   assert.ok(bootstrap.terminal.webui.capabilities.includes('webui.automation-execution.v1'));
+  assert.ok(bootstrap.terminal.webui.capabilities.includes('webui.subagents.history.v1'));
   await assert.rejects(readFile(join(directory, 'pilot/config/auth/xai.json')), { code: 'ENOENT' });
   const forged = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + bootstrap.token + '&terminal_protocol=1&terminal_instance=wrong'); await assert.rejects(once(forged, 'open')); forged.on('error', () => {});
   const fresh = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json(), socket = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + fresh.token); const frames: ConfigObject[] = []; socket.on('message', bytes => frames.push(JSON.parse(bytes.toString()))); await once(socket, 'open');
@@ -443,6 +463,39 @@ test('public installed production Chrome and TUI share one execution, recover di
   assert.deepEqual(await triggerBrowser.next(), { triggerListed: true, cliDelivery: true });
   await triggerBrowser.done();
   assert.equal(triggerCalls, 1);
+
+  const subagentBrowser = browserDriver({ url, secret, browserRoot: join(directory, 'subagent-browser'), subagents: true });
+  t.after(() => subagentBrowser.child.exitCode === null && process.kill(-subagentBrowser.child.pid!, 'SIGTERM'));
+  const childView = await subagentBrowser.next();
+  assert.equal(childView.subagents, true);
+  assert.equal(childView.progress, true);
+  assert.equal(childView.cancelled, true);
+  assert.equal(childView.results, true);
+  await subagentBrowser.done();
+  assert.equal(childRequests.size, 3);
+  const firstExit = once(backend.child, 'close');
+  backend.child.kill('SIGKILL');
+  await firstExit;
+  backend = launch(join(installation, 'nanobot'), profile, directory, port);
+  await backend.ready;
+  const childAuth = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
+  const childHeaders = { Authorization: 'Bearer ' + childAuth.api_token };
+  const tasksPath = '/api/sessions/' + encodeURIComponent('websocket:' + String(childView.chat)) + '/subagents';
+  const taskList = await (await fetch(url + tasksPath, { headers: childHeaders })).json();
+  const taskStates = new Map((taskList.tasks as ConfigObject[]).map(task => [task.task_id, task.state]));
+  assert.equal(taskStates.get(childView.completed), 'done');
+  assert.equal(taskStates.get(childView.cancelledId), 'cancelled');
+  assert.equal(taskStates.get(childView.interrupted), 'interrupted');
+  assert.match(String((taskList.tasks as ConfigObject[]).find(task => task.task_id === childView.interrupted)?.result), /Installed partial child activity/);
+  assert.deepEqual([...childRequests.values()], [1, 1, 1]);
+  const childTui = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), {
+    executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-subagent-result'), url, secret, version,
+    chat: childView.chat, workspace, expected: 'Installed subagent finding',
+  });
+  t.after(() => childTui.child.kill('SIGTERM'));
+  assert.equal((await childTui.next()).stage, 'tui-ready');
+  assert.equal((await childTui.next()).tui, true);
+  await childTui.done();
   await stop(backend.child);
   await rm(directory, { recursive: true, force: true });
   t.diagnostic('Real installed public production Chrome and compiled TUI, two clients/one execution, missed-stream recovery, real Node restart and old credential/identity rejection; real unprivileged synthetic SSH/profile/data proxy with local installed executable assets and both clients, remote credential-manager refusal, no internal WebUI bridge');

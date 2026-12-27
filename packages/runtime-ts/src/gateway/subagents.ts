@@ -15,6 +15,8 @@ import { withWorkspaceScope } from '../security/workspace.ts';
 import type { WorkspaceScope } from '../security/workspace.ts';
 import type { SessionState } from '../session/state.ts';
 import type { SessionRecord } from '../session/records.ts';
+import { automationSessionGeneration } from './automation-models.ts';
+import { gatewayUsage } from './usage.ts';
 import { GatewayReadError } from './reads.ts';
 import { activeSubagentStates, isSubagentId, subagentKey, taskRow, taskSnapshot } from './subagent-status.ts';
 import type { SubagentOwner, SubagentStatus } from './subagent-status.ts';
@@ -28,12 +30,12 @@ type Task = {
   owner: SubagentOwner; status: SubagentStatus; child: SessionRecord | null; controller: AbortController;
   tools: AgentTools; runtime: AgentRuntime; scope: WorkspaceScope; inbox: Message[];
   done: Promise<void>; settled: () => void; release: () => void; inline: boolean; suppressNotice: boolean;
-  partial: string; persistence: Promise<void>;
+  partial: string; lastProgressAt: number; persistence: Promise<void>;
 };
 export type SubagentOptions = {
   sessions: SessionState; context: ContextBuilder; dataDirectory: string; admission: RuntimeAdmission;
   concurrency: number; maxIterations: number; maxResultChars: number;
-  changed?: (owner: SubagentOwner, status: SubagentStatus) => void;
+  changed?: (owner: SubagentOwner, status: SubagentStatus) => Promise<void>;
   announce?: (owner: SubagentOwner, status: SubagentStatus) => Promise<void>;
 };
 type CreateSpec = {
@@ -60,7 +62,9 @@ export class GatewaySubagents {
       "SELECT key,metadata FROM sessions WHERE json_extract(metadata,'$.session_type')='subagent' AND json_extract(metadata,'$.subagent_task.state') IN ('queued','running','stopping')",
     ));
     for (const row of rows) {
-      const value = taskRow(row);
+      let value: ReturnType<typeof taskRow>;
+      try { value = taskRow(row); }
+      catch { continue; }
       if (!value || typeof row.key !== 'string') continue;
       const status = value.status;
       status.state = status.phase = 'interrupted';
@@ -103,10 +107,10 @@ export class GatewaySubagents {
       task = { owner: spec.owner, scope: spec.scope, status, child, tools: spec.tools, inline: spec.inline || !spec.owner.durable,
         runtime: spec.temperature === undefined ? spec.runtime : { ...spec.runtime, temperature: spec.temperature },
         controller: new AbortController(), inbox: [], release, done, settled, partial: '', suppressNotice: false,
-        persistence: Promise.resolve() };
+        lastProgressAt: 0, persistence: Promise.resolve() };
       this.#tasks.set(status.task_id, task);
       this.#queue.push(task);
-      this.#notify(task);
+      await this.#notify(task);
       this.#pump();
       if (task.inline) {
         const owned = task;
@@ -126,8 +130,8 @@ export class GatewaySubagents {
     }
   }
 
-  #notify(task: Task): void {
-    if (task.owner.durable) this.#options.changed?.(task.owner, structuredClone(task.status));
+  async #notify(task: Task): Promise<void> {
+    if (task.owner.durable) await this.#options.changed?.(task.owner, structuredClone(task.status)).catch(() => {});
   }
 
   #pump(): void {
@@ -141,6 +145,10 @@ export class GatewaySubagents {
   }
 
   async #observe(task: Task, transcript?: readonly ConfigObject[]): Promise<void> {
+    if (task.status.state === 'running' && task.partial) {
+      task.status.result = task.partial;
+      task.status.partial = true;
+    }
     task.status.revision++;
     task.status.elapsed_seconds = Math.round(Math.max(0, (task.status.completed_at ?? seconds()) - task.status.created_at) * 10) / 10;
     const snapshot = structuredClone(task.status);
@@ -155,7 +163,7 @@ export class GatewaySubagents {
         }
         await this.#options.sessions.prepareInput(draft);
       }
-      if (task.owner.durable) this.#options.changed?.(task.owner, snapshot);
+      if (task.owner.durable) await this.#options.changed?.(task.owner, snapshot).catch(() => {});
     });
     task.persistence = save;
     await save;
@@ -170,7 +178,13 @@ export class GatewaySubagents {
       const prompt = await this.#options.context.subagentPrompt(task.scope.projectPath ?? this.#options.context.workspace, task.owner.durable);
       const events = new EventSink(async event => {
         if (signal.aborted) return;
-        if (event.kind === 'stream_delta') task.partial = reply(task.partial + event.content, this.#options.maxResultChars);
+        if (event.kind === 'stream_delta') {
+          task.partial = reply(task.partial + event.content, this.#options.maxResultChars);
+          if (task.owner.durable && Date.now() - task.lastProgressAt >= 250) {
+            task.lastProgressAt = Date.now();
+            await this.#observe(task);
+          }
+        }
         if (event.kind === 'progress' && event.toolEvents?.length) {
           const changes = event.toolEvents.flatMap(item => typeof item.name === 'string' && typeof item.phase === 'string'
             ? [{ name: item.name, status: item.phase }] : []);
@@ -223,7 +237,7 @@ export class GatewaySubagents {
     status.partial = status.state !== 'done' && Boolean(status.result);
     status.completed_at = seconds();
     if (result) status.tool_events = result.tool_events.flatMap(event => typeof event.name === 'string' && typeof event.status === 'string' ? [{ name: event.name, status: event.status }] : []).slice(-40);
-    if (result?.usage) status.usage = structuredClone(result.usage);
+    if (result?.usage) status.usage = gatewayUsage(result.usage);
     for (const id of Object.keys(status.receipts)) if (status.receipts[id] === 'accepted') status.receipts[id] = 'undelivered';
     try {
       await this.#observe(task, result?.messages);
@@ -242,9 +256,14 @@ export class GatewaySubagents {
     if (task && (task.owner.key !== owner.key || task.owner.generation !== owner.generation)) throw unavailable();
     return task;
   }
+  async #ownerIsCurrent(owner: SubagentOwner): Promise<boolean> {
+    const header = await this.#options.sessions.readHeader(owner.key);
+    return owner.durable ? automationSessionGeneration(header) === owner.generation : header?.generation === owner.generation;
+  }
   async check(owner: SubagentOwner, id: string): Promise<SubagentStatus> {
+    if (!await this.#ownerIsCurrent(owner)) throw unavailable();
     const task = this.#owned(id, owner);
-    if (task) return structuredClone(task.status);
+    if (task && (!task.owner.durable || activeSubagentStates.has(task.status.state))) return structuredClone(task.status);
     if (!owner.durable) throw unavailable();
     const child = await this.#options.sessions.readHeader(subagentKey(id));
     const metadata = child?.metadata;
@@ -253,18 +272,37 @@ export class GatewaySubagents {
     if (!status) throw unavailable();
     return status;
   }
-  async list(owner: SubagentOwner): Promise<SubagentStatus[]> {
-    const live = [...this.#tasks.values()].filter(task => task.owner.key === owner.key && task.owner.generation === owner.generation).map(task => structuredClone(task.status));
+  async list(owner: SubagentOwner, window?: { turns: readonly string[]; tracked: readonly string[] }): Promise<SubagentStatus[]> {
+    if (!await this.#ownerIsCurrent(owner)) return [];
+    const live = [...this.#tasks.values()].filter(task => task.owner.key === owner.key &&
+      task.owner.generation === owner.generation && activeSubagentStates.has(task.status.state)).map(task => structuredClone(task.status));
     if (!owner.durable) return live;
-    const rows = await this.#options.sessions.snapshot(snapshot => snapshot.all(`
-      SELECT key,metadata FROM sessions WHERE json_extract(metadata,'$.session_type')='subagent'
-      AND json_extract(metadata,'$.parent_session_key')=? AND json_extract(metadata,'$.parent_generation')=?
-      ORDER BY json_extract(metadata,'$.subagent_task.created_at') DESC LIMIT ?
-    `, [owner.key, owner.generation, maxRetained]));
+    const clauses: string[] = [], parameters: (string | number)[] = [owner.key, owner.generation];
+    if (window?.turns.length) {
+      clauses.push("json_extract(metadata,'$.subagent_task.origin_turn_id') IN (" + window.turns.map(() => '?').join(',') + ')');
+      parameters.push(...window.turns);
+    }
+    if (window?.tracked.length) {
+      clauses.push('key IN (' + window.tracked.map(() => '?').join(',') + ')');
+      parameters.push(...window.tracked.map(subagentKey));
+    }
+    if (window && !clauses.length) return live;
+    const rows = await this.#options.sessions.snapshot(async snapshot => {
+      const [parent] = await snapshot.all('SELECT generation FROM sessions WHERE key=?', [owner.key]);
+      if (parent?.generation !== owner.generation) return null;
+      return snapshot.all(`
+        SELECT key,metadata FROM sessions WHERE json_extract(metadata,'$.session_type')='subagent'
+        AND json_extract(metadata,'$.parent_session_key')=? AND json_extract(metadata,'$.parent_generation')=?
+        ${clauses.length ? 'AND (' + clauses.join(' OR ') + ')' : ''}
+        ORDER BY json_extract(metadata,'$.subagent_task.created_at') DESC LIMIT ?
+      `, [...parameters, window ? 1000 : maxRetained]);
+    });
+    if (!rows) return [];
     const known = new Set(live.map(task => task.task_id));
     return [...live, ...rows.flatMap(row => { const value = taskRow(row); return value && !known.has(value.id) ? [value.status] : []; })];
   }
   async send(owner: SubagentOwner, id: string, text: string): Promise<ConfigObject> {
+    if (!await this.#ownerIsCurrent(owner)) throw unavailable();
     const task = this.#owned(id, owner);
     if (!task || !['queued', 'running'].includes(task.status.state)) throw unavailable();
     if (!text.trim() || Buffer.byteLength(text) > 8192 || task.inbox.length >= maxInbox ||
@@ -295,6 +333,7 @@ export class GatewaySubagents {
     } finally { stop.abort(); }
   }
   async cancel(owner: SubagentOwner, id: string): Promise<SubagentStatus> {
+    if (!await this.#ownerIsCurrent(owner)) throw unavailable();
     const task = this.#owned(id, owner);
     if (!task) return this.check(owner, id);
     this.#requestStop(task);

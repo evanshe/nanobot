@@ -556,10 +556,11 @@ export class GatewayChat {
     } catch (error) { outcome = error instanceof Error && error.name === 'AbortError' ? 'cancelled' : 'failed'; } finally { unsubscribe(); }
     await this.#finishStream(chat, key, turn, session.generation, stream, answer, outcome);
   }
-  notifySubagent(owner: SubagentOwner, status: SubagentStatus): void {
-    if (!this.#closed && !this.#controls.has(owner.key.slice(10)) && websocketSessionKey(owner.key)) {
-      this.#broadcast(owner.key.slice(10), { event: 'subagent_task', task: status });
-    }
+  async notifySubagent(owner: SubagentOwner, status: SubagentStatus): Promise<void> {
+    const chat = owner.key.slice(10);
+    if (!websocketSessionKey(owner.key) || this.#closed || this.#controls.has(chat)) return;
+    if (automationSessionGeneration(await this.#state.readHeader(owner.key)) !== owner.generation || this.#closed || this.#controls.has(chat)) return;
+    this.#broadcast(chat, { event: 'subagent_task', task: status });
   }
 
   async deliverSubagent(owner: SubagentOwner, status: SubagentStatus): Promise<void> {

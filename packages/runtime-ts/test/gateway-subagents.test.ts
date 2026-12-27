@@ -106,7 +106,26 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
     await assert.rejects(manager.cancel({ ...owner, generation: 'other' }, running.task_id), /task unavailable/);
     const receipt = await manager.send(owner, running.task_id, 'New child information');
     assert.equal(receipt.status, 'accepted');
-    const stopped = await manager.cancel(owner, queued.task_id);
+    const auth = { Authorization: 'Bearer ' + boot.api_token };
+    const taskEndpoint = runtime.gateway.url + '/api/sessions/' + encodeURIComponent(owner.key) + '/subagents';
+    const denied = await fetch(taskEndpoint);
+    assert.equal(denied.status, 401);
+    const visible = await fetch(taskEndpoint + '?scope=window', { headers: auth });
+    assert.equal(visible.status, 200);
+    assert.equal(visible.headers.get('cache-control'), 'no-store');
+    assert.equal((await visible.json()).tasks.length, 2);
+    const malformed = await fetch(taskEndpoint + '?scope=unknown', { headers: auth });
+    assert.equal(malformed.status, 400);
+    const thread = await fetch(taskEndpoint + '/' + running.task_id + '/webui-thread', { headers: auth });
+    assert.equal(thread.status, 200);
+    assert.match(JSON.stringify(await thread.json()), /Fixture first child/);
+    const wrongOwner = await fetch(runtime.gateway.url + '/api/sessions/websocket%3Aother/subagents/' + running.task_id + '/webui-thread', { headers: auth });
+    assert.equal(wrongOwner.status, 404);
+    socket.send(JSON.stringify({ type: 'webui_request', request_id: 'cancel-queued-child', action: 'subagent.cancel',
+      payload: { session_key: owner.key, task_id: queued.task_id } }));
+    const response = await until(() => frames.find(frame => frame.request_id === 'cancel-queued-child'), 'no cancellation receipt');
+    assert.equal(response.ok, true);
+    const stopped = response.result as SubagentStatus;
     assert.equal(stopped.state, 'cancelled');
     assert.equal((await manager.cancel(owner, queued.task_id)).state, 'cancelled');
     releaseChild?.();
@@ -116,6 +135,13 @@ test('the real subagent tool queues work, injects messages, isolates ownership, 
     }, 'child did not complete');
     assert.equal(done.receipts[String(receipt.message_id)], 'delivered');
     assert.match(String(done.result), /after receiving the message/);
+    const completed = await fetch(taskEndpoint + '/' + running.task_id + '/webui-thread', { headers: auth });
+    assert.match(JSON.stringify(await completed.json()), /after receiving the message/);
+    const missed = await fetch(taskEndpoint + '?scope=window', { headers: auth });
+    assert.deepEqual((await missed.json()).tasks, []);
+    const tracked = await fetch(taskEndpoint + '?scope=window&track=' + running.task_id, { headers: auth });
+    assert.equal((await tracked.json()).tasks[0].task_id, running.task_id);
+
     assert.equal(childRequests.length, 2);
     await until(() => frames.find(frame => frame.event === 'message' && String(frame.text).includes('after receiving the message')), 'durable terminal notice not displayed');
     assert.ok(frames.some(frame => frame.event === 'subagent_task' && (frame.task as ConfigObject).task_id === running.task_id));

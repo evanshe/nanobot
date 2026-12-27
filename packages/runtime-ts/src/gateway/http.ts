@@ -1,3 +1,5 @@
+import { subagentCapabilities } from './subagent-reads.ts';
+import type { GatewaySubagentReads } from './subagent-reads.ts';
 import { AUTOMATION_CHAT_CAPABILITY, AUTOMATION_EXECUTION_CAPABILITY } from '../../../client-events/message-capabilities.mts';
 import { GatewayPilotAdmission } from './pilot-admission.ts';
 import type { GatewayWebUI } from './webui.ts';
@@ -24,7 +26,7 @@ import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import type { GatewayChat } from './chat.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { pilot?: GatewayPilotAdmission; webui?: GatewayWebUI; localResources?: GatewayLocalResources; localAssets?: GatewayLocalClientAssets; marketplace?: GatewaySkillsMarketplace; automations?: GatewayAutomations; transcription?: GatewayTranscription; maximumMessageBytes?: number; secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
+export type GatewayHttpOptions = { pilot?: GatewayPilotAdmission; webui?: GatewayWebUI; localResources?: GatewayLocalResources; localAssets?: GatewayLocalClientAssets; marketplace?: GatewaySkillsMarketplace; automations?: GatewayAutomations; subagents?: GatewaySubagentReads; transcription?: GatewayTranscription; maximumMessageBytes?: number; secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -48,7 +50,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   if (!Number.isFinite(ttl) || ttl <= 0) throw new RangeError('invalid credential lifetime');
   const credentials = new GatewayCredentials({ maximum: options.maximumTokens });
   // Development compositions remain incomplete; package version alone never grants core.
-  const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: options.pilot ? ['webui.core.v1', 'webui.attachments.binary.v1', 'webui.provider-protocols.v1', ...(options.automations?.cronSupported ? [AUTOMATION_CHAT_CAPABILITY, AUTOMATION_EXECUTION_CAPABILITY] : []), ...(options.settings?.dreamSupported ? ['webui.dream.v1'] : []), ...(options.settings?.oauthSupported ? ['webui.provider-oauth.v1'] : [])] : [] } };
+  const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: options.pilot ? ['webui.core.v1', 'webui.attachments.binary.v1', 'webui.provider-protocols.v1', ...(options.subagents ? subagentCapabilities : []), ...(options.automations?.cronSupported ? [AUTOMATION_CHAT_CAPABILITY, AUTOMATION_EXECUTION_CAPABILITY] : []), ...(options.settings?.dreamSupported ? ['webui.dream.v1'] : []), ...(options.settings?.oauthSupported ? ['webui.provider-oauth.v1'] : [])] : [] } };
   await options.localResources?.bindGateway(credentials.gatewayId);
   let url = '', closing = false;
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
@@ -106,6 +108,17 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
         if (parsed.pathname === '/api/remote-instances') { if (!localGatewayResources(request)) throw new GatewayReadError(403, 'remote_connections_local_only'); if (!options.localResources) throw new GatewayReadError(503, 'local_resource_unavailable'); if ([...parsed.searchParams.keys()].some(key => key !== 'check') || parsed.searchParams.getAll('check').some(value => !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value))) throw new GatewayReadError(400, 'invalid_health_check'); const checks = parsed.searchParams.getAll('check'); jsonResponse(response, 200, await options.localResources.call(checks.length ? 'health' : 'snapshot', { check: checks })); return; }
         if (parsed.pathname === '/api/settings/mcp-oauth/status') throw new GatewayReadError(501, 'unsupported capability: webui.mcp.execution.v1');
         if (parsed.pathname === '/api/webui/automations' || parsed.pathname === '/api/webui/automations/chats' || parsed.pathname === '/api/webui/automations/result') { if (!options.automations) throw new GatewayReadError(503, 'automation service unavailable'); jsonResponse(response, 200, await (parsed.pathname.endsWith('/chats') ? options.automations.chats(parsed.searchParams) : parsed.pathname.endsWith('/result') ? options.automations.result(parsed.searchParams) : options.automations.payload())); return; }
+        const childTask = /^\/api\/sessions\/([^/]+)\/subagents(?:\/([^/]+)\/webui-thread)?$/.exec(parsed.pathname);
+        if (childTask) {
+          if (!options.subagents) throw new GatewayReadError(503, 'subagent manager unavailable');
+          let key: string, id: string | undefined;
+          try { key = decodeURIComponent(childTask[1]); id = childTask[2] ? decodeURIComponent(childTask[2]) : undefined; }
+          catch { throw new GatewayReadError(400, 'invalid task key'); }
+          const result = id === undefined ? await options.subagents.list(key, parsed.searchParams)
+            : await options.subagents.thread(key, id, controller.signal);
+          jsonResponse(response, 200, result);
+          return;
+        }
         const automationSession = /^\/api\/sessions\/([^/]+)\/automations$/.exec(parsed.pathname); if (automationSession) { if (!options.automations) throw new GatewayReadError(503, 'automation service unavailable'); let key: string; try { key = decodeURIComponent(automationSession[1]); } catch { throw new GatewayReadError(400, 'invalid session key'); } jsonResponse(response, 200, await options.automations.payload(key)); return; }
         if (parsed.pathname === '/api/commands') { if (!options.commands) throw new GatewayReadError(503, 'command owner unavailable'); jsonResponse(response, 200, options.commands.palette()); return; }
         if (parsed.pathname === '/api/settings/provider-models') {

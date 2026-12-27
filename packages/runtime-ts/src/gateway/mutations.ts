@@ -1,3 +1,4 @@
+import type { GatewaySubagentReads } from './subagent-reads.ts';
 import type { GatewayLocalResources } from './local-resources.ts';
 import { AUTOMATION_EXECUTION_CAPABILITY, mutationExecutionCapability } from '../../../client-events/message-capabilities.mts';
 import type { GatewaySkillInstall } from './skill-install.ts';
@@ -26,13 +27,13 @@ function canonical(value: Json): Json {
 /** Internal trusted-WebUI request owner; deliberately not wired to the incomplete listener. */
 export class GatewayMutations {
   readonly #localResources?: GatewayLocalResources;
-  readonly #skillInstall?: GatewaySkillInstall; readonly #automations?: GatewayAutomations;
+  readonly #skillInstall?: GatewaySkillInstall; readonly #automations?: GatewayAutomations; readonly #subagents?: GatewaySubagentReads;
   readonly #chat: GatewayChat; readonly #admission: RuntimeAdmission; readonly #sidebar?: GatewaySidebarState; readonly #workspaces?: GatewayWorkspaces; readonly #skills?: GatewaySkills; readonly #hasAutomations: (key: string) => Promise<boolean>;
   readonly #onSidebarUpdated?: (state: ConfigObject) => void;
   readonly #operations = new Map<string, Operation>();
   readonly #starPrompt?: GatewayStarPrompt; readonly #settings?: GatewaySettings;
   readonly #now: () => number;
-  constructor(chat: GatewayChat, options: { localResources?: GatewayLocalResources; skillInstall?: GatewaySkillInstall; automations?: GatewayAutomations; onSidebarUpdated?: (state: ConfigObject) => void; admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#localResources = options.localResources; this.#skillInstall = options.skillInstall; this.#automations = options.automations; this.#onSidebarUpdated = options.onSidebarUpdated; this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
+  constructor(chat: GatewayChat, options: { localResources?: GatewayLocalResources; skillInstall?: GatewaySkillInstall; automations?: GatewayAutomations; subagents?: GatewaySubagentReads; onSidebarUpdated?: (state: ConfigObject) => void; admission: RuntimeAdmission; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; skills?: GatewaySkills; starPrompt?: GatewayStarPrompt; settings?: GatewaySettings; hasAutomations: (key: string) => Promise<boolean>; now?: () => number }) { this.#localResources = options.localResources; this.#skillInstall = options.skillInstall; this.#automations = options.automations; this.#subagents = options.subagents; this.#onSidebarUpdated = options.onSidebarUpdated; this.#chat = chat; this.#admission = options.admission; this.#sidebar = options.sidebar; this.#workspaces = options.workspaces; this.#skills = options.skills; this.#starPrompt = options.starPrompt; this.#settings = options.settings; this.#hasAutomations = options.hasAutomations; this.#now = options.now ?? (() => performance.now() / 1000); }
   async request(trustedWebui: boolean, envelope: ConfigObject, authority: { localResources?: boolean; localBrowser?: boolean; peer?: object } = {}): Promise<ConfigObject> {
     const request = envelope.request_id;
     if (typeof request !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request)) return { event: 'error', detail: 'invalid webui request_id' };
@@ -62,6 +63,10 @@ export class GatewayMutations {
           const rename = action === 'settings.model_configuration.update' && (Object.hasOwn(payload, 'new_name') || Object.hasOwn(payload, 'newName')) && stripPythonWhitespace(settingsModelScalar(payload.new_name ?? payload.newName, 'new_name')) !== stripPythonWhitespace(settingsModelScalar(payload.name ?? null, 'name'));
           if (rename) { if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable'); try { return await this.#admission.withPausedIfIdle(() => false, async () => ({ event: 'webui_response', request_id: request, ok: true, result: await this.#settings!.updateModel(payload) })); } catch (error) { if (error instanceof RuntimeBusyError) throw new GatewayReadError(409, error.message); throw error; } }
           return await this.#admission.withActivity(async () => {
+          if (action === 'subagent.cancel') {
+            if (!this.#subagents) throw new GatewayReadError(503, 'subagent manager unavailable');
+            return { event: 'webui_response', request_id: request, ok: true, result: await this.#subagents.cancel(payload) };
+          }
           if (action.startsWith('automation.')) { if (!this.#automations) throw new GatewayReadError(503, 'automation service unavailable'); return { event: 'webui_response', request_id: request, ok: true, result: await this.#automations.mutate(action.slice('automation.'.length), payload, request) }; }
           if (action === 'background.update' || action === 'background.delete') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');
