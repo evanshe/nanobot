@@ -6,14 +6,27 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { OpenAIChatProvider, isTransientChatResponse, resolveChatIdleTimeoutMs, isLocalChatEndpoint } from '@nanobot/runtime';
 import type { ChatRequest, ChatResponse } from '@nanobot/runtime';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 export async function pythonReference(input: object): Promise<{ response: ChatResponse; transient?: boolean; argument_json?: string[]; local_endpoints?: boolean[]; content: string[]; thinking: string[]; tools: object[] }> {
-  const child = spawn(process.env.NANOBOT_TEST_PYTHON ?? join(root, '.venv/bin/python'), [fileURLToPath(new URL('./provider-reference.py', import.meta.url))], { cwd: root, env: { ...process.env, PYTHONPATH: root } });
-  let stdout = '', stderr = ''; child.stdout.on('data', data => { stdout += data; }); child.stderr.on('data', data => { stderr += data; });
-  child.stdin.end(JSON.stringify(input)); const [code] = await once(child, 'close'); assert.equal(code, 0, stderr); return JSON.parse(stdout);
+  const home = await mkdtemp(join(tmpdir(), 'nanobot-provider-reference-'));
+  try {
+    const executable = process.env.NANOBOT_TEST_PYTHON ?? join(root, '.venv/bin/python');
+    const child = spawn(executable, [fileURLToPath(new URL('./provider-reference.py', import.meta.url))], {
+      cwd: root,
+      env: { HOME: home, XDG_CONFIG_HOME: home, XDG_DATA_HOME: home, XDG_CACHE_HOME: home, PATH: '/usr/bin:/bin', LANG: 'C.UTF-8', PYTHONPATH: root },
+    });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', data => { stdout += data; });
+    child.stderr.on('data', data => { stderr += data; });
+    child.stdin.end(JSON.stringify(input));
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0, stderr);
+    return JSON.parse(stdout);
+  } finally { await rm(home, { recursive: true, force: true }); }
 }
 export async function stub(run: (base: string, requests: { path: string; headers: IncomingMessage['headers']; body: unknown }[]) => Promise<void>, respond: (response: ServerResponse, body: Record<string, unknown>) => void | Promise<void>) {
   const requests: { path: string; headers: IncomingMessage['headers']; body: unknown }[] = [];
@@ -280,4 +293,96 @@ test('429 quota text without semantic codes matches Python non-retryable classif
       assert.equal(reference.transient, false); assert.equal(isTransientChatResponse(response), false); assert.equal(requests.length, 2); await provider.close();
     }, response => { response.writeHead(429, { 'content-type': 'application/json' }); response.end(JSON.stringify({ error: { message: 'You exceeded your current quota, please check your plan and billing details.' } })); });
   }
+});
+
+test('Responses JSON and terminal SSE match the Python provider over real loopback', { timeout: 15_000 }, async () => {
+  const request: ChatRequest = {
+    model: 'synthetic-model',
+    messages: [
+      { role: 'system', content: 'synthetic instructions' },
+      { role: 'user', content: [{ type: 'text', text: '中文' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }] },
+      { role: 'assistant', tool_calls: [{ id: 'old|fc_old', type: 'function', function: { name: 'read_file', arguments: '{"path":"fixture"}' } }] },
+      { role: 'tool', tool_call_id: 'old|fc_old', content: 'synthetic tool output' },
+    ],
+    tools: [{ type: 'function', function: { name: 'read_file', parameters: { type: 'object' } } }],
+    max_tokens: 32, temperature: 0.25, reasoning_effort: 'high',
+  };
+  const call = { type: 'function_call', call_id: 'new-call', id: 'fc_new', name: 'read_file', arguments: '{"path":"fixture"}', status: 'completed' };
+  const terminal = { id: 'synthetic', object: 'response', status: 'completed', output: [
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '中文🙂' }], status: 'completed' },
+    call,
+  ], usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 2 }, output_tokens: 5, total_tokens: 15 } };
+  let closed = 0;
+  await stub(async (base, requests) => {
+    const provider = new OpenAIChatProvider({ apiBase: base, responses: { fallbackToChat: false } });
+    try {
+      const expected = await pythonReference({ base, request, apis: ['responses'] });
+      const actual = await provider.chat(request);
+      assert.deepEqual(actual, expected.response);
+      assert.deepEqual(requests[1].body, requests[0].body);
+      const source = await pythonReference({ base, request, apis: ['responses'], stream: true });
+      const text: string[] = [], thoughts: string[] = [];
+      const streamed = await provider.chatStream(request, { onContentDelta: delta => { text.push(delta); }, onThinkingDelta: delta => { thoughts.push(delta); } });
+      assert.deepEqual(streamed, source.response);
+      assert.deepEqual(text, source.content);
+      assert.deepEqual(thoughts, source.thinking);
+      assert.deepEqual(requests[3].body, requests[2].body);
+      assert.deepEqual(requests.map(r => r.path), Array(4).fill('/v1/responses'));
+      const deadline = performance.now() + 2000;
+      while (closed < 2 && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+      assert.equal(closed, 2);
+    } finally { await provider.close(); }
+  }, (response, body) => {
+    if (!body.stream) {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(terminal));
+      return;
+    }
+    response.setHeader('content-type', 'text/event-stream');
+    response.on('close', () => { closed++; });
+    for (const event of [
+      { type: 'response.reasoning_summary_text.delta', delta: '分析', summary_index: 0 },
+      { type: 'response.reasoning_summary_text.delta', delta: '收束', summary_index: 1 },
+      { type: 'response.output_text.delta', delta: '中文🙂' },
+      { type: 'response.output_item.added', item: { ...call, arguments: '' } },
+      { type: 'response.function_call_arguments.delta', item_id: call.id, delta: call.arguments },
+      { type: 'response.output_item.done', item: call },
+      { type: 'response.completed', response: terminal },
+    ]) response.write(`data: ${JSON.stringify(event)}\n\n`);
+  });
+});
+
+test('Responses falls back only on API rejection, opens the endpoint circuit, and never replays cancelled partial output', { timeout: 15_000 }, async () => {
+  let closed: Promise<unknown> | undefined;
+  await stub(async (base, requests) => {
+    const provider = new OpenAIChatProvider({ apiBase: base, responses: { fallbackToChat: true } });
+    const request: ChatRequest = { messages: [{ role: 'user', content: 'synthetic' }], model: 'fallback-model' };
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) assert.equal((await provider.chat(request)).content, 'chat fallback');
+      assert.deepEqual(requests.map(r => r.path), [
+        '/v1/responses', '/v1/chat/completions', '/v1/responses', '/v1/chat/completions',
+        '/v1/responses', '/v1/chat/completions', '/v1/chat/completions',
+      ]);
+      const invalid = await provider.chat({ ...request, model: 'invalid-value' });
+      assert.equal(invalid.finish_reason, 'error');
+      assert.equal(invalid.error_code, 'invalid_value');
+      const abort = new AbortController();
+      await assert.rejects(provider.chatStream({ ...request, model: 'partial' }, { onContentDelta: () => abort.abort(new Error('stop synthetic turn')) }, abort.signal), /stop synthetic turn/);
+      assert.ok(closed);
+      await closed;
+      assert.deepEqual(requests.slice(7).map(r => r.path), ['/v1/responses', '/v1/responses']);
+    } finally { await provider.close(); }
+  }, (response, body) => {
+    if (body.model === 'partial') {
+      closed = once(response, 'close');
+      response.setHeader('content-type', 'text/event-stream');
+      response.write('data: {"type":"response.output_text.delta","delta":"partial"}\n\n');
+    } else if ('input' in body) {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { code: body.model === 'invalid-value' ? 'invalid_value' : 'unknown_parameter', param: 'max_output_tokens' } }));
+    } else {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'chat fallback' }, finish_reason: 'stop' }] }));
+    }
+  });
 });

@@ -5,6 +5,7 @@ import os
 import sys
 from dataclasses import asdict
 
+from nanobot.providers.model_api import ModelAPICapabilities
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider, _is_local_endpoint
 
 request = json.load(sys.stdin)
@@ -18,6 +19,7 @@ async def main():
         api_base=request['base'], default_model='test-model',
         extra_headers=request.get('headers'), extra_body=request.get('extra_body'),
         extra_query=request.get('extra_query'),
+        model_api=ModelAPICapabilities(tuple(request['apis']), 'responses') if request.get('apis') else None,
     )
     content, thinking, tools = [], [], []
 

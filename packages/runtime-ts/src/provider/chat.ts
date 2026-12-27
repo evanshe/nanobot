@@ -3,6 +3,7 @@ import { ChatTransportError, chatFailure, resolveChatIdleTimeoutMs } from './err
 import type { ChatErrorMetadata } from './errors.ts';
 import { ChatToolAccumulator, chatUsage, parseChatToolCalls, replayChatArguments } from './values.ts';
 import type { ChatToolCall, ChatToolDelta, ChatUsage } from './values.ts';
+import { consumeResponses, parseResponses, responsesBody, unsupportedResponses } from './responses.ts';
 import { randomUUID } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
@@ -16,6 +17,9 @@ export type ChatCallbacks = { onStreamRecover?: () => void | Promise<void>; onCo
 export type ChatProviderOptions = {
   apiBase: string; apiKey?: string; defaultModel?: string; extraHeaders?: Record<string, string>;
   extraBody?: ConfigObject; extraQuery?: Record<string, string>; idleTimeoutMs?: number; requestTimeoutMs?: number;
+  disableRedirects?: boolean; responses?: { fallbackToChat: boolean; reasoningReplay?: 'plaintext' | 'encrypted'; reasoningNone?: boolean };
+  modelPrefix?: boolean | string[]; maxCompletionTokens?: boolean;
+
 };
 function scrub(value: Json): Json {
   if (typeof value === 'string') return value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu, '');
@@ -94,6 +98,8 @@ export class OpenAIChatProvider {
   readonly #controllers = new Set<AbortController>();
   readonly #pending = new Set<Promise<unknown>>();
   #closed = false;
+  readonly #responsesFailures = new Map<string, { count: number; at: number; probing: boolean }>();
+
   constructor(options: ChatProviderOptions) {
     for (const value of [options.idleTimeoutMs, options.requestTimeoutMs]) if (value !== undefined && (!Number.isFinite(value) || value <= 0)) throw new RangeError('Provider timeouts must be positive finite milliseconds');
     this.#options = structuredClone(options);
@@ -134,23 +140,37 @@ export class OpenAIChatProvider {
     this.#closed = true; for (const controller of this.#controllers) controller.abort(new DOMException('Chat provider closed', 'AbortError'));
     await Promise.allSettled([...this.#pending]);
   }
+  #model(request: ChatRequest): string {
+    const model = request.model || this.#options.defaultModel || 'gpt-4o', prefix = this.#options.modelPrefix, slash = model.indexOf('/');
+    if (slash < 0) return model;
+    if (prefix === true) return model.split('/').at(-1)!;
+    return Array.isArray(prefix) && prefix.some(name => name === model.slice(0, slash).replaceAll('-', '_').toLowerCase()) ? model.slice(slash + 1) : model;
+  }
+  #temperature(model: string, effort: string | undefined): boolean {
+    const lower = model.toLowerCase();
+    if (lower.includes('gpt-6')) return effort?.toLowerCase() === 'none';
+    return !['gpt-5', 'o1', 'o3', 'o4'].some(token => lower.includes(token));
+  }
   #body(request: ChatRequest): ConfigObject {
-    const model = request.model || this.#options.defaultModel || 'gpt-4o', lower = model.toLowerCase(), slug = lower.split('/').at(-1)!;
+    const model = this.#model(request), lower = model.toLowerCase(), slug = lower.split('/').at(-1)!;
     const body: ConfigObject = { model, messages: messagesForWire(request.messages) };
-    if (!['gpt-5', 'o1', 'o3', 'o4'].some(token => lower.includes(token)) && (!lower.includes('gpt-6') || request.reasoning_effort?.toLowerCase() === 'none')) body.temperature = request.temperature ?? 0.7;
-    const completion = slug.includes('gpt-5') || /^(?:o1|o3|o4)(?:$|[-.])/.test(slug);
+    if (this.#temperature(model, request.reasoning_effort)) body.temperature = request.temperature ?? 0.7;
+    const completion = this.#options.maxCompletionTokens || slug.includes('gpt-5') || /^(?:o1|o3|o4)(?:$|[-.])/.test(slug);
     body[completion ? 'max_completion_tokens' : 'max_tokens'] = Math.max(1, request.max_tokens ?? 4096);
     if (request.reasoning_effort && request.reasoning_effort.toLowerCase() !== 'none') body.reasoning_effort = request.reasoning_effort;
     if (request.tools?.length) { body.tools = structuredClone([...request.tools]); body.tool_choice = request.tool_choice || 'auto'; }
     return mergeBody(body, this.#options.extraBody ?? {});
   }
-  async #request(request: ChatRequest, stream: boolean, signal?: AbortSignal): Promise<Response> {
-    const url = new URL(`${this.#options.apiBase.replace(/\/$/, '')}/chat/completions`);
-    for (const [key, value] of Object.entries(this.#options.extraQuery ?? {})) url.searchParams.set(key, value);
+  #request(request: ChatRequest, stream: boolean, signal: AbortSignal): Promise<Response> {
     const body = this.#body(request); if (stream) { body.stream = true; body.stream_options = { include_usage: true }; }
+    return this.#post('chat/completions', body, signal);
+  }
+  async #post(path: string, body: ConfigObject, signal: AbortSignal): Promise<Response> {
+    const url = new URL(`${this.#options.apiBase.replace(/\/+$/, '')}/${path}`);
+    for (const [key, value] of Object.entries(this.#options.extraQuery ?? {})) url.searchParams.set(key, value);
     const headers = new Headers({ 'content-type': 'application/json', authorization: `Bearer ${this.#options.apiKey || 'no-key'}`, 'x-session-affinity': this.#affinity });
     for (const [name, value] of Object.entries(this.#options.extraHeaders ?? {})) headers.set(name, value);
-    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal, redirect: isLocalChatEndpoint(this.#options.apiBase) ? 'manual' : 'follow' });
+    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal, redirect: this.#options.disableRedirects || isLocalChatEndpoint(this.#options.apiBase) ? 'manual' : 'follow' });
     if (!response.ok) {
       const body = await response.text(); let payload: unknown; try { payload = JSON.parse(body); } catch { payload = null; }
       throw new ChatTransportError(`HTTP ${response.status}: ${body.slice(0, 500)}`, { status: response.status, headers: response.headers, ...(object(payload) ? { payload } : {}) });
@@ -158,10 +178,14 @@ export class OpenAIChatProvider {
     return response;
   }
   chat(request: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> {
-    return this.#operate(controller => this.#chat(request, controller), signal);
+    return this.#operate(controller => this.#select(request, undefined, controller), signal);
+  }
+  #requestTimeout(): number {
+    const value = Number(process.env.NANOBOT_OPENAI_COMPAT_TIMEOUT_S);
+    return this.#options.requestTimeoutMs ?? (Number.isFinite(value) && value > 0 ? value * 1000 : 120_000);
   }
   async #chat(request: ChatRequest, controller: AbortController): Promise<ChatResponse> {
-    const timeout = this.#options.requestTimeoutMs ?? (() => { const value = Number(process.env.NANOBOT_OPENAI_COMPAT_TIMEOUT_S); return Number.isFinite(value) && value > 0 ? value * 1000 : 120_000; })();
+    const timeout = this.#requestTimeout();
     const response = await this.#step(this.#request(request, false, controller.signal), controller, timeout), payload: unknown = await this.#step(response.json(), controller, timeout);
     if (!object(payload)) throw new TypeError('Chat response must be an object');
     const choices = Array.isArray(payload.choices) ? payload.choices.filter(object) : [], first = choices[0], message = first && object(first.message) ? first.message : {};
@@ -180,7 +204,53 @@ export class OpenAIChatProvider {
     return { content, reasoning_content: reason, finish_reason: finish, tool_calls: parseChatToolCalls(calls), usage: chatUsage(payload) };
   }
   chatStream(request: ChatRequest, callbacks: ChatCallbacks = {}, signal?: AbortSignal): Promise<ChatResponse> {
-    return this.#operate(controller => this.#stream(request, callbacks, controller), signal);
+    return this.#operate(controller => this.#select(request, callbacks, controller), signal);
+  }
+  async #select(request: ChatRequest, callbacks: ChatCallbacks | undefined, controller: AbortController): Promise<ChatResponse> {
+    const chat = () => callbacks ? this.#stream(request, callbacks, controller) : this.#chat(request, controller);
+    const options = this.#options.responses;
+    if (!options) return chat();
+    const model = this.#model(request), key = JSON.stringify([model.toLowerCase(), request.reasoning_effort?.toLowerCase() ?? '']);
+    const failure = this.#responsesFailures.get(key);
+    if (options.fallbackToChat && failure && failure.count >= 3 && (failure.probing || performance.now() - failure.at < 300_000)) return chat();
+    if (failure) failure.probing = true;
+    try {
+      const result = await this.#responses(request, model, options, callbacks, controller);
+      this.#responsesFailures.delete(key);
+      return result;
+    } catch (error) {
+      if (!options.fallbackToChat || !unsupportedResponses(error)) throw error;
+      if (this.#responsesFailures.size >= 128 && !this.#responsesFailures.has(key)) this.#responsesFailures.delete(this.#responsesFailures.keys().next().value!);
+      this.#responsesFailures.set(key, { count: (this.#responsesFailures.get(key)?.count ?? 0) + 1, at: performance.now(), probing: false });
+      const result = await chat();
+      return { ...result, request_count: (result.request_count ?? 1) + 1 };
+    } finally {
+      if (failure) failure.probing = false;
+    }
+  }
+  async #responses(request: ChatRequest, model: string, options: NonNullable<ChatProviderOptions['responses']>, callbacks: ChatCallbacks | undefined, controller: AbortController): Promise<ChatResponse> {
+    const timeout = callbacks ? this.#options.idleTimeoutMs ?? resolveChatIdleTimeoutMs() : this.#requestTimeout();
+    const prepared = responsesBody(request, messagesForWire(request.messages), model, { ...options, temperature: this.#temperature(model, request.reasoning_effort) });
+    const body = mergeBody(prepared, this.#options.extraBody ?? {});
+    body.stream = Boolean(callbacks);
+    const response = await this.#step(this.#post('responses', body, controller.signal), controller, timeout);
+    if (!callbacks) {
+      const payload: unknown = await this.#step(response.json(), controller, timeout);
+      if (!object(payload)) throw new TypeError('Responses API response must be an object');
+      return parseResponses(payload);
+    }
+    if (!response.body) throw new ChatTransportError('Responses stream has no body', { kind: 'connection' });
+    const iterator = sseJson(response.body, true);
+    async function* events(next: () => Promise<IteratorResult<ConfigObject>>) {
+      while (true) { const result = await next(); if (result.done) return; yield result.value; }
+    }
+    try {
+      return await consumeResponses(events(() => this.#step(iterator.next(), controller, timeout)), {
+        content: text => this.#emit(callbacks.onContentDelta, text, controller),
+        reasoning: text => this.#emit(callbacks.onThinkingDelta, text, controller),
+        tool: delta => this.#emit(callbacks.onToolCallDelta, delta, controller),
+      });
+    } finally { await iterator.return(undefined); }
   }
   async #stream(request: ChatRequest, callbacks: ChatCallbacks, controller: AbortController): Promise<ChatResponse> {
     const idle = this.#options.idleTimeoutMs ?? resolveChatIdleTimeoutMs();
@@ -215,11 +285,12 @@ export class OpenAIChatProvider {
     return { content: content || null, reasoning_content: reasoning || null, finish_reason: finish, tool_calls: tools.finish(), usage };
   }
 }
-async function* sseJson(body: ReadableStream<Uint8Array>): AsyncGenerator<ConfigObject> {
+async function* sseJson(body: ReadableStream<Uint8Array>, responses = false): AsyncGenerator<ConfigObject> {
   const reader = body.getReader(), decoder = new TextDecoder(); let buffer = '', lines: string[] = [];
   try {
     while (true) {
       const { value, done } = await reader.read(); buffer += decoder.decode(value, { stream: !done });
+      if (done && responses && (buffer.length || lines.length)) buffer += '\n\n';
       let newline: number;
       while ((newline = buffer.search(/[\r\n]/)) >= 0) {
         if (buffer[newline] === '\r' && newline === buffer.length - 1 && !done) break;
@@ -227,8 +298,11 @@ async function* sseJson(body: ReadableStream<Uint8Array>): AsyncGenerator<Config
         if (line.startsWith('data:')) lines.push(line.slice(5).replace(/^ /, ''));
         if (line !== '' || !lines.length) continue;
         const data = lines.join('\n'); lines = [];
-        if (data === '[DONE]') return;
-        const parsed: unknown = JSON.parse(data); if (!object(parsed)) throw new TypeError('SSE payload must be an object');
+        if (data === '[DONE]') { if (responses) continue; return; }
+        let parsed: unknown;
+        try { parsed = JSON.parse(data); } catch (error) { if (responses) continue; throw error; }
+        if (!object(parsed)) { if (responses) continue; throw new TypeError('SSE payload must be an object'); }
+        if (responses) { yield parsed; continue; }
         const error = parsed.error;
         // The SDK checks Python truthiness, so empty dicts/lists are not errors.
         const hasError = Array.isArray(error) ? error.length > 0 : object(error) ? Object.keys(error).length > 0 : Boolean(error);

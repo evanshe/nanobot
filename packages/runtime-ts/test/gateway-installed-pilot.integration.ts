@@ -74,7 +74,35 @@ test('public installed production Chrome and TUI share one execution, recover di
   const installation = join(directory, 'installation'), source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
   for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
   let calls = 0, release: (() => void) | undefined;
-  const provider = createServer((request, response) => { void (async () => { let body = ''; for await (const bytes of request) body += bytes; const parsed = JSON.parse(body); assert.match(JSON.stringify(parsed.messages), /synthetic public browser input/); assert.equal(request.headers.authorization, 'Bearer SYNTHETIC_PUBLIC_KEY'); calls++; response.writeHead(200, { 'Content-Type': 'text/event-stream' }); response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'synthetic public shared ans' }, finish_reason: null }] })}\n\n`); const keepalive = setInterval(() => response.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: null }] }) + '\n\n'), 500); response.once('close', () => clearInterval(keepalive)); const end = () => { clearInterval(keepalive); return response.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'wer' }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\ndata: [DONE]\n\n`); }; if (calls === 1) release = end; else end(); })().catch(error => response.destroy(error)); });
+  const providerPaths: string[] = [];
+  const provider = createServer((request, response) => {
+    void (async () => {
+      let body = '';
+      for await (const bytes of request) body += bytes;
+      const parsed = JSON.parse(body), responses = request.url === '/v1/responses';
+      assert.match(JSON.stringify(responses ? parsed.input : parsed.messages), /synthetic public browser input/);
+      assert.equal(request.headers.authorization, 'Bearer SYNTHETIC_PUBLIC_KEY');
+      providerPaths.push(request.url!); calls++;
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const send = (event: ConfigObject) => response.write(`data: ${JSON.stringify(event)}\n\n`);
+      if (responses) {
+        assert.equal(parsed.store, false);
+        assert.equal(parsed.stream, true);
+        send({ type: 'response.output_text.delta', delta: 'synthetic public shared answer' });
+        send({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } });
+        return;
+      }
+      send({ choices: [{ index: 0, delta: { content: 'synthetic public shared ans' }, finish_reason: null }] });
+      const keepalive = setInterval(() => send({ choices: [{ index: 0, delta: {}, finish_reason: null }] }), 500);
+      response.once('close', () => clearInterval(keepalive));
+      release = () => {
+        clearInterval(keepalive);
+        send({ choices: [{ index: 0, delta: { content: 'wer' }, finish_reason: null }] });
+        send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+        response.end('data: [DONE]\n\n');
+      };
+    })().catch(error => response.destroy(error));
+  });
   provider.listen(0, '127.0.0.1'); await once(provider, 'listening'); t.after(() => { provider.closeAllConnections(); provider.close(); }); const address = provider.address(); assert.ok(address && typeof address !== 'string');
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, tools: { exec: { enable: true }, web: { enable: false } } }));
   const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${address.port}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [] }), { mode: 0o600 });
@@ -92,7 +120,26 @@ test('public installed production Chrome and TUI share one execution, recover di
   const browser = browserDriver({ url, secret, browserRoot: join(directory, 'browser') }); t.after(() => { if (browser.child.exitCode === null) process.kill(-browser.child.pid!, 'SIGTERM'); }); const attached = await browser.next(); assert.equal(attached.stage, 'attach-tui');
   const tui = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), { executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-first'), url, secret, version, chat: attached.chat, workspace: join(directory, 'pilot/workspace') }); t.after(() => tui.child.kill('SIGTERM')); assert.equal((await tui.next()).stage, 'tui-ready'); assert.equal(calls, 1);
   browser.child.stdin.write('{}\n'); assert.equal((await browser.next()).stage, 'disconnected'); release?.(); browser.child.stdin.write('{}\n'); assert.equal((await tui.next()).tui, true); await tui.done();
-  assert.equal((await browser.next()).stage, 'restart'); assert.equal(calls, 1); await stop(backend.child); backend = launch(join(installation, 'nanobot'), profile, directory, port); const restarted = await backend.ready;
+  assert.equal((await browser.next()).stage, 'restart'); assert.equal(calls, 1);
+  const editAuth = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
+  const beforeSettings = await (await fetch(url + '/api/settings', { headers: { Authorization: 'Bearer ' + editAuth.api_token } })).json();
+  const edit = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + editAuth.token);
+  await once(edit, 'open');
+  const editFrame = new Promise<ConfigObject>((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('installed protocol settings timed out')), 5000);
+    edit.on('message', bytes => {
+      const frame = JSON.parse(bytes.toString());
+      if (frame.request_id === 'installed:responses') { clearTimeout(timeout); resolve(frame); }
+    });
+  });
+  edit.send(JSON.stringify({ type: 'webui_request', request_id: 'installed:responses', action: 'settings.agent.update', payload: { api: { supported_apis: ['responses'], preferred_api: 'responses' } } }));
+  const updated = await editFrame;
+  assert.equal(updated.ok, true, JSON.stringify(updated.error));
+  assert.deepEqual((updated.result as ConfigObject).restart_required_sections, beforeSettings.restart_required_sections);
+  assert.deepEqual(((updated.result as ConfigObject).agent as ConfigObject).api, { supported_apis: ['responses'], preferred_api: 'responses' });
+  edit.terminate();
+  assert.equal(calls, 1);
+  await stop(backend.child); backend = launch(join(installation, 'nanobot'), profile, directory, port); const restarted = await backend.ready;
   assert.notEqual((restarted.terminal as ConfigObject).gatewayId, (ready.terminal as ConfigObject).gatewayId); assert.equal((await fetch(url + '/api/settings', { headers: { Authorization: 'Bearer ' + fresh.api_token } })).status, 401);
   browser.child.stdin.end('{}\n'); const browserResult = await browser.next(); assert.equal(browserResult.browser, true); await browser.done();
   const resume = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), { executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-resume'), url, secret, version, chat: attached.chat, workspace: join(directory, 'pilot/workspace') }); t.after(() => resume.child.kill('SIGTERM')); await resume.next(); assert.equal((await resume.next()).tui, true); await resume.done(); assert.equal(calls, 1);
@@ -105,6 +152,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   assert.equal((await fetch(String(connection.url) + '/api/remote-instances', { headers: { Authorization: 'Bearer ' + remoteBoot.api_token } })).status, 403);
   const remoteBrowser = browserDriver({ url: connection.url, secret: connection.secret, browserRoot: join(directory, 'remote-browser'), remote: true }); t.after(() => remoteBrowser.child.exitCode === null && process.kill(-remoteBrowser.child.pid!, 'SIGTERM')); const remoteResult = await remoteBrowser.next(); assert.equal(remoteResult.productionAssets, true); await remoteBrowser.done(); assert.equal(calls, 2);
   const remoteTui = driver(clientPython, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), { executable: join(clientInstallation, 'nanobot-tui'), root: join(directory, 'remote-tui'), url: connection.url, secret: connection.secret, version, chat: remoteResult.chat, workspace: join(directory, 'pilot/workspace') }); t.after(() => remoteTui.child.kill('SIGTERM')); await remoteTui.next(); assert.equal((await remoteTui.next()).tui, true); await remoteTui.done(); assert.equal(calls, 2);
+  assert.deepEqual(providerPaths, ['/v1/chat/completions', '/v1/responses']);
   remote.child.stdin.end('{}\n'); await remote.done(); await stop(backend.child);
   await rm(directory, { recursive: true, force: true });
   t.diagnostic('Real installed public production Chrome and compiled TUI, two clients/one execution, missed-stream recovery, real Node restart and old credential/identity rejection; real unprivileged synthetic SSH/profile/data proxy with local installed executable assets and both clients, remote credential-manager refusal, no internal WebUI bridge');
