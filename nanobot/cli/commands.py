@@ -301,12 +301,12 @@ def _print_enable_options(
     console.print(table)
 
 
-def _read_trigger_cli_message(message: str | None) -> str:
+def _read_trigger_cli_message(message: str | None, *, max_chars: int = -1) -> str:
     if message and message.strip():
         return message
     try:
         if not sys.stdin.isatty():
-            content = sys.stdin.read()
+            content = sys.stdin.read(max_chars if max_chars < 0 else max_chars + 1)
             if content.strip():
                 return content
     except Exception:
@@ -321,8 +321,20 @@ def trigger(
     message: str | None = typer.Argument(None, help="Message to deliver; stdin is used when omitted"),
     workspace: str | None = typer.Option(None, "--workspace", "-w", help="Workspace directory"),
     config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
+    pilot_profile: Path | None = typer.Option(None, "--pilot-profile", help="Canonical private pilot.json for TypeScript"),
 ):
     """Deliver a local trigger message to its bound chat session."""
+    if pilot_profile is not None:
+        if workspace is not None or config is not None:
+            raise typer.BadParameter("--pilot-profile cannot be combined with --config or --workspace")
+        from nanobot.cli.typescript_pilot import queue_private_pilot_trigger
+        try:
+            queue_private_pilot_trigger(pilot_profile, trigger_id, _read_trigger_cli_message(message, max_chars=64_000))
+        except ValueError as exc:
+            console.print(f"[red]Error: {exc}[/red]")
+            raise typer.Exit(1) from exc
+        return
+
     from nanobot.triggers.local_store import (
         LocalTriggerStore,
         TriggerDisabledError,

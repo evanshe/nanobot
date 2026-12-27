@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { WebSocket } from 'ws';
+import { RuntimeAdmission } from '../src/bus/admission.ts';
+import type { ConfigObject } from '../src/config/decoder.ts';
+import { AutomationStorage } from '../src/gateway/automation-storage.ts';
+import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
+import { enqueueLocalTrigger, GatewayLocalTriggers } from '../src/gateway/local-triggers.ts';
+import { startInternalWebUIBridge } from './gateway-webui-bridge.ts';
+
+async function until<T>(observe: () => T | undefined | Promise<T | undefined>, label: string): Promise<T> {
+  for (let attempt = 0; attempt < 400; attempt++) {
+    const result = await observe();
+    if (result !== undefined) return result;
+    await delay(20);
+  }
+  throw new Error(label);
+}
+
+test('private trigger queue retries a confirmed result publication and reconciles a crash without resending admitted input', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nanobot-trigger-audit-'));
+  let calls = 0, refusePublication = false;
+  const storage = new AutomationStorage(join(root, 'config'), join(root, 'work'), async path => {
+    if (refusePublication && path.includes('/local-triggers/runs/')) {
+      refusePublication = false;
+      throw new Error('synthetic terminal audit fault');
+    }
+  }, Date.now, true);
+  const queue = new GatewayLocalTriggers(storage, new RuntimeAdmission(), async (turn, signal) => {
+    signal.throwIfAborted();
+    calls++;
+    await turn.beforeSubmit?.();
+    refusePublication = true;
+    return 'known response';
+  }, async () => 'generation');
+  try {
+    const trigger = await queue.create('websocket:target', 'generation', ' Report ', 'creation', new AbortController().signal);
+    const completed = await enqueueLocalTrigger(storage, trigger.id, 'queued while offline');
+    const interrupted = await enqueueLocalTrigger(storage, trigger.id, 'previously admitted');
+    const audit = join(storage.triggerRoot, 'runs', interrupted.id + '.json');
+    await storage.write(audit, { ...await storage.readObject(audit), status: 'processing' });
+    const inbox = join(storage.triggerRoot, 'inbox');
+    queue.wake();
+    const row = await until(() => storage.triggerTransaction(async ([row]) => row.run_history.length === 2 ? row : undefined), 'queue did not settle');
+    assert.equal(calls, 1);
+    assert.deepEqual(row.run_history.map(run => [run.run_id, run.status]), [[completed.id, 'ok'], [interrupted.id, 'error']]);
+    assert.match(String(row.last_error), /interrupted/);
+    assert.deepEqual(await storage.files(inbox), []);
+    assert.equal((await storage.readObject(join(storage.triggerRoot, 'runs', completed.id + '.json')))?.response, 'known response');
+  } finally { await queue.close(); await storage.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('a real authenticated trigger command and private offline queue deliver once to their session after restart', { timeout: 35000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-trigger-live-'));
+  const source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
+  const target = { configRoot: join(directory, 'config'), stateRoot: join(directory, 'state'), workspaceRoot: join(directory, 'workspace') };
+  for (const path of Object.values(source)) await mkdir(path);
+  const inputs: string[] = [];
+  let released: (() => void) | undefined;
+  const provider = createServer(async (request, response) => {
+    try {
+      const chunks = [];
+      for await (const part of request) chunks.push(part);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const content = String((body.messages as ConfigObject[]).at(-1)?.content);
+      inputs.push(content);
+      if (content === 'Long ordinary turn') await new Promise<void>(resolve => { released = resolve; response.once('close', resolve); });
+      if (!response.destroyed) {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Observed ' + content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+      }
+    } catch { response.destroy(); }
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  assert.ok(address && typeof address !== 'string');
+  const launch = () => startIsolatedDevelopmentGateway({ enabled: true, localTriggerFixture: true, source, target, secret: 'synthetic',
+    providerBase: 'http://127.0.0.1:' + address.port + '/v1', version: '0.4.2', model: 'synthetic-model' });
+  let runtime: Awaited<ReturnType<typeof launch>> | undefined, bridge: Awaited<ReturnType<typeof startInternalWebUIBridge>> | undefined;
+  let socket: WebSocket | undefined, token: string;
+  const frames: ConfigObject[] = [], chat = 'private-trigger-fixture';
+  const files = new AutomationStorage(target.configRoot, target.workspaceRoot, async () => {}, Date.now, true);
+  const open = async () => {
+    runtime = await launch();
+    bridge = await startInternalWebUIBridge(runtime);
+    const boot = await fetch(bridge.url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic' } }).then(response => response.json());
+    token = boot.api_token;
+    socket = new WebSocket(boot.ws_url + '?token=' + encodeURIComponent(boot.token));
+    socket.on('message', bytes => frames.push(JSON.parse(bytes.toString())));
+    await once(socket, 'open');
+    socket.send(JSON.stringify({ type: 'attach', chat_id: chat }));
+  };
+  const send = (value: ConfigObject) => socket!.send(JSON.stringify(value));
+  const api = async (path: string) => {
+    const response = await fetch(runtime!.gateway.url + path, { headers: { Authorization: 'Bearer ' + token } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const readRows = async () => (await api('/api/webui/automations')).jobs as { id: string; state: ConfigObject }[];
+  try {
+    await open();
+    const commands = (await api('/api/commands')).commands as ConfigObject[];
+    assert.ok(commands.some(command => command.command === '/trigger'));
+    send({ type: 'message', chat_id: chat, turn_id: 'create-trigger', content: '/trigger Synthetic fixture', webui: true });
+    const created = await until(() => frames.find(frame => frame.event === 'message' && frame.turn_id === 'create-trigger'), 'missing trigger command result');
+    const id = String(created.text).match(/trg_[A-Z2-9]{8}/)?.[0];
+    assert.ok(id);
+    assert.equal(inputs.length, 0);
+
+    send({ type: 'message', chat_id: chat, turn_id: 'ordinary-busy', content: 'Long ordinary turn', webui: true });
+    await until(() => released, 'ordinary turn did not start');
+    const delivery = await enqueueLocalTrigger(files, id, '/stop');
+    await until(async () => (await readRows())[0]?.state.pending === true ? true : undefined, 'trigger did not wait in queue');
+    assert.deepEqual(inputs, ['Long ordinary turn']);
+    assert.equal((await files.readObject(join(files.triggerRoot, 'runs', delivery.id + '.json')))?.status, 'queued');
+    released?.();
+    await until(async () => (await readRows())[0]?.state.last_status === 'ok' ? true : undefined, 'queued turn did not finish');
+    assert.deepEqual(inputs, ['Long ordinary turn', '/stop']);
+    assert.ok(frames.some(frame => (frame.source as ConfigObject | undefined)?.kind === 'local_trigger' && frame.text === 'Observed /stop'));
+
+    socket?.terminate();
+    await bridge?.close();
+    await runtime?.close();
+    frames.length = 0;
+    const offline = await enqueueLocalTrigger(files, id, 'Offline synthetic delivery');
+    await mkdir(join(target.workspaceRoot, 'triggers', 'inbox'), { recursive: true });
+    const spoof = join(target.workspaceRoot, 'triggers', 'inbox', 'unowned.json');
+    await writeFile(spoof, JSON.stringify({ ...offline, content: 'UNOWNED WORKSPACE SPOOL' }));
+    await open();
+    await until(async () => (await readRows())[0]?.state.last_run_at_ms === offline.created_at_ms ? true : undefined, 'offline delivery did not finish');
+    assert.deepEqual(inputs, ['Long ordinary turn', '/stop', 'Offline synthetic delivery']);
+    assert.match(await readFile(spoof, 'utf8'), /UNOWNED WORKSPACE SPOOL/u);
+    const params = new URLSearchParams({ id, kind: 'local_trigger', run_at_ms: String(offline.created_at_ms) });
+    assert.deepEqual(await api('/api/webui/automations/result?' + params), { response: 'Observed Offline synthetic delivery' });
+  } finally {
+    released?.();
+    socket?.terminate();
+    await bridge?.close();
+    await runtime?.close();
+    await files.close();
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});

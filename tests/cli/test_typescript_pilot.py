@@ -153,3 +153,28 @@ def test_cron_grant_copies_metadata_without_arming_source_jobs(tmp_path: Path) -
         assert item["schedule"] == job["schedule"]
     assert (cron / "jobs.json").read_text() == original
     assert json.loads((cron / "action.jsonl").read_text()) == action
+
+
+def test_trigger_grant_preserves_disabled_metadata_and_excludes_copied_deliveries(tmp_path: Path) -> None:
+    source, services = fixture(tmp_path)
+    registry = json.loads(services.read_text())
+    services.write_text(json.dumps({**registry, "triggers": True}))
+    root = Path(source["workspaceRoot"]) / "triggers"
+    root.mkdir()
+    triggers = {"version": 1, "triggers": [{"id": "trg_ABCD2345", "name": "Copied trigger", "enabled": True, "sessionGeneration": "unowned"}]}
+    (root / "triggers.json").write_text(json.dumps(triggers))
+    for folder in ("inbox", "processing", "failed", "runs"):
+        (root / folder).mkdir()
+        (root / folder / "fixture.json").write_text("{}")
+    profile = create(tmp_path, source, services)
+    owner = json.loads(profile.read_text())
+    assert owner["services"]["triggers"] is True
+    assert "triggers" not in owner["external_owners_disabled"]
+    assert {"cron", "delivery", "channels", "write_recovery"}.issubset(owner["external_owners_disabled"])
+    private = profile.parent / "config" / "local-triggers"
+    assert json.loads((private / "triggers.json").read_text()) == {"version": 1, "triggers": [{"id": "trg_ABCD2345", "name": "Copied trigger", "enabled": False}]}
+    for folder in ("inbox", "processing", "failed"):
+        assert not (private / folder).exists()
+        assert (root / folder / "fixture.json").is_file()
+    assert (private / "runs" / "fixture.json").is_file()
+    assert json.loads((root / "triggers.json").read_text()) == triggers

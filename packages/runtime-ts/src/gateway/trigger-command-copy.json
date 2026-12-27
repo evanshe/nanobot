@@ -1,0 +1,62 @@
+{
+  "palette.trigger.description": {
+    "en": "Create a CLI trigger for this chat.",
+    "zh-CN": "创建绑定当前对话的 CLI 触发器",
+    "zh-TW": "建立繫結當前對話的 CLI 觸發器",
+    "fr": "Créez un déclencheur CLI pour cette discussion.",
+    "ja": "このチャット用の CLI トリガーを作成します。",
+    "ko": "이 채팅의 CLI 트리거를 만듭니다.",
+    "es": "Crea un activador CLI para este chat.",
+    "pt-BR": "Crie um gatilho CLI para esta conversa.",
+    "vi": "Tạo kích hoạt CLI cho trò chuyện này.",
+    "id": "Buat pemicu CLI untuk chat ini."
+  },
+  "trigger.command": {
+    "en": "Command:",
+    "zh-CN": "命令：",
+    "zh-TW": "指令：",
+    "fr": "Commande :",
+    "ja": "コマンド：",
+    "ko": "명령어:",
+    "es": "Comando:",
+    "pt-BR": "Comando:",
+    "vi": "Lệnh:",
+    "id": "Perintah:"
+  },
+  "trigger.created": {
+    "en": "Trigger created: {name}",
+    "zh-CN": "已创建触发器：{name}",
+    "zh-TW": "已建立觸發器：{name}",
+    "fr": "Déclencheur créé : {name}",
+    "ja": "トリガーを作成しました：{name}",
+    "ko": "트리거 생성됨: {name}",
+    "es": "Disparador creado: {name}",
+    "pt-BR": "Gatilho criado: {name}",
+    "vi": "Đã tạo trình kích hoạt: {name}",
+    "id": "Pemicu dibuat: {name}"
+  },
+  "trigger.id": {
+    "en": "ID: {id}",
+    "zh-CN": "ID: {id}",
+    "zh-TW": "ID: {id}",
+    "fr": "ID: {id}",
+    "ja": "ID: {id}",
+    "ko": "ID: {id}",
+    "es": "ID: {id}",
+    "pt-BR": "ID: {id}",
+    "vi": "ID: {id}",
+    "id": "ID: {id}"
+  },
+  "trigger.usage": {
+    "en": "Usage: /trigger <name>",
+    "zh-CN": "用法：/trigger <名称>",
+    "zh-TW": "用法：/trigger <名稱>",
+    "fr": "Utilisation : /trigger <nom>",
+    "ja": "使い方：/trigger <名前>",
+    "ko": "사용법: /trigger <이름>",
+    "es": "Uso: /trigger <nombre>",
+    "pt-BR": "Uso: /trigger <nome>",
+    "vi": "Cách dùng: /trigger <tên>",
+    "id": "Penggunaan: /trigger <nama>"
+  }
+}

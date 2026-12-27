@@ -14,6 +14,7 @@ import { GatewayReadError, websocketSessionKey } from './reads.ts';
 export type AutomationTurn = {
   key: string; generation?: string; id: string; kind: 'cron' | 'local_trigger';
   label: string; prompt: string; history: string;
+  beforeSubmit?: () => Promise<void>;
 };
 export type SubmitAutomation = (turn: AutomationTurn, signal: AbortSignal) => Promise<string>;
 type Claim = { run_id: string; job_id: string; session_key: string; started_at_ms: number; due_at_ms: number | null; schedule: ConfigObject };

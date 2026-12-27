@@ -37,6 +37,7 @@ class PilotServices(TypedDict):
     providerProxy: NotRequired[str]
     dream: NotRequired[bool]
     cron: NotRequired[bool]
+    triggers: NotRequired[bool]
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
@@ -45,7 +46,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy", "dream", "cron", "triggers"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -113,6 +114,10 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         if not isinstance(data["cron"], bool):
             raise ValueError("Cron authority must be an explicit boolean")
         result["cron"] = data["cron"]
+    if "triggers" in data:
+        if not isinstance(data["triggers"], bool):
+            raise ValueError("Local trigger authority must be an explicit boolean")
+        result["triggers"] = data["triggers"]
     return result
 
 
@@ -213,6 +218,29 @@ def _disable_copied_cron(root: Path) -> None:
             if row.get("action") in {"add", "update"}:
                 disable(row.get("params"))
         actions.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+
+
+
+def _isolate_copied_triggers(workspace: Path, config: Path) -> None:
+    root = workspace / "triggers"
+    if not root.is_dir():
+        return
+    private = config / "local-triggers"
+    root.rename(private)
+    for name in ("inbox", "processing", "failed"):
+        path = private / name
+        if path.is_dir():
+            shutil.rmtree(path)
+    records = private / "triggers.json"
+    if records.exists():
+        raw: dict[str, object] = json.loads(records.read_text())
+        rows = raw.get("triggers")
+        if isinstance(rows, list):
+            for row in cast(list[dict[str, object]], rows):
+                row["enabled"] = False
+                row.pop("sessionGeneration", None)
+                row.pop("session_generation", None)
+        _private_json(records, raw)
 
 
 
@@ -369,7 +397,9 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
         _private_json(temporary["configRoot"] / "config.json", projected)
         if services.get("cron"):
             _disable_copied_cron(temporary["configRoot"])
-        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["triggers", "delivery", "channels", "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"])]}
+        if services.get("triggers"):
+            _isolate_copied_triggers(temporary["workspaceRoot"], temporary["configRoot"])
+        manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["delivery", "channels", "tracing", "plugins", "mcp", "cli", "write_recovery", *([] if services.get("dream") else ["dream"]), *([] if services.get("cron") else ["cron"]), *([] if services.get("triggers") else ["triggers"])]}
         if projection_notes:
             manifest["projection_notes"] = projection_notes
         _private_json(staging / "pilot.json", manifest)

@@ -17,8 +17,8 @@ import { providerProxyFixture } from './provider-proxy-fixture.ts';
 import { awsEvent } from './provider-native-frames.ts';
 import type { ConfigObject } from '../src/config/decoder.ts';
 const checkout = fileURLToPath(new URL('../../../', import.meta.url));
-async function command(executable: string, args: string[], environment?: NodeJS.ProcessEnv): Promise<string> {
-  const child = spawn(executable, args, { cwd: checkout, env: environment }); let output = '', errors = '';
+async function command(executable: string, args: string[], environment?: NodeJS.ProcessEnv, stdin?: string): Promise<string> {
+  const child = spawn(executable, args, { cwd: checkout, env: environment }); if (stdin !== undefined) child.stdin.end(stdin); let output = '', errors = '';
   child.stdout.on('data', bytes => { output += bytes; }); child.stderr.on('data', bytes => { errors += bytes; }); const [status] = await once(child, 'close'); assert.equal(status, 0, output + errors); return output;
 }
 function launch(entry: string, profile: string, directory: string, port?: number): { child: ChildProcessWithoutNullStreams; ready: Promise<ConfigObject>; diagnostics(): string } {
@@ -77,7 +77,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-stage5-public-'));
   const installation = join(directory, 'installation'), source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
   for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
-  let calls = 0, dreamCalls = 0, cronCalls = 0, release: (() => void) | undefined;
+  let calls = 0, dreamCalls = 0, cronCalls = 0, triggerCalls = 0, release: (() => void) | undefined;
   const providerPaths: string[] = [], oauthFixture = new OAuthFixture(), codexWires: ConfigObject[] = [];
   const codexSockets = new WebSocketServer({ noServer: true });
   t.after(() => { for (const peer of codexSockets.clients) peer.terminate(); codexSockets.close(); });
@@ -103,6 +103,12 @@ test('public installed production Chrome and TUI share one execution, recover di
       const content = String(last?.content ?? '');
       const creatingCron = content.includes('Create an installed synthetic reminder');
       const runningCron = content.includes('The scheduled time has arrived.') && content.includes('Installed synthetic task');
+      if (content.includes('Installed local delivery from stdin')) {
+        triggerCalls++;
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Installed local trigger result' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+        return;
+      }
       if (creatingCron || runningCron || last?.tool_call_id === 'publiccron1') {
         if (creatingCron) assert.match(content, /Automations creation interface/u);
         if (runningCron) cronCalls++;
@@ -169,7 +175,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   const proxy = await providerProxyFixture(oauthFixture.origin);
   t.after(() => proxy.close());
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, tools: { exec: { enable: true }, web: { enable: false } } }));
-  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], dream: true, cron: true, providerProxy: proxy.url, oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
+  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], dream: true, cron: true, triggers: true, providerProxy: proxy.url, oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
   await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
   const python = join(installation, 'python-env/bin/python'), profile = join(directory, 'pilot/pilot.json');
   await command(python, ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', join(directory, 'pilot'), '--services', services, '--model', 'synthetic-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
@@ -395,6 +401,48 @@ test('public installed production Chrome and TUI share one execution, recover di
   assert.equal((await cronTui.next()).tui, true);
   await cronTui.done();
   assert.equal(cronCalls, 1);
+
+  const createTrigger = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), {
+    executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-trigger-create'), url, secret, version,
+    chat: cronResult.chat, workspace, trigger: true,
+  });
+  t.after(() => createTrigger.child.kill('SIGTERM'));
+  const trigger = await createTrigger.next();
+  assert.match(String(trigger.triggerId), /^trg_[A-Z2-9]{8}$/u);
+  assert.equal((await createTrigger.next()).tui, true);
+  await createTrigger.done();
+  await stop(backend.child);
+  const queued = await command(join(installation, 'nanobot'), ['trigger', '--pilot-profile', profile, String(trigger.triggerId)], { HOME: directory, PATH: '', LANG: 'C.UTF-8' }, 'Installed local delivery from stdin');
+  assert.match(queued, /Queued trg_[A-Z2-9]{8} \(tdl_[a-f0-9]{24}\)/u);
+  assert.equal(triggerCalls, 0);
+  backend = launch(join(installation, 'nanobot'), profile, directory, port);
+  await backend.ready;
+  const triggerAuth = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
+  const triggerHeaders = { Authorization: 'Bearer ' + triggerAuth.api_token };
+  const triggerDeadline = Date.now() + 12000;
+  let triggerRow: ConfigObject | undefined;
+  while (!triggerRow) {
+    const payload = await (await fetch(url + '/api/webui/automations', { headers: triggerHeaders })).json();
+    triggerRow = (payload.jobs as ConfigObject[]).find(job => job.id === trigger.triggerId && (job.state as ConfigObject).last_status === 'ok');
+    assert.ok(Date.now() < triggerDeadline, 'Installed trigger did not finish');
+    if (!triggerRow) await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.ok(String((triggerRow.trigger as ConfigObject).command).includes('--pilot-profile'));
+  const triggerQuery = new URLSearchParams({ id: String(triggerRow.id), kind: 'local_trigger', run_at_ms: String((triggerRow.state as ConfigObject).last_run_at_ms) });
+  assert.deepEqual(await (await fetch(url + '/api/webui/automations/result?' + triggerQuery, { headers: triggerHeaders })).json(), { response: 'Installed local trigger result' });
+  const triggerTui = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), {
+    executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-trigger-result'), url, secret, version,
+    chat: cronResult.chat, workspace, expected: 'Installed local trigger result',
+  });
+  t.after(() => triggerTui.child.kill('SIGTERM'));
+  assert.equal((await triggerTui.next()).stage, 'tui-ready');
+  assert.equal((await triggerTui.next()).tui, true);
+  await triggerTui.done();
+  const triggerBrowser = browserDriver({ url, secret, browserRoot: join(directory, 'trigger-browser'), triggerSettings: true });
+  t.after(() => triggerBrowser.child.exitCode === null && process.kill(-triggerBrowser.child.pid!, 'SIGTERM'));
+  assert.deepEqual(await triggerBrowser.next(), { triggerListed: true, cliDelivery: true });
+  await triggerBrowser.done();
+  assert.equal(triggerCalls, 1);
   await stop(backend.child);
   await rm(directory, { recursive: true, force: true });
   t.diagnostic('Real installed public production Chrome and compiled TUI, two clients/one execution, missed-stream recovery, real Node restart and old credential/identity rejection; real unprivileged synthetic SSH/profile/data proxy with local installed executable assets and both clients, remote credential-manager refusal, no internal WebUI bridge');

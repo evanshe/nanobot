@@ -166,5 +166,17 @@
     "pt-BR": "Pare a tarefa ativa nesta conversa.",
     "vi": "Dừng tác vụ đang chạy trong trò chuyện này.",
     "id": "Hentikan tugas aktif di chat ini."
+  },
+  "palette.trigger.description": {
+    "en": "Create a CLI trigger for this chat.",
+    "zh-CN": "创建绑定当前对话的 CLI 触发器",
+    "zh-TW": "建立繫結當前對話的 CLI 觸發器",
+    "fr": "Créez un déclencheur CLI pour cette discussion.",
+    "ja": "このチャット用の CLI トリガーを作成します。",
+    "ko": "이 채팅의 CLI 트리거를 만듭니다.",
+    "es": "Crea un activador CLI para este chat.",
+    "pt-BR": "Crie um gatilho CLI para esta conversa.",
+    "vi": "Tạo kích hoạt CLI cho trò chuyện này.",
+    "id": "Buat pemicu CLI untuk chat ini."
   }
 }

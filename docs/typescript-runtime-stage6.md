@@ -79,3 +79,17 @@ An isolated installed profile grants scheduled automations with `"cron": true` i
 Each run holds a private claim and belongs to the bound WebUI conversation and its session generation. The scheduler waits for a busy chat and allows one run of each job at a time. It records success only after the model turn and the public conversation history finish. The session shows the automation source with the normal answer, and run history and the result reader correlate the audit to that session. Session stop cancels the active turn. An interrupted claim with no confirmed outcome appears as an error after restart without rerunning the model. A confirmed result is reconciled into history after a partial publication. The same manual request identifier cannot run the same job twice after restart.
 
 Focused tests use real WebSocket and loopback model requests, the Python schedule and automation contracts, private restart fixtures and the same-version installed browser and TUI. This grant covers session delivery inside the pilot. External channel delivery, Heartbeat and general task write recovery remain outside the pilot scope.
+
+### Local triggers
+
+An installed profile can separately grant `"triggers": true`. Copied trigger definitions start disabled and retain their previous result history. Queued, processing and failed deliveries from the source are excluded. The live trigger definitions and queue sit under the target's private configuration root. Ordinary workspace tools cannot submit events by writing files there or by creating a workspace queue.
+
+Run `/trigger <name>` from the target WebUI or TUI conversation. The reply and the WebUI Automations entry provide the local command with the owning profile path.
+
+```sh
+nanobot trigger --pilot-profile /path/to/pilot/pilot.json trg_ABCD2345 "Local report"
+```
+
+The installed CLI accepts a message argument or stdin and can queue while the gateway is offline. It opens only the granted profile and shares the trigger queue lock with its gateway. The actual model turn starts when the original conversation generation is available and idle. Pending input survives a restart before model admission. Once a delivery reaches the model, an unconfirmed restart records an interrupted outcome without replaying the delivery. The run audit is updated after the bound conversation commits its result. Triggers do not expose a network ingress.
+
+The local fixture checks FIFO ownership, literal slash input, authenticated creation, delayed delivery, blocked workspace spools, restart and audit recovery. The installed fixture creates a trigger in the compiled TUI, queues through the installed CLI while the gateway is stopped, reopens the listener and reads the committed answer in the TUI and the task in the production browser.

@@ -1,3 +1,5 @@
+import { prepareTriggerCommand } from './trigger-command.ts';
+import type { GatewayAutomations } from './automations.ts';
 import { rejectDeferredMessage } from './message-capabilities.ts';
 import { referenceNonImageAttachments } from '../agent/media.ts';
 import { canonicalDisplayFacts } from './history-backfill.ts';
@@ -60,7 +62,7 @@ export class GatewayChat {
   readonly #resetControllers = new Map<string, AbortController>(); readonly #sessionCommands?: GatewaySessionCommands;
   readonly #priority = new Map<string, { chat: string; peer: ChatPeer; controller: AbortController; task?: Promise<void> }>();
   readonly #pairingCommands?: GatewayPairingCommands; readonly #statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; readonly #helpCommands?: GatewayHelpCommands; readonly #sessionAccess?: GatewaySessionAccess; readonly #modelCommands?: GatewayModelCommands; readonly #loop: AgentLoop; readonly #state: SessionState; readonly #bus: MessageBus<AgentRuntime>;
-  readonly #dream?: Dream; readonly #automationChat: boolean;
+  readonly #dream?: Dream; readonly #automationChat: boolean; readonly #localTriggers?: () => GatewayAutomations;
   readonly #dreamNotifications = new Map<string, { chat: string; controller: AbortController }>();
   readonly #operations = new Set<Promise<void>>(); readonly #detachPendingWork: () => void;
   readonly #retired = new WeakSet<ChatPeer>(); readonly #connections = new Set<ChatPeer>(); readonly #subscribers = new Map<string, Set<ChatPeer>>();
@@ -71,8 +73,8 @@ export class GatewayChat {
   readonly #webuiDefaultRestriction?: () => Promise<boolean>; readonly #workspaceDefaults?: WorkspaceDefaults; readonly #draftScopes = new Map<string, ConfigObject | undefined>();
   readonly #barriers = new Map<string, () => void>(); readonly #detachModelEvents: () => void;
   #closed = false;
-  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { dream?: Dream; automationChat?: boolean; pairingCommands?: GatewayPairingCommands; webuiDefaultRestriction?: () => Promise<boolean>; localAttachments?: GatewayLocalAttachments; sessionCommands?: GatewaySessionCommands; statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; helpCommands?: GatewayHelpCommands; sessionAccess?: GatewaySessionAccess; modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
-    this.#dream = options.dream; this.#automationChat = options.automationChat === true; this.#pairingCommands = options.pairingCommands; this.#localAttachments = options.localAttachments; this.#sessionCommands = options.sessionCommands; this.#statusCommands = options.statusCommands; this.#helpCommands = options.helpCommands; this.#sessionAccess = options.sessionAccess; this.#modelCommands = options.modelCommands; this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
+  constructor(loop: AgentLoop, state: SessionState, bus: MessageBus<AgentRuntime>, options: { dream?: Dream; automationChat?: boolean; localTriggers?: () => GatewayAutomations; pairingCommands?: GatewayPairingCommands; webuiDefaultRestriction?: () => Promise<boolean>; localAttachments?: GatewayLocalAttachments; sessionCommands?: GatewaySessionCommands; statusCommands?: Pick<GatewayStatusCommands, 'prepare'>; helpCommands?: GatewayHelpCommands; sessionAccess?: GatewaySessionAccess; modelCommands?: GatewayModelCommands; streaming?: boolean; uploads?: GatewayAttachments; media?: GatewayMedia; workspaceDefaults?: WorkspaceDefaults } = {}) {
+    this.#dream = options.dream; this.#automationChat = options.automationChat === true; this.#localTriggers = options.localTriggers; this.#pairingCommands = options.pairingCommands; this.#localAttachments = options.localAttachments; this.#sessionCommands = options.sessionCommands; this.#statusCommands = options.statusCommands; this.#helpCommands = options.helpCommands; this.#sessionAccess = options.sessionAccess; this.#modelCommands = options.modelCommands; this.#loop = loop; this.#state = state; this.#bus = bus; this.#streaming = options.streaming === true; this.#uploads = options.uploads; this.#media = options.media; if (Boolean(this.#uploads) !== Boolean(this.#media)) throw new TypeError('chat media requires both upload and media owners');
     this.#webuiDefaultRestriction = options.webuiDefaultRestriction; this.#workspaceDefaults = options.workspaceDefaults ? { ...options.workspaceDefaults, environment: { ...options.workspaceDefaults.environment } } : undefined;
     this.#detachPendingWork = bus.admission.registerPendingWork(() => this.#operations.size > 0);
     // This dedicated bus has one channel adapter; temporary streams share its outbound projection.
@@ -292,6 +294,7 @@ export class GatewayChat {
     }
     if (this.#inputs.get(chat)?.some(entry => entry.turn === turn) || this.#compacts.get(chat)?.some(entry => entry.turn === turn) || this.#priority.has(`${chat}\0${turn}`) || this.#activeTurns.get(chat) === turn) throw new GatewayReadError(409, 'turn_id is already being admitted');
     let command: GatewayCommandRequest | InvalidMediaCommand | null = gatewayCommandRequest(value.content);
+    if (command?.kind === 'trigger' && (!this.#localTriggers || !authenticatedWebui || attachments.length)) throw new GatewayReadError(501, 'Local trigger command is outside the available scope');
     if (command?.kind === 'dream' && (!this.#dream || attachments.length)) throw new GatewayReadError(501, 'Dream command is outside the available scope');
     if (command && attachments.length && command.kind !== 'status' && !(this.#active.has(chat) && (command.kind === 'help' || command.kind === 'model' || command.kind === 'pairing'))) {
       const header = await this.#state.readHeader(key), scope = await this.#workspaceScope(header ? header.metadata.workspace_scope : requestedScope?.metadata() ?? this.#draftScopes.get(chat), authenticatedWebui);
@@ -453,19 +456,24 @@ export class GatewayChat {
     const mentions = presentation.sessionMentions === null ? [] : await this.#sessionAccess!.normalizeMentions(presentation.sessionMentions, key, signal);
     if (command.kind === 'dream' && scope?.projectPath !== this.#workspaceDefaults?.defaultWorkspace) throw new GatewayReadError(403, 'Dream is scoped to the default pilot workspace');
     let prepared = command.kind === 'dream' ? await prepareDreamCommand(this.#dream!, command.name, command.args, locale, signal)
+      : command.kind === 'trigger' ? null
       : command.kind === 'invalid' ? this.#helpCommands!.invalid(command.command, command.acceptsArguments, locale)
       : command.kind === 'model' ? await this.#modelCommands!.prepare(existing?.metadata ?? {}, command.args, locale)
       : await this.#helpCommands!.prepare(locale);
     signal.throwIfAborted();
     if (this.#closed) throw new GatewayReadError(503, 'gateway chat is closing');
     const initial: ConfigObject = { ...(hidden ? { _webui_preset_draft: true, webui: true } : {}), ...(scope ? { workspace_scope: scope.metadata() } : {}) }, session = existing ?? await this.#state.getWithInitialMetadata(key, initial, signal); if (scope) session.metadata.workspace_scope = scope.metadata(); if (!hidden) delete session.metadata._webui_preset_draft;
+    if (command.kind === 'trigger') {
+      if (command.args.trim()) await this.#state.prepareInput(session);
+      prepared = await prepareTriggerCommand(this.#localTriggers!(), key, session.generation, turn, command.args, locale, signal);
+    }
     const input = attachments.length ? await this.#prepareChatInput(peer, chat, key, turn, content, attachments, signal, requestedScope, presentation, !hidden) : null;
     if (input) session.metadata = input.session.metadata;
     const normalized = new InboundMessage({ channel: 'websocket', chatId: chat, senderId: 'webui', content, media: input?.media.map(item => item.path) ?? [] }); await referenceNonImageAttachments(normalized);
     if (command.kind === 'model' && input) { const restored = gatewayCommandRequest(normalized.content); prepared = restored?.kind === 'model' ? await this.#modelCommands!.prepare(session.metadata, restored.args, locale) : this.#helpCommands!.invalid('/model', true, locale); }
     if (command.kind === 'pairing') { const restored = gatewayCommandRequest(normalized.content); prepared = restored?.kind === 'pairing' ? await this.#pairingCommands!.prepare(restored.args, locale, signal) : this.#helpCommands!.invalid('/pairing', true, locale); }
     if (this.#connections.has(peer)) this.attach(peer, chat);
-    const display = await commitCommandDisplay(this.#state, session, prepared, content, turn, signal, { recordExchange: !hidden, sessionMentions: mentions, inputRecorded: input !== null, canonicalContent: normalized.content, canonicalMedia: normalized.media }); this.#draftScopes.delete(chat);
+    const display = await commitCommandDisplay(this.#state, session, prepared!, content, turn, signal, { recordExchange: !hidden, sessionMentions: mentions, inputRecorded: input !== null, canonicalContent: normalized.content, canonicalMedia: normalized.media }); this.#draftScopes.delete(chat);
     if (signal.aborted || this.#closed) return;
     if (!existing) { if (hidden) this.#broadcast(chat, { event: 'session_updated', scope: 'metadata' }); else this.#sessionUpdated(chat, 'metadata'); }
     peer.send({ event: 'message_accepted', chat_id: chat, turn_id: turn, starts_turn: false, ...(input?.mediaUrls.length ? { media_urls: input.mediaUrls } : {}) });
@@ -579,6 +587,8 @@ export class GatewayChat {
     if (!header?.policy.persist || header.metadata._webui_preset_draft ||
         header.metadata.session_type !== undefined && header.metadata.session_type !== 'conversation' ||
         turn.generation !== undefined && turn.generation !== header.generation) throw new GatewayReadError(404, 'bound session is unavailable');
+    signal.throwIfAborted();
+    await turn.beforeSubmit?.();
     signal.throwIfAborted();
     const id = turn.id, source: ConfigObject = { kind: turn.kind, label: turn.label };
     const inputId = `user:${id}`;

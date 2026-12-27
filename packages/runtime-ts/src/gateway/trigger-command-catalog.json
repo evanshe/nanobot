@@ -1,0 +1,11 @@
+[
+  {
+    "command": "/trigger",
+    "title": "CLI trigger",
+    "description": "Create a CLI trigger for this chat.",
+    "icon": "zap",
+    "arg_hint": "<name>",
+    "lifecycle": "side_channel",
+    "accepts_args": true
+  }
+]

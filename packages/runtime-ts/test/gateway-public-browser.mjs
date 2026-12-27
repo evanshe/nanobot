@@ -41,6 +41,18 @@ try {
     await call('Page.reload'); await until(() => evaluate(`(${switcher})?.getAttribute('aria-checked') === 'true'`));
     assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
     console.log(JSON.stringify({ dreamToggle: true, restoredAfterReload: true, restartRequired: true }));
+  } else if (args.triggerSettings) {
+    await evaluate(`location.hash = '/settings?section=automations'`);
+    const tasks = `[...document.querySelectorAll('button')].find(node=>node.textContent.trim()==='Tasks')`;
+    await until(() => evaluate(`!!(${tasks})`));
+    await evaluate(`(${tasks}).click()`);
+    const row = `[...document.querySelectorAll('section[aria-label="Tasks"] button')].find(node=>node.textContent.includes('Installed local report'))`;
+    await until(() => evaluate(`!!(${row})`));
+    await evaluate(`(${row}).click()`);
+    await until(() => evaluate(`document.querySelector('[role="dialog"]')?.textContent.includes('Installed local report')`));
+    assert.equal(await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].some(node=>node.textContent.trim()==='Run now')`), false);
+    assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
+    console.log(JSON.stringify({ triggerListed: true, cliDelivery: true }));
   } else if (args.cronSettings) {
     await evaluate(`location.hash = '/settings?section=automations'`);
     const composer = `document.querySelector('[aria-label="Describe an automation"]')`;
