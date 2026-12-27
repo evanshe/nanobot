@@ -46,14 +46,21 @@ def wait_for(text):
 
 
 try:
-    wait_for("synthetic public shared ans")
-    print(json.dumps({"stage": "tui-ready"}), flush=True)
-    wait_for("synthetic public shared answer")
+    if args.get("dream"):
+        wait_for("Ready")
+        os.write(master, b"/dream\r")
+        wait_for("Dreaming...")
+        print(json.dumps({"stage": "tui-ready"}), flush=True)
+        wait_for("Dream completed")
+    else:
+        wait_for("synthetic public shared ans")
+        print(json.dumps({"stage": "tui-ready"}), flush=True)
+        wait_for("synthetic public shared answer")
     wait_for("Ready")
     os.write(master, b"\x04")
     child.wait(timeout=10)
     assert child.returncode == 0
-    print(json.dumps({"tui": True, "chat": args["chat"], "persistedPublicAnswer": True}), flush=True)
+    print(json.dumps({"tui": True, "chat": args["chat"], "persistedPublicAnswer": True, "dream": bool(args.get("dream"))}), flush=True)
 finally:
     if child.poll() is None:
         child.kill()

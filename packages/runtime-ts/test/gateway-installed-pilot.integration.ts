@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OAuthFixture } from './provider-oauth-fixture.ts';
+import { MemoryJournal } from '../src/agent/memory-journal.ts';
 import { providerProxyFixture } from './provider-proxy-fixture.ts';
 import { awsEvent } from './provider-native-frames.ts';
 import type { ConfigObject } from '../src/config/decoder.ts';
@@ -72,11 +73,11 @@ function browserDriver(input: ConfigObject) {
   return { child, async next(): Promise<ConfigObject> { const row = await iterator.next(); assert.equal(row.done, false, errors); return JSON.parse(row.value); }, async done() { const [status] = await exit; lines.close(); assert.equal(status, 0, errors); } };
 }
 
-test('public installed production Chrome and TUI share one execution, recover disconnect and process restart, and use installed local assets over real SSH', { timeout: 240000 }, async t => {
+test('public installed production Chrome and TUI share one execution, recover disconnect and process restart, and use installed local assets over real SSH', { timeout: 300000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-stage5-public-'));
   const installation = join(directory, 'installation'), source = { configRoot: join(directory, 'source-config'), stateRoot: join(directory, 'source-state'), workspaceRoot: join(directory, 'source-workspace') };
   for (const path of Object.values(source)) await mkdir(path, { mode: 0o700 });
-  let calls = 0, release: (() => void) | undefined;
+  let calls = 0, dreamCalls = 0, release: (() => void) | undefined;
   const providerPaths: string[] = [], oauthFixture = new OAuthFixture(), codexWires: ConfigObject[] = [];
   const codexSockets = new WebSocketServer({ noServer: true });
   t.after(() => { for (const peer of codexSockets.clients) peer.terminate(); codexSockets.close(); });
@@ -87,6 +88,17 @@ test('public installed production Chrome and TUI share one execution, recover di
       let body = '';
       for await (const bytes of request) body += bytes;
       const parsed = JSON.parse(body), anthropic = request.url === '/v1/messages', bedrock = request.url === '/v1/model/synthetic-model/converse-stream';
+      if (String(parsed.messages?.[0]?.content ?? '').includes('Conversation History')) {
+        dreamCalls++;
+        const tools = (parsed.messages as ConfigObject[]).filter(message => message.role === 'tool');
+        assert.ok(parsed.tools.some((candidate: { function: { name: string } }) => candidate.function.name === 'read_file'));
+        const action = !tools.length ? { name: 'read_file', args: { path: 'memory/history.jsonl', page: 1 } }
+          : tools.length === 1 ? { name: 'write_file', args: { path: 'USER.md', content: String(tools[0].content).includes('SYNTHETIC_SCHEDULED') ? 'synthetic scheduled Dream note' : 'synthetic manual Dream note' } } : null;
+        const delta = action ? { tool_calls: [{ index: 0, id: 'public-dream-' + dreamCalls, function: { name: action.name, arguments: JSON.stringify(action.args) } }] } : { content: 'synthetic Dream complete' };
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end('data: ' + JSON.stringify({ choices: [{ delta, finish_reason: action ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+        return;
+      }
       assert.match(JSON.stringify(parsed.messages), /synthetic public browser input/);
       assert.equal(anthropic ? request.headers['x-api-key'] : request.headers.authorization, anthropic ? 'SYNTHETIC_PUBLIC_KEY' : 'Bearer SYNTHETIC_PUBLIC_KEY');
       providerPaths.push(request.url!); calls++;
@@ -143,7 +155,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   const proxy = await providerProxyFixture(oauthFixture.origin);
   t.after(() => proxy.close());
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, tools: { exec: { enable: true }, web: { enable: false } } }));
-  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], providerProxy: proxy.url, oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
+  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], dream: true, providerProxy: proxy.url, oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
   await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
   const python = join(installation, 'python-env/bin/python'), profile = join(directory, 'pilot/pilot.json');
   await command(python, ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', join(directory, 'pilot'), '--services', services, '--model', 'synthetic-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
@@ -152,6 +164,7 @@ test('public installed production Chrome and TUI share one execution, recover di
   assert.equal(config.channels.websocket.enabled, true); assert.equal(config.channels.websocket.port, port);
   const bootstrap = await (await fetch(url + '/webui/bootstrap', { headers: { 'X-Nanobot-Auth': secret } })).json();
   assert.ok(bootstrap.terminal.webui.capabilities.includes('webui.provider-oauth.v1'));
+  assert.ok(bootstrap.terminal.webui.capabilities.includes('webui.dream.v1'));
   await assert.rejects(readFile(join(directory, 'pilot/config/auth/xai.json')), { code: 'ENOENT' });
   const forged = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + bootstrap.token + '&terminal_protocol=1&terminal_instance=wrong'); await assert.rejects(once(forged, 'open')); forged.on('error', () => {});
   const fresh = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json(), socket = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + fresh.token); const frames: ConfigObject[] = []; socket.on('message', bytes => frames.push(JSON.parse(bytes.toString()))); await once(socket, 'open');
@@ -217,7 +230,8 @@ test('public installed production Chrome and TUI share one execution, recover di
   const resume = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), { executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-resume'), url, secret, version, chat: attached.chat, workspace: join(directory, 'pilot/workspace') }); t.after(() => resume.child.kill('SIGTERM')); await resume.next(); assert.equal((await resume.next()).tui, true); await resume.done(); assert.equal(calls, 1);
   const clientInstallation = join(directory, 'client-installation'); await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', clientInstallation, '--node', process.execPath]);
   const clientPython = join(clientInstallation, 'python-env/bin/python');
-  await writeFile(join(installation, 'python/nanobot/web/dist/index.html'), 'REMOTE_EXECUTABLE_MUST_NOT_RUN');
+  const installedIndex = join(installation, 'python/nanobot/web/dist/index.html'), originalIndex = await readFile(installedIndex);
+  await writeFile(installedIndex, 'REMOTE_EXECUTABLE_MUST_NOT_RUN');
   const remote = driver(clientPython, fileURLToPath(new URL('./gateway-public-remote.py', import.meta.url)), { root: join(directory, 'remote-client'), port, secret }); t.after(() => remote.child.kill('SIGKILL')); const connection = await remote.next(); assert.equal(connection.stage, 'remote-ready');
   assert.equal(await (await fetch(String(connection.url) + '/')).text(), await readFile(join(clientInstallation, 'python/nanobot/web/dist/index.html'), 'utf8'));
   const remoteBoot = await (await fetch(String(connection.url) + '/webui/bootstrap', { headers: { 'X-Nanobot-Auth': String(connection.secret) } })).json(); assert.ok(remoteBoot.api_token);
@@ -265,7 +279,76 @@ test('public installed production Chrome and TUI share one execution, recover di
   const codexHistory = await (await fetch(String(connection.url) + '/api/sessions/' + encodeURIComponent('websocket:' + String(codexResult.chat)) + '/webui-thread', { headers: { Authorization: 'Bearer ' + remoteBoot.api_token } })).json();
   assert.match(JSON.stringify(codexHistory), /synthetic public shared answer/u);
   assert.doesNotMatch(JSON.stringify(codexHistory), /PRIVATE_SYNTHETIC_CODEX_STATE/u);
-  remote.child.stdin.end('{}\n'); await remote.done(); await stop(backend.child);
+  remote.child.stdin.end('{}\n'); await remote.done();
+  await writeFile(installedIndex, originalIndex);
+  const dreamBrowser = browserDriver({ url, secret, browserRoot: join(directory, 'dream-browser-settings'), dreamSettings: true });
+  t.after(() => dreamBrowser.child.exitCode === null && process.kill(-dreamBrowser.child.pid!, 'SIGTERM'));
+  assert.deepEqual(await dreamBrowser.next(), { dreamToggle: true, restoredAfterReload: true, restartRequired: true });
+  await dreamBrowser.done();
+  await stop(backend.child);
+
+  const workspace = join(directory, 'pilot/workspace'), stateRoot = join(directory, 'pilot/state');
+  const configPath = join(directory, 'pilot/config/config.json');
+  const draft = JSON.parse(await readFile(configPath, 'utf8'));
+  assert.equal(draft.agents.defaults.dream.enabled, true);
+  draft.agents.defaults.provider = 'openai';
+  draft.agents.defaults.model = 'synthetic-model';
+  draft.agents.defaults.modelPreset = null;
+  await writeFile(configPath, JSON.stringify(draft));
+  const notes = join(workspace, 'USER.md'), cursor = join(workspace, 'memory/.dream_cursor');
+  async function appendDreamInput(text: string) {
+    const journal = await MemoryJournal.open(workspace, { allowedRoot: workspace, stateDirectory: stateRoot });
+    try { await journal.append(text); } finally { await journal.close(); }
+  }
+  await appendDreamInput('SYNTHETIC_MANUAL pilot Dream history');
+  backend = launch(join(installation, 'nanobot'), profile, directory, port);
+  await backend.ready;
+  const dreamTui = driver(python, fileURLToPath(new URL('./gateway-public-tui.py', import.meta.url)), { executable: join(installation, 'nanobot-tui'), root: join(directory, 'tui-dream'), url, secret, version, chat: attached.chat, workspace, dream: true });
+  t.after(() => dreamTui.child.kill('SIGTERM'));
+  assert.equal((await dreamTui.next()).stage, 'tui-ready');
+  assert.equal((await dreamTui.next()).dream, true);
+  await dreamTui.done();
+  assert.equal(await readFile(notes, 'utf8'), 'synthetic manual Dream note');
+  assert.equal(await readFile(cursor, 'utf8'), '1');
+  assert.equal(dreamCalls, 3);
+  await stop(backend.child);
+
+  draft.agents.defaults.dream.cron = '* * * * * *';
+  await writeFile(configPath, JSON.stringify(draft));
+  await appendDreamInput('SYNTHETIC_SCHEDULED pilot Dream history');
+  backend = launch(join(installation, 'nanobot'), profile, directory, port);
+  await backend.ready;
+  const scheduledDeadline = Date.now() + 12000;
+  while ((await readFile(cursor, 'utf8')) !== '2') {
+    assert.ok(Date.now() < scheduledDeadline, 'installed Dream timer did not consume pending history');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.equal(await readFile(notes, 'utf8'), 'synthetic scheduled Dream note');
+  assert.equal(dreamCalls, 6);
+  const dreamAuth = await (await fetch(url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + secret } })).json();
+  const dreamPeer = new WebSocket(url.replace('http:', 'ws:') + '/ws?token=' + dreamAuth.token), dreamFrames: ConfigObject[] = [];
+  t.after(() => dreamPeer.terminate());
+  dreamPeer.on('message', bytes => dreamFrames.push(JSON.parse(bytes.toString())));
+  await once(dreamPeer, 'open');
+  const dreamThread = await (await fetch(url + '/api/sessions/' + encodeURIComponent('websocket:' + String(attached.chat)) + '/webui-thread', { headers: { Authorization: 'Bearer ' + dreamAuth.api_token } })).json();
+  assert.match(JSON.stringify(dreamThread), /Dreaming|Dream completed/u);
+  async function dreamCommand(command: string, id: string) {
+    dreamPeer.send(JSON.stringify({ type: 'message', content: command, chat_id: attached.chat, turn_id: id, webui: true }));
+    const deadline = Date.now() + 5000;
+    while (!dreamFrames.some(frame => frame.event === 'turn_end' && frame.turn_id === id)) {
+      assert.ok(Date.now() < deadline, JSON.stringify(dreamFrames));
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    return String(dreamFrames.find(frame => frame.event === 'message' && frame.turn_id === id)?.text);
+  }
+  const log = await dreamCommand('/dream-log', 'installed:dream-log');
+  assert.match(log, /synthetic scheduled Dream note/u);
+  const revision = /[a-f0-9]{64}/u.exec(log)?.[0];
+  assert.ok(revision);
+  assert.match(await dreamCommand('/dream-restore ' + revision, 'installed:dream-restore'), /Restored Dream memory/u);
+  assert.equal(await readFile(notes, 'utf8'), 'synthetic manual Dream note');
+  assert.equal(await readFile(cursor, 'utf8'), '2');
+  await stop(backend.child);
   await rm(directory, { recursive: true, force: true });
   t.diagnostic('Real installed public production Chrome and compiled TUI, two clients/one execution, missed-stream recovery, real Node restart and old credential/identity rejection; real unprivileged synthetic SSH/profile/data proxy with local installed executable assets and both clients, remote credential-manager refusal, no internal WebUI bridge');
 });

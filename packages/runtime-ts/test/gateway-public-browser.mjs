@@ -28,6 +28,20 @@ try {
   await call('Page.navigate', { url: args.url + '/#/?bootstrapSecret=' + encodeURIComponent(args.secret) });
   await until(() => incoming.some(frame => frame.event === 'ready'));
   await until(() => evaluate(`!!document.querySelector('[aria-label="Message input"]')`));
+  if (args.dreamSettings) {
+    await evaluate(`location.hash = '/settings?section=capabilities'`);
+    const switcher = `document.querySelector('button[role="switch"][aria-label="Memory consolidation"]')`;
+    await until(() => evaluate(`!!(${switcher}) && !(${switcher}).disabled`));
+    assert.equal(await evaluate(`(${switcher}).getAttribute('aria-checked')`), 'false');
+    await evaluate(`(${switcher}).click()`);
+    const request = await until(() => outgoing.find(frame => frame.action === 'settings.runtime_config.update' && frame.payload.values['agents.defaults.dream.enabled'] === true));
+    const saved = await until(() => incoming.find(frame => frame.request_id === request.request_id));
+    assert.equal(saved.ok, true, JSON.stringify(saved.error));
+    assert.equal(saved.result.requires_restart, true);
+    await call('Page.reload'); await until(() => evaluate(`(${switcher})?.getAttribute('aria-checked') === 'true'`));
+    assert.ok(assets.length && assets.every(url => url.startsWith(args.url + '/')));
+    console.log(JSON.stringify({ dreamToggle: true, restoredAfterReload: true, restartRequired: true }));
+  } else {
   assert.equal(await evaluate(`!!document.querySelector('[aria-label="Reasoning effort"]')`), false);
   await evaluate(`document.querySelector('[aria-label="Message input"]').focus()`);
   await call('Input.insertText', { text: 'synthetic public browser input' });
@@ -46,5 +60,6 @@ try {
   if (!args.remote) { console.log(JSON.stringify({ stage: 'restart', chat })); await iterator.next(); await until(() => incoming.filter(frame => frame.event === 'ready').length >= 3); await call('Page.reload'); await until(() => evaluate(`document.body.innerText.includes('synthetic public shared answer')`)); }
   assert.ok(assets.length); assert.ok(assets.every(url => url.startsWith(args.url + '/'))); assert.ok(responses.every(url => !/^https?:/.test(url) || url.startsWith(args.url + '/')));
   console.log(JSON.stringify({ browser: true, productionAssets: true, chat, missedStreamRecovered: !args.remote, reloaded: true, restarted: !args.remote, localAssets: assets.length, blockedExternalRequests: denied.length }));
+  }
 } catch (error) { if (diagnose) console.error(JSON.stringify(await diagnose().catch(() => ({})))); if (socket?.readyState === WebSocket.OPEN) { const id = 999999; socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: 'document.body.innerText', returnByValue: true } })); } console.error(error); process.exitCode = 1; }
 finally { socket?.close(); chromium.kill('SIGKILL'); lines.close(); }

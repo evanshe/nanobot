@@ -1,0 +1,38 @@
+[
+  {
+    "command": "/dream",
+    "title": "Run Dream",
+    "description": "Organize memory now.",
+    "icon": "sparkles",
+    "arg_hint": "",
+    "lifecycle": "side_channel",
+    "accepts_args": false
+  },
+  {
+    "command": "/dream-log",
+    "title": "Dream log",
+    "description": "View changes from the last Dream run.",
+    "icon": "book-open",
+    "arg_hint": "",
+    "lifecycle": "side_channel",
+    "accepts_args": true
+  },
+  {
+    "command": "/dream-restore",
+    "title": "Restore memory",
+    "description": "Restore a previous Dream memory snapshot.",
+    "icon": "undo-2",
+    "arg_hint": "",
+    "lifecycle": "side_channel",
+    "accepts_args": true
+  },
+  {
+    "command": "/dream-prompt",
+    "title": "Dream settings",
+    "description": "Set how Dream organizes this workspace's memory.",
+    "icon": "file-text",
+    "arg_hint": "[init]",
+    "lifecycle": "side_channel",
+    "accepts_args": true
+  }
+]

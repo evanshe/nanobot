@@ -6,6 +6,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { WebSocket } from 'ws';
+import { startInternalWebUIBridge } from './gateway-webui-bridge.ts';
 import { MemoryJournal } from '../src/agent/memory-journal.ts';
 import type { ConfigObject } from '../src/config/decoder.ts';
 import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
@@ -118,6 +120,36 @@ test('Dream reads its frozen paginated journal, drains concurrent runs and recov
       const rows = await ledger.read(transaction => transaction.all('SELECT DISTINCT source FROM llm_calls'));
       assert.deepEqual(rows.map(row => row.source), ['dream']);
     } finally { await ledger.close(); }
+    const bridge = await startInternalWebUIBridge(runtime!);
+    const bootstrap = await (await fetch(bridge.url + '/webui/bootstrap', { headers: { Authorization: 'Bearer ' + options.secret } })).json();
+    const peer = new WebSocket(bridge.url.replace('http:', 'ws:') + '/ws?token=' + bootstrap.token), frames: ConfigObject[] = [];
+    peer.on('message', data => frames.push(JSON.parse(data.toString())));
+    async function waitFor(accept: (frame: ConfigObject) => boolean) {
+      const finish = Date.now() + 5000;
+      while (true) {
+        const frame = frames.find(accept);
+        if (frame) return frame;
+        assert.ok(Date.now() < finish, JSON.stringify(frames));
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    }
+    try {
+      await once(peer, 'open');
+      peer.send(JSON.stringify({ type: 'new_chat' }));
+      const attached = await waitFor(frame => frame.event === 'attached');
+      peer.send(JSON.stringify({ type: 'message', chat_id: attached.chat_id, turn_id: 'dream:empty', content: '/dream', webui: true }));
+      const ack = await waitFor(frame => frame.turn_id === 'dream:empty' && frame.event === 'message');
+      assert.equal(ack.text, 'Dreaming...');
+      const notification = await waitFor(frame => String(frame.turn_id).startsWith('command-result:'));
+      assert.match(String(notification.text), /no conversation history/u);
+      const setting = { type: 'webui_request', request_id: 'dream:enable', action: 'settings.runtime_config.update', payload: { values: { 'agents.defaults.dream.enabled': true } } };
+      peer.send(JSON.stringify({ ...setting, request_id: 'dream:denied', payload: { values: { ...setting.payload.values, 'agents.defaults.langfuse_enabled': true } } }));
+      assert.equal((await waitFor(frame => frame.request_id === 'dream:denied')).ok, false);
+      peer.send(JSON.stringify(setting));
+      const saved = await waitFor(frame => frame.request_id === 'dream:enable');
+      assert.equal(saved.ok, true, JSON.stringify(saved.error));
+      assert.equal((saved.result as ConfigObject).requires_restart, true);
+    } finally { peer.terminate(); await bridge.close(); }
   } finally {
     release();
     await close();

@@ -47,6 +47,54 @@
     "vi": "Nén ngữ cảnh và tiếp tục trò chuyện.",
     "id": "Ringkas konteks dan lanjutkan chat."
   },
+  "palette.dream-log.description": {
+    "en": "View changes from the last Dream run.",
+    "zh-CN": "查看上次 Dream 整理的修改",
+    "zh-TW": "檢視上次 Dream 整理的修改",
+    "fr": "Consultez les modifications de la dernière exécution de Dream.",
+    "ja": "前回の Dream の変更を確認します。",
+    "ko": "지난 Dream 실행의 변경을 확인합니다.",
+    "es": "Consulta los cambios de la última ejecución de Dream.",
+    "pt-BR": "Veja as alterações da última execução do Dream.",
+    "vi": "Xem thay đổi từ lần chạy Dream gần nhất.",
+    "id": "Lihat perubahan dari eksekusi Dream terakhir."
+  },
+  "palette.dream-prompt.description": {
+    "en": "Set how Dream organizes this workspace's memory.",
+    "zh-CN": "设置 Dream 如何整理当前工作区记忆",
+    "zh-TW": "設定 Dream 如何整理當前工作區記憶",
+    "fr": "Définissez comment Dream organise la mémoire de cet espace.",
+    "ja": "このワークスペースのメモリーを Dream が整理する方法を設定します。",
+    "ko": "Dream이 이 작업 공간의 메모리를 정리하는 방법을 설정합니다.",
+    "es": "Define cómo organiza Dream la memoria de este espacio.",
+    "pt-BR": "Defina como Dream organiza a memória deste espaço.",
+    "vi": "Đặt cách Dream sắp xếp bộ nhớ vùng làm việc này.",
+    "id": "Atur cara Dream mengelola memori ruang kerja ini."
+  },
+  "palette.dream-restore.description": {
+    "en": "Restore a previous Dream memory snapshot.",
+    "zh-CN": "恢复到之前的 Dream 记忆快照",
+    "zh-TW": "恢復到之前的 Dream 記憶快照",
+    "fr": "Restaurez un instantané précédent de la mémoire Dream.",
+    "ja": "以前の Dream メモリースナップショットに戻します。",
+    "ko": "이전 Dream 메모리 스냅샷을 복원합니다.",
+    "es": "Restaura una instantánea anterior de memoria de Dream.",
+    "pt-BR": "Restaure um snapshot anterior da memória Dream.",
+    "vi": "Khôi phục ảnh chụp bộ nhớ Dream trước đó.",
+    "id": "Pulihkan snapshot memori Dream sebelumnya."
+  },
+  "palette.dream.description": {
+    "en": "Organize memory now.",
+    "zh-CN": "手动整理记忆",
+    "zh-TW": "手動整理記憶",
+    "fr": "Organisez la mémoire maintenant.",
+    "ja": "メモリーを今すぐ整理します。",
+    "ko": "메모리를 지금 정리합니다.",
+    "es": "Organiza la memoria ahora.",
+    "pt-BR": "Organize a memória agora.",
+    "vi": "Sắp xếp bộ nhớ ngay.",
+    "id": "Atur memori sekarang."
+  },
   "palette.help.description": {
     "en": "Show available slash commands.",
     "zh-CN": "查看可用的斜杠命令",
