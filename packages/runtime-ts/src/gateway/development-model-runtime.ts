@@ -8,6 +8,8 @@ import type { ChatCallbacks, ChatProviderOptions, ChatRequest, ChatResponse } fr
 import type { GatewayProviderOAuth } from './provider-oauth.ts';
 import { copilotHeaders, xaiHeaders } from './oauth-contract.ts';
 import type { OAuthName } from './oauth-contract.ts';
+import { mergeProviderUsage } from '../provider/values.ts';
+import type { ChatUsage } from '../provider/values.ts';
 import { OpenAIChatProvider } from '../provider/chat.ts';
 import type { Configuration } from '../config/index.ts';
 import type { ConfigObject } from '../config/decoder.ts';
@@ -69,6 +71,14 @@ export class DevelopmentModelRuntime {
       onThinkingDelta: (text, active) => { visible = true; return callbacks.onThinkingDelta?.(text, active); },
       onToolCallDelta: (delta, active) => { visible = true; return callbacks.onToolCallDelta?.(delta, active); },
     } : undefined;
+    let priorCount = 0, priorSuccesses = 0, priorUsage: ChatUsage | null = null;
+    const withPriorUsage = (response: ChatResponse, attempted: boolean): ChatResponse => {
+      if (!priorCount) return response;
+      const count = priorCount + (attempted ? response.request_count ?? 1 : 0);
+      const usage = mergeProviderUsage(priorUsage, response.usage);
+      const preparations = priorSuccesses + (response.successful_preparations ?? 0);
+      return { ...response, request_count: count, ...(preparations ? { successful_preparations: preparations } : {}), usage: usage ? { ...usage, request_count: count } : null };
+    };
     try {
       let previous: string | undefined;
       for (let attempt = 0; ; attempt++) {
@@ -86,16 +96,17 @@ export class DevelopmentModelRuntime {
         if (catalogApi) adapter.responses = catalogApi.api === 'responses' ? { fallbackToChat: catalogApi.fallbackToChat, reasoningReplay: 'encrypted' } : undefined;
         if (adapter.responses) adapter.responsesOwner = createHash('sha256').update(key + ':' + token.binding).digest('hex');
         const id = key + ':' + generation + ':' + createHash('sha256').update(JSON.stringify([token.access, token.refresh, adapter.responses])).digest('hex');
-        const response = await this.#invoke(id, adapter, request, wrapped, signal, lease);
-        if (attempt || visible || response.error_status_code !== 401) return attempt ? {
-          ...response, request_count: (response.request_count ?? 1) + 1,
-          usage: response.usage ? { ...response.usage, request_count: response.usage.request_count + 1 } : null,
-        } : response;
+        const input = provider === 'xai_grok' && priorCount > 1 ? { ...request, skipHostedSearchRecovery: true } : request;
+        const response = await this.#invoke(id, adapter, input, wrapped, signal, lease);
+        if (attempt || visible || response.error_status_code !== 401) return withPriorUsage(response, true);
+        priorCount = response.request_count ?? 1;
+        priorSuccesses = response.successful_preparations ?? 0;
+        priorUsage = response.usage;
         previous = token.access;
       }
     } catch (error) {
       signal?.throwIfAborted();
-      return chatFailure(error instanceof ChatTransportError ? error : new ChatTransportError('Provider account request failed.', { kind: 'oauth_auth_required', shouldRetry: false }));
+      return withPriorUsage(chatFailure(error instanceof ChatTransportError ? error : new ChatTransportError('Provider account request failed.', { kind: 'oauth_auth_required', shouldRetry: false })), false);
     }
   }
   resolve(config: Configuration, options: { usageSource?: 'user' | 'system'; metadata?: ConfigObject; hasMedia?: boolean; environment?: Readonly<Record<string, string | undefined>> } = {}): AgentRuntime {

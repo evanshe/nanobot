@@ -19,6 +19,7 @@ export class OAuthFixture {
   devicePolls = 0;
   exchangeCount = 0;
   interruptRefresh?: () => Promise<void>;
+  rejectNextModel?: OAuthName;
 
   async serve(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
     const url = new URL(request.url!, this.origin);
@@ -76,6 +77,11 @@ export class OAuthFixture {
       assert.match(auth, /^Bearer SYN_(?:ACCESS|COPILOT_LEASE)_/u);
       const parsed = JSON.parse(body);
       this.models.push({ provider, auth, body: parsed, path });
+      if (this.rejectNextModel === provider) {
+        this.rejectNextModel = undefined;
+        json({ error: { code: 'invalid_token', message: 'synthetic model credential rejected' } }, 401);
+        return true;
+      }
       if (provider === 'openai_codex') assert.equal(request.headers['chatgpt-account-id'], provider + '-account');
       if (provider === 'xai_grok') assert.equal(request.headers['x-xai-token-auth'], 'xai-grok-cli');
       response.writeHead(200, { 'content-type': 'text/event-stream' });

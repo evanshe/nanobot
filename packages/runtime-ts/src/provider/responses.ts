@@ -4,7 +4,7 @@ import type { ResponsesCapture } from './responses-state.ts';
 import type { ChatRequest, ChatResponse } from './chat.ts';
 import { ChatTransportError } from './errors.ts';
 import { chatUsage, parseChatToolCalls, replayChatArguments } from './values.ts';
-import type { ChatToolDelta } from './values.ts';
+import type { ChatToolDelta, ChatUsage } from './values.ts';
 
 const records = (value: Json | undefined): ConfigObject[] => Array.isArray(value) ? value.filter(object) : [];
 const string = (value: Json | undefined): string => typeof value === 'string' ? value : '';
@@ -167,10 +167,41 @@ function hostedSearchDelta(item: ConfigObject, event: ConfigObject): ChatToolDel
   };
 }
 
+function xaiSearchDelta(item: ConfigObject, event: ConfigObject): ChatToolDelta | undefined {
+  const customInput = event.type === 'response.custom_tool_call_input.done';
+  const xSearch = item.type === 'x_search_call';
+  const customEnd = item.type === 'custom_tool_call' && string(item.name).startsWith('x_');
+  if (!customInput && !(xSearch && event.type === 'response.output_item.added') &&
+      !(event.type === 'response.output_item.done' && (xSearch || customEnd))) return;
+  const id = string(item.id ?? item.call_id ?? event.item_id ?? event.call_id ?? event.id);
+  if (!id) return;
+  const phase = event.type === 'response.output_item.done' ? 'end' : 'start';
+  let args: Json | undefined = customInput ? event.input ?? event.arguments : xSearch ? item.action : item.input ?? item.arguments;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args) as Json; } catch { args = undefined; }
+  }
+  return {
+    kind: 'hosted_tool', phase, index: typeof event.output_index === 'number' ? event.output_index : 0,
+    call_id: id, name: 'x_search', arguments_delta: '', arguments: object(args) ? args : {},
+    result: phase === 'end' ? customEnd ? { name: item.name } : { status: string(item.status) || 'completed' } : null,
+  };
+}
+
+export class IncompleteXaiSearch extends ChatTransportError {
+  readonly usage: ChatUsage | null;
+  readonly emitted: boolean;
+  constructor(usage: ChatUsage | null, emitted: boolean) {
+    super('xAI ended the response before its hosted search completed.', { kind: 'incomplete_hosted_tool', shouldRetry: false });
+    this.usage = usage;
+    this.emitted = emitted;
+  }
+}
+
 type StreamCallbacks = { content(text: string): Promise<void>; reasoning(text: string): Promise<void>; tool(delta: ChatToolDelta): Promise<void> };
 
-export async function consumeResponses(events: AsyncIterable<ConfigObject>, callbacks: StreamCallbacks, capture?: ResponsesCapture): Promise<ChatResponse> {
+export async function consumeResponses(events: AsyncIterable<ConfigObject>, callbacks: StreamCallbacks, capture?: ResponsesCapture, xai = false): Promise<ChatResponse> {
   const toolItems = new Map<string, { item: ConfigObject; index: number; done: boolean }>();
+  const activeSearch = new Map<string, ChatToolDelta>();
   const ids = new Map<string, string>(), refusals = new Map<string, string>();
   let content = '', reasoning = '', refusalText = '', summaryKey = '';
   let refusal = false;
@@ -182,7 +213,12 @@ export async function consumeResponses(events: AsyncIterable<ConfigObject>, call
   for await (const event of events) {
     const item = object(event.item) ? event.item : {}, delta = string(event.delta);
     const id = string(event.call_id ?? item.call_id) || ids.get(string(event.item_id)) || '';
-    const hosted = hostedSearchDelta(item, event);
+    const xaiSearch = xai ? xaiSearchDelta(item, event) : undefined;
+    if (xaiSearch) {
+      if (xaiSearch.phase === 'start') activeSearch.set(xaiSearch.call_id, xaiSearch);
+      else activeSearch.delete(xaiSearch.call_id);
+    }
+    const hosted = xaiSearch ?? hostedSearchDelta(item, event);
     if (hosted) await callbacks.tool(hosted);
     switch (event.type) {
       case 'response.output_text.delta':
@@ -244,6 +280,10 @@ export async function consumeResponses(events: AsyncIterable<ConfigObject>, call
         if (terminalRefusal.startsWith(refusalText)) await appendText(terminalRefusal.slice(refusalText.length));
         if (!content && parsed.content) await appendText(parsed.content);
         if (!reasoning) await appendReasoning(parsed.reasoning_content ?? '');
+        if (activeSearch.size) {
+          for (const search of activeSearch.values()) await callbacks.tool({ ...search, phase: 'error', result: null, error: 'xAI ended the response before this hosted tool completed.' });
+          throw new IncompleteXaiSearch(parsed.usage, Boolean(content || reasoning));
+        }
         const tools = [...toolItems.values()].filter(value => value.done).map(value => toolRequest(value.item));
         return { ...parsed, content: content || null, reasoning_content: reasoning || null, finish_reason: refusal ? 'refusal' : parsed.finish_reason, tool_calls: parseChatToolCalls(tools) };
       }

@@ -9,6 +9,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { OpenAIChatProvider, openSessionStore } from '@nanobot/runtime';
 import type { ChatRequest, ConfigObject } from '@nanobot/runtime';
 import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
+import { GatewayUsageLedger } from '../src/gateway/usage-ledger.ts';
 import { startInternalWebUIBridge } from './gateway-webui-bridge.ts';
 
 const opaque = 'SYNTHETIC_ENCRYPTED_REASONING_ITEM';
@@ -64,7 +65,11 @@ test('Codex WebSocket continuations stay on an authenticated socket and partial 
         peer.send(JSON.stringify({ type: 'response.output_text.delta', delta: 'interrupted partial output' }), () => peer.terminate());
       } else if (serialized.includes('synthetic third') && request.previous_response_id && !evicted) {
         evicted = true;
+        peer.send(JSON.stringify({ type: 'response.created', response: { id: 'negotiation-only' } }));
         peer.send(JSON.stringify({ type: 'error', status: 400, error: { code: 'previous_response_not_found' } }));
+      } else if (serialized.includes('structured server failure')) {
+        peer.send(JSON.stringify({ type: 'response.created', response: { id: 'before-failure' } }));
+        peer.send(JSON.stringify({ type: 'response.failed', response: { error: { code: 'server_error', message: 'SYNTHETIC_PRIVATE_ERROR_DETAILS' } } }));
       } else {
         const content = serialized.includes('synthetic third') ? 'third result' : serialized.includes('synthetic second') ? 'second result' : 'first result';
         peer.send(JSON.stringify({ type: 'response.output_text.delta', delta: content }));
@@ -81,6 +86,7 @@ test('Codex WebSocket continuations stay on an authenticated socket and partial 
   const provider = new OpenAIChatProvider({ ...options, apiBase: base });
   const fallback = new OpenAIChatProvider({ ...options, apiBase: base + '/unsupported' });
   const firstInput: ChatRequest = { model, sessionKey: 'websocket:one', messages: initial, max_tokens: 80, contextWindowTokens: 2000 };
+  const directory = await mkdtemp(join(tmpdir(), 'nanobot-codex-retry-usage-')), ledger = await GatewayUsageLedger.open(join(directory, 'usage.sqlite3'));
   try {
     const first = await provider.chatStream(firstInput);
     assert.equal(first.content, 'first result');
@@ -94,8 +100,16 @@ test('Codex WebSocket continuations stay on an authenticated socket and partial 
     assert.deepEqual(requests[1].input, [{ role: 'user', content: [{ type: 'input_text', text: 'synthetic second' }] }]);
     assert.equal(handshakes, 1);
     const thirdMessages = [...messages, { role: 'assistant', content: second.content }, { role: 'user', content: 'synthetic third' }];
-    const third = await provider.chatStream({ ...firstInput, messages: thirdMessages, providerState: second.providerState });
+    const third = await ledger.model('openai_codex', provider).chatStream({ ...firstInput, messages: thirdMessages, providerState: second.providerState });
     assert.equal(third.content, 'third result');
+    assert.equal(third.request_count, 2);
+    assert.equal(third.usage?.request_count, 2);
+    const usage = await ledger.payload('UTC', true);
+    const [row] = usage.providers_30d as ConfigObject[];
+    assert.equal(row.requests, 2);
+    assert.equal(row.failed_requests, 1);
+    assert.equal(row.successful_requests, 1);
+    assert.equal(row.total_tokens, 28);
     assert.ok(evicted);
     assert.equal(requests[2].previous_response_id, 'resp-2');
     assert.equal(requests[3].previous_response_id, undefined);
@@ -110,11 +124,18 @@ test('Codex WebSocket continuations stay on an authenticated socket and partial 
     await waitFor(() => closedAfterPartial);
     assert.equal(httpCalls, 0);
     assert.doesNotMatch(JSON.stringify(requests.at(-1)), new RegExp(opaque));
+    const failed = await provider.chatStream({ ...firstInput, sessionKey: 'websocket:server-error', messages: [{ role: 'user', content: 'structured server failure' }] });
+    assert.equal(failed.finish_reason, 'error');
+    assert.equal(failed.error_code, 'server_error');
+    assert.equal(failed.error_should_retry, true);
+    assert.doesNotMatch(JSON.stringify(failed), /SYNTHETIC_PRIVATE_ERROR_DETAILS/u);
+    assert.equal(httpCalls, 0);
     assert.equal((await fallback.chatStream(firstInput)).content, 'HTTP fallback');
     assert.equal((await fallback.chatStream(firstInput)).content, 'HTTP fallback');
     assert.equal(httpCalls, 2);
   } finally {
-    await Promise.all([provider.close(), fallback.close()]);
+    await Promise.all([provider.close(), fallback.close(), ledger.close()]);
+    await rm(directory, { recursive: true, force: true });
     for (const socket of sockets.clients) socket.terminate();
     sockets.close();
     server.closeAllConnections();
@@ -328,6 +349,72 @@ test('Codex compacts measured replay state before generation, keeping pending to
     await Promise.all([provider.close(), incompatible.close()]);
     for (const socket of sockets.clients) socket.terminate();
     sockets.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('xAI closes incomplete hosted searches and recovers once with cumulative attempt usage', { timeout: 15000 }, async () => {
+  const observed = new Map<string, string[]>();
+  const server = createServer(async (request, response) => {
+    const route = new URL(request.url!, 'http://127.0.0.1').searchParams.get('fixture')!;
+    const requests = observed.get(route) ?? [];
+    requests.push(String(request.headers['x-grok-req-id']));
+    observed.set(route, requests);
+    let body = '';
+    for await (const part of request) body += part;
+    assert.equal(JSON.parse(body).max_turns, 5);
+    const incomplete = route !== 'recovers' || requests.length === 1;
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    const send = (event: ConfigObject) => response.write(`data: ${JSON.stringify(event)}\n\n`);
+    send({ type: 'response.custom_tool_call_input.done', item_id: 'search-' + requests.length, input: '{"query":"synthetic search"}' });
+    if (!incomplete) send({ type: 'response.output_item.done', item: { id: 'search-' + requests.length, type: 'custom_tool_call', name: 'x_search_posts' } });
+    send({ type: 'response.output_text.delta', delta: incomplete ? 'partial search output' : 'complete search output' });
+    send({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 8, output_tokens: 4, total_tokens: 12 } } });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}/v1`;
+  const providers: OpenAIChatProvider[] = [];
+  async function run(fixture: string, allowRecovery: boolean) {
+    const provider = new OpenAIChatProvider({
+      apiBase: base, apiKey: 'SYNTHETIC_XAI', oauth: 'xai_grok',
+      responses: { fallbackToChat: false }, extraBody: { tools: [{ type: 'x_search' }] }, extraQuery: { fixture },
+    });
+    providers.push(provider);
+    const timeline: string[] = [];
+    const result = await provider.chatStream({ messages: [{ role: 'user', content: 'synthetic search input' }] }, {
+      onContentDelta: text => { timeline.push(text); },
+      onToolCallDelta: event => { timeline.push(`${event.name}:${event.phase}`); },
+      ...(allowRecovery ? { onStreamRecover: () => { timeline.push('recover'); } } : {}),
+    });
+    return { result, timeline };
+  }
+  try {
+    const denied = await run('no-recover', false);
+    assert.equal(denied.result.finish_reason, 'error');
+    assert.equal(denied.result.error_should_retry, false);
+    assert.equal(denied.result.usage?.total_tokens, 12);
+    assert.deepEqual(denied.timeline, ['x_search:start', 'partial search output', 'x_search:error']);
+    assert.equal(observed.get('no-recover')?.length, 1);
+
+    const recovered = await run('recovers', true);
+    assert.equal(recovered.result.content, 'complete search output');
+    assert.equal(recovered.result.usage?.total_tokens, 24);
+    assert.equal(recovered.result.request_count, 2);
+    assert.deepEqual(recovered.timeline, ['x_search:start', 'partial search output', 'x_search:error', 'recover', 'x_search:start', 'x_search:end', 'complete search output']);
+    assert.equal(new Set(observed.get('recovers')).size, 2);
+
+    const exhausted = await run('still-incomplete', true);
+    assert.equal(exhausted.result.finish_reason, 'error');
+    assert.equal(exhausted.result.usage?.total_tokens, 24);
+    assert.equal(exhausted.result.request_count, 2);
+    assert.equal(exhausted.timeline.filter(event => event === 'recover').length, 1);
+    assert.equal(exhausted.timeline.filter(event => event === 'x_search:error').length, 2);
+  } finally {
+    await Promise.all(providers.map(provider => provider.close()));
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }

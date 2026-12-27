@@ -3,13 +3,13 @@ import { bedrockBody, bedrockEvents, consumeBedrock, parseBedrock } from './bedr
 import { isLocalChatEndpoint } from './endpoint.ts';
 import { ChatTransportError, chatFailure, resolveChatIdleTimeoutMs } from './errors.ts';
 import type { ChatErrorMetadata } from './errors.ts';
-import { ChatToolAccumulator, chatUsage, parseChatToolCalls, replayChatArguments } from './values.ts';
+import { ChatToolAccumulator, chatUsage, mergeProviderUsage, parseChatToolCalls, replayChatArguments } from './values.ts';
 import type { ChatToolCall, ChatToolDelta, ChatUsage } from './values.ts';
 import { ProviderProxy } from './proxy.ts';
 import { ResponsesWebSocketPool } from './responses-websocket.ts';
 import { captureResponsesState, prepareResponsesCompaction, responsesContinuation } from './responses-state.ts';
 import type { ProviderConversationState, ResponsesCapture } from './responses-state.ts';
-import { consumeResponses, managedHostedSearch, parseResponses, responsesBody, responsesCompactionFeatures, unsupportedResponses } from './responses.ts';
+import { consumeResponses, IncompleteXaiSearch, managedHostedSearch, parseResponses, responsesBody, responsesCompactionFeatures, unsupportedResponses } from './responses.ts';
 import { compatibleToolId, configureChatBody, prepareCompatibleMessage, providerModelKey } from './chat-compatibility.ts';
 import type { ChatCompatibility } from './chat-compatibility.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -19,9 +19,9 @@ import type { ConfigObject, Json } from '../config/decoder.ts';
 
 export type ChatRequest = {
   messages: readonly ConfigObject[]; model?: string; max_tokens?: number; temperature?: number;
-  reasoning_effort?: string; sessionKey?: string; providerState?: ProviderConversationState; contextWindowTokens?: number; tools?: readonly ConfigObject[]; tool_choice?: string | ConfigObject;
+  reasoning_effort?: string; sessionKey?: string; skipHostedSearchRecovery?: boolean; providerState?: ProviderConversationState; contextWindowTokens?: number; tools?: readonly ConfigObject[]; tool_choice?: string | ConfigObject;
 };
-export type ChatResponse = Partial<ChatErrorMetadata> & { request_count?: number; providerState?: ProviderConversationState; thinking_blocks?: ConfigObject[]; is_fallback?: boolean; primary_error_kind?: string; content: string | null; reasoning_content: string | null; finish_reason: string; tool_calls: ChatToolCall[]; usage: ChatUsage | null };
+export type ChatResponse = Partial<ChatErrorMetadata> & { request_count?: number; successful_preparations?: number; providerState?: ProviderConversationState; thinking_blocks?: ConfigObject[]; is_fallback?: boolean; primary_error_kind?: string; content: string | null; reasoning_content: string | null; finish_reason: string; tool_calls: ChatToolCall[]; usage: ChatUsage | null };
 export type ChatCallbacks = { onStreamRecover?: () => void | Promise<void>; onContentDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onThinkingDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onToolCallDelta?: (delta: ChatToolDelta, signal: AbortSignal) => void | Promise<void> };
 export type ChatProviderOptions = {
   apiBase: string; apiKey?: string; proxy?: string; defaultModel?: string; extraHeaders?: Record<string, string>;
@@ -33,6 +33,8 @@ export type ChatProviderOptions = {
 
 
 };
+type ModelAttempts = { count: number; successfulPreparations: number; usage: ChatUsage | null };
+
 function scrub(value: Json): Json {
   if (typeof value === 'string') return value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu, '');
   if (Array.isArray(value)) return value.map(scrub);
@@ -146,20 +148,26 @@ export class OpenAIChatProvider {
     });
     try { return await Promise.race([task, interrupted]); } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
   }
-  #operate(task: (controller: AbortController) => Promise<ChatResponse>, signal?: AbortSignal): Promise<ChatResponse> {
+  #operate(task: (controller: AbortController, attempts: ModelAttempts) => Promise<ChatResponse>, signal?: AbortSignal): Promise<ChatResponse> {
     if (this.#closed) return Promise.reject(new Error('Chat provider is closed'));
     const controller = new AbortController();
     const abort = () => controller.abort(signal!.reason); signal?.addEventListener('abort', abort, { once: true }); if (signal?.aborted) abort();
     this.#controllers.add(controller);
+    const attempts: ModelAttempts = { count: 0, successfulPreparations: 0, usage: null };
+    const account = (response: ChatResponse): ChatResponse => {
+      if (attempts.count <= 1 && !attempts.usage) return response;
+      const usage = mergeProviderUsage(attempts.usage, response.usage);
+      return { ...response, request_count: attempts.count, ...(attempts.successfulPreparations ? { successful_preparations: attempts.successfulPreparations } : {}), usage: usage ? { ...usage, request_count: attempts.count } : null };
+    };
     return this.#track((async () => {
-      try { controller.signal.throwIfAborted(); return await task(controller); }
+      try { controller.signal.throwIfAborted(); return account(await task(controller, attempts)); }
       catch (error) {
         if (signal?.aborted) throw signal.reason;
         if (this.#closed) throw controller.signal.reason;
         const privateValues = (fields: Record<string, string> | undefined) => Object.entries(fields ?? {}).filter(([name]) => /authorization|api[-_]?key|token|cookie|secret/i.test(name)).map(([, value]) => value);
         const secrets = [this.#options.apiKey ?? '', ...this.#options.errorSecrets ?? [], ...privateValues(this.#options.extraHeaders), ...privateValues(this.#options.extraQuery)];
-        if (controller.signal.reason instanceof ChatTransportError) return chatFailure(controller.signal.reason, secrets);
-        return chatFailure(error instanceof TypeError && /fetch failed|terminated/.test(error.message) ? new ChatTransportError(error.message, { kind: 'connection' }) : error, secrets);
+        if (controller.signal.reason instanceof ChatTransportError) return account(chatFailure(controller.signal.reason, secrets));
+        return account(chatFailure(error instanceof TypeError && /fetch failed|terminated/.test(error.message) ? new ChatTransportError(error.message, { kind: 'connection' }) : error, secrets));
       } finally { signal?.removeEventListener('abort', abort); this.#controllers.delete(controller); controller.abort(); }
     })());
   }
@@ -250,7 +258,7 @@ export class OpenAIChatProvider {
     return response;
   }
   chat(request: ChatRequest, signal?: AbortSignal): Promise<ChatResponse> {
-    return this.#operate(controller => this.#select(request, undefined, controller), signal);
+    return this.#operate((controller, attempts) => this.#select(request, undefined, controller, attempts), signal);
   }
   #requestTimeout(): number {
     const value = Number(process.env.NANOBOT_OPENAI_COMPAT_TIMEOUT_S);
@@ -277,11 +285,11 @@ export class OpenAIChatProvider {
     return { content, reasoning_content: reason, finish_reason: finish, tool_calls: parseChatToolCalls(calls), usage: chatUsage(payload) };
   }
   chatStream(request: ChatRequest, callbacks: ChatCallbacks = {}, signal?: AbortSignal): Promise<ChatResponse> {
-    return this.#operate(controller => this.#select(request, callbacks, controller), signal);
+    return this.#operate((controller, attempts) => this.#select(request, callbacks, controller, attempts), signal);
   }
-  async #select(request: ChatRequest, callbacks: ChatCallbacks | undefined, controller: AbortController): Promise<ChatResponse> {
+  async #select(request: ChatRequest, callbacks: ChatCallbacks | undefined, controller: AbortController, attempts: ModelAttempts): Promise<ChatResponse> {
     if (this.#options.native) return this.#native(this.#options.native, request, callbacks, controller);
-    const chat = () => callbacks ? this.#stream(request, callbacks, controller) : this.#chat(request, controller);
+    const chat = () => { attempts.count++; return callbacks ? this.#stream(request, callbacks, controller) : this.#chat(request, controller); };
     const options = this.#options.responses;
     if (!options) return chat();
     const model = this.#model(request), key = JSON.stringify([model.toLowerCase(), request.reasoning_effort?.toLowerCase() ?? '']);
@@ -289,16 +297,14 @@ export class OpenAIChatProvider {
     if (options.fallbackToChat && failure && failure.count >= 3 && (failure.probing || performance.now() - failure.at < 300_000)) return chat();
     if (failure) failure.probing = true;
     try {
-      const result = await this.#responses(request, model, options, callbacks, controller);
+      const result = await this.#responses(request, model, options, callbacks, controller, attempts);
       this.#responsesFailures.delete(key);
       return result;
     } catch (error) {
       if (!options.fallbackToChat || !unsupportedResponses(error)) throw error;
       if (this.#responsesFailures.size >= 128 && !this.#responsesFailures.has(key)) this.#responsesFailures.delete(this.#responsesFailures.keys().next().value!);
       this.#responsesFailures.set(key, { count: (this.#responsesFailures.get(key)?.count ?? 0) + 1, at: performance.now(), probing: false });
-      const result = await chat();
-      const count = (result.request_count ?? 1) + 1;
-      return { ...result, request_count: count, usage: result.usage ? { ...result.usage, request_count: count } : null };
+      return chat();
     } finally {
       if (failure) failure.probing = false;
     }
@@ -342,7 +348,7 @@ export class OpenAIChatProvider {
       }, owner);
     } finally { await iterator.return(undefined); }
   }
-  async #responses(request: ChatRequest, model: string, options: NonNullable<ChatProviderOptions['responses']>, callbacks: ChatCallbacks | undefined, controller: AbortController): Promise<ChatResponse> {
+  async #responses(request: ChatRequest, model: string, options: NonNullable<ChatProviderOptions['responses']>, callbacks: ChatCallbacks | undefined, controller: AbortController, attempts: ModelAttempts): Promise<ChatResponse> {
     const stream = Boolean(callbacks || this.#options.oauth === 'openai_codex' || this.#options.oauth === 'xai_grok');
     const timeout = stream ? this.#options.idleTimeoutMs ?? resolveChatIdleTimeoutMs() : this.#requestTimeout();
     const prepared = responsesBody(request, this.#options.azure ? messagesForWire(request.messages, model, undefined, false) : messagesForWire(request.messages, model, this.#options.compatibility), model, { ...options, temperature: this.#temperature(model, request.reasoning_effort) });
@@ -401,9 +407,10 @@ export class OpenAIChatProvider {
       const streamHandlers = compacting ? { content: mute, reasoning: mute, tool: mute } : handlers;
       const path = this.#options.azure ? 'openai/v1/responses' : 'responses';
       if (request.sessionKey && this.#websocket) {
-        const connected = await this.#websocket.request(this.#url(path).href, this.#headers(path, wire, request.sessionKey), request.sessionKey, wire, streamHandlers, controller.signal, timeout);
+        const connected = await this.#websocket.request(this.#url(path).href, this.#headers(path, wire, request.sessionKey), request.sessionKey, wire, streamHandlers, controller.signal, timeout, () => { attempts.count++; });
         if (connected) return connected;
       }
+      attempts.count++;
       const response = await this.#step(this.#post(path, wire, controller.signal, request.sessionKey), controller, timeout);
       if (!stream) {
         const payload: unknown = await this.#step(response.json(), controller, timeout);
@@ -416,20 +423,18 @@ export class OpenAIChatProvider {
         while (true) { const result = await next(); if (result.done) return; if (!compacting) started = true; yield result.value; }
       }
       try {
-        const result = await consumeResponses(events(() => this.#step(iterator.next(), controller, timeout)), streamHandlers, capture);
+        const result = await consumeResponses(events(() => this.#step(iterator.next(), controller, timeout)), streamHandlers, capture, account === 'xai_grok');
         return { result, capture };
       } finally { await iterator.return(undefined); }
     };
-    let extraRequests = 0, compactedUsage: ChatUsage | null = null;
     if (account === 'openai_codex' && this.#options.nativeCompaction && !this.#compactionDisabled && continuation.replayed && request.providerState && threshold) {
       const compact = prepareResponsesCompaction(body, request.providerState, threshold);
       if (compact) {
-        extraRequests++;
         try {
           const result = await post(compact.request, true);
           const resumed = compact.resume(result.capture);
-          compactedUsage = result.result.usage;
-          if (resumed) body.input = resumed;
+          attempts.usage = mergeProviderUsage(attempts.usage, result.result.usage);
+          if (resumed) { body.input = resumed; attempts.successfulPreparations++; }
         } catch (error) {
           controller.signal.throwIfAborted();
           if (unsupportedResponses(error, responsesCompactionFeatures)) {
@@ -441,30 +446,26 @@ export class OpenAIChatProvider {
         }
       }
     }
-    let complete;
-    try { complete = await post(body); }
-    catch (error) {
-      if (started || error instanceof ChatTransportError && error.shouldRetry === false || !body.context_management || !unsupportedResponses(error, responsesCompactionFeatures)) throw error;
-      this.#compactionDisabled = true;
-      delete body.context_management;
-      complete = await post(body);
-      extraRequests++;
+    let complete, retriedSearch = false;
+    while (true) {
+      started = false;
+      try { complete = await post(body); break; }
+      catch (error) {
+        controller.signal.throwIfAborted();
+        if (error instanceof IncompleteXaiSearch) {
+          attempts.usage = mergeProviderUsage(attempts.usage, error.usage);
+          if (request.skipHostedSearchRecovery || retriedSearch || error.emitted && (callbacks?.onContentDelta || callbacks?.onThinkingDelta) && !callbacks.onStreamRecover) throw error;
+          retriedSearch = true;
+          await this.#emit(callbacks?.onStreamRecover, undefined, controller);
+          continue;
+        }
+        if (started || error instanceof ChatTransportError && error.shouldRetry === false || !body.context_management || !unsupportedResponses(error, responsesCompactionFeatures)) throw error;
+        this.#compactionDisabled = true;
+        delete body.context_management;
+      }
     }
     const state = captureResponsesState(complete.result, complete.capture, body, continuation.canonical, this.#options.responsesOwner, request.sessionKey);
     if (state) complete.result.providerState = state;
-    if (extraRequests) {
-      complete.result.request_count = (complete.result.request_count ?? 1) + extraRequests;
-      const usage = complete.result.usage;
-      if (usage) {
-        usage.request_count += extraRequests;
-        if (compactedUsage) {
-          for (const field of ['input_tokens', 'output_tokens', 'total_tokens', 'reported_tokens'] as const) usage[field] += compactedUsage[field];
-          for (const field of ['cache_read_tokens', 'cache_write_tokens'] as const) {
-            if (compactedUsage[field] !== null) usage[field] = (usage[field] ?? 0) + compactedUsage[field];
-          }
-        }
-      }
-    }
     return complete.result;
   }
   async #stream(request: ChatRequest, callbacks: ChatCallbacks, controller: AbortController): Promise<ChatResponse> {

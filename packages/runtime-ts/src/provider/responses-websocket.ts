@@ -32,7 +32,10 @@ class WebSocketProtocolError extends ChatTransportError {
     const feature = responsesCompactionFeatures.find(name => unsupportedResponses(details, [name]));
     // Project a recognized field without retaining the remote message or input.
     const sanitized = { code: feature ? 'unknown_parameter' : code ?? null, type: kind ?? null, param: feature ?? param ?? null };
-    super(message, { status, headers, payload: sanitized });
+    const retryableCode = ['server_error', 'internal_server_error', 'overloaded', 'timeout'].some(value => value === code || value === kind);
+    const advice = headers.get('x-should-retry')?.trim().toLowerCase();
+    const shouldRetry = advice === 'true' ? true : advice === 'false' ? false : retryableCode || status !== undefined && status >= 500 ? true : undefined;
+    super(message, { status, headers, payload: sanitized, shouldRetry });
     this.code = code;
   }
 }
@@ -91,8 +94,9 @@ class WebSocketEvents {
       try { raw = JSON.parse(frame.toString('utf8')); } catch { throw new TransportInterrupted('Invalid Responses WebSocket JSON', { kind: 'connection' }); }
       if (!object(raw)) throw new TransportInterrupted('Invalid Responses WebSocket JSON', { kind: 'connection' });
       if (raw.type === 'error' || raw.type === 'response.failed') {
-        const code = raw.status ?? raw.status_code;
-        throw new WebSocketProtocolError(raw, typeof code === 'number' && code >= 400 && code <= 599 ? code : undefined);
+        const nested = object(raw.response) ? raw.response : {};
+        const status = [raw.status, raw.status_code, nested.status, nested.status_code].find((value): value is number => typeof value === 'number' && value >= 400 && value <= 599);
+        throw new WebSocketProtocolError(raw, status);
       }
       yield raw;
     }
@@ -159,7 +163,7 @@ export class ResponsesWebSocketPool {
     });
   }
 
-  async request(url: string, headers: Headers, session: string, body: ConfigObject, callbacks: NativeCallbacks, signal: AbortSignal, idle: number): Promise<{ result: ChatResponse; capture: ResponsesCapture } | null> {
+  async request(url: string, headers: Headers, session: string, body: ConfigObject, callbacks: NativeCallbacks, signal: AbortSignal, idle: number, onRequest: () => void): Promise<{ result: ChatResponse; capture: ResponsesCapture } | null> {
     if (this.#closed) throw new Error('Responses WebSocket pool is closed');
     signal.throwIfAborted();
     let entry = this.#sessions.get(session);
@@ -184,17 +188,15 @@ export class ResponsesWebSocketPool {
           responseInputFingerprint(inputs.slice(0, entry.length)) === entry.input;
         const payload = { ...properties, type: 'response.create', input: continued ? inputs.slice(entry.length) : inputs, ...(continued ? { previous_response_id: entry.responseId } : {}) };
         const transport = new WebSocketEvents(socket, signal, idle), capture: ResponsesCapture = { items: new Map() };
-        let started = false;
-        async function* track() {
-          for await (const event of transport.read()) {
-            if (typeof event.type === 'string' && event.type.startsWith('response.')) started = true;
-            yield event;
-          }
-        }
+        let visible = false;
+        const observe = <T>(handler: (value: T) => Promise<void>) => async (value: T) => { visible = true; await handler(value); };
         try {
           signal.throwIfAborted();
           socket.send(JSON.stringify(payload));
-          const result = await consumeResponses(track(), callbacks, capture);
+          onRequest();
+          const result = await consumeResponses(transport.read(), {
+            content: observe(callbacks.content), reasoning: observe(callbacks.reasoning), tool: observe(callbacks.tool),
+          }, capture);
           entry.failures = 0;
           const output = snapshotCapture(capture), id = knownCode(capture.completed?.id);
           if (id && capture.completed && (!capture.completed.status || capture.completed.status === 'completed') && output.length && result.finish_reason !== 'refusal') {
@@ -208,7 +210,7 @@ export class ResponsesWebSocketPool {
           }
           return { result, capture };
         } catch (error) {
-          if (!attempt && !started && error instanceof WebSocketProtocolError && (continued && error.code === 'previous_response_not_found' || error.code === 'websocket_connection_limit_reached')) {
+          if (!attempt && !visible && error instanceof WebSocketProtocolError && (continued && error.code === 'previous_response_not_found' || error.code === 'websocket_connection_limit_reached')) {
             this.#reset(entry);
             continue;
           }
@@ -217,7 +219,7 @@ export class ResponsesWebSocketPool {
             if (entry.failures >= 3) entry.httpOnly = true;
           }
           signal.throwIfAborted();
-          if (started && error instanceof ChatTransportError) throw new ChatTransportError(error.message, { status: error.status ?? undefined, kind: error.kind ?? undefined, headers: error.headers, payload: error.payload ?? undefined, shouldRetry: false });
+          if (visible && error instanceof ChatTransportError) throw new ChatTransportError(error.message, { status: error.status ?? undefined, kind: error.kind ?? undefined, headers: error.headers, payload: error.payload ?? undefined, shouldRetry: false });
           throw error;
         } finally { transport.detach(); }
       }

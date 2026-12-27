@@ -183,6 +183,17 @@ test('authenticated OAuth login, account execution, coalesced refresh, restart a
     await pendingTurn;
     await assert.rejects(readFile(join(target.configRoot, 'auth', 'xai.json')), { code: 'ENOENT' });
     assert.equal(fixture.models.length, count);
+    const codexUsage = async () => ((await peer.read('/api/settings/usage?details=true')).providers_30d as ConfigObject[]).find(row => row.provider === 'openai_codex')!;
+    const previousUsage = await codexUsage();
+    fixture.interruptRefresh = undefined;
+    fixture.rejectNextModel = 'openai_codex';
+    await execute('openai_codex');
+    assert.equal(fixture.refreshes.get('openai_codex'), 2);
+    assert.deepEqual(fixture.models.slice(-2).map(call => call.auth), ['Bearer SYN_ACCESS_openai_codex_1', 'Bearer SYN_ACCESS_openai_codex_2']);
+    const currentUsage = await codexUsage();
+    assert.equal(Number(currentUsage.requests) - Number(previousUsage.requests), 2);
+    assert.equal(Number(currentUsage.failed_requests) - Number(previousUsage.failed_requests), 1);
+    assert.equal(Number(currentUsage.successful_requests) - Number(previousUsage.successful_requests), 1);
     assert.doesNotMatch(JSON.stringify(peer.frames), /SYN_(?:ACCESS|REFRESH|GITHUB|COPILOT_LEASE)/u);
   } finally {
     await close();

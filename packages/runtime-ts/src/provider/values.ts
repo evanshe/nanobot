@@ -3,12 +3,21 @@ import { randomBytes } from 'node:crypto';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 export type ChatToolCall = { id: string; name: string; arguments: Json; extra_content: ConfigObject | null; provider_specific_fields: ConfigObject | null; function_provider_specific_fields: ConfigObject | null };
-export type ChatToolDelta = { index: number; call_id: string; name: string; arguments_delta: string; kind?: 'hosted_tool'; phase?: 'start' | 'end'; arguments?: ConfigObject; result?: ConfigObject | null };
+export type ChatToolDelta = { index: number; call_id: string; name: string; arguments_delta: string; kind?: 'hosted_tool'; phase?: 'start' | 'end' | 'error'; arguments?: ConfigObject; result?: ConfigObject | null; error?: string };
 export type ChatUsage = {
   input_tokens: number; output_tokens: number; total_tokens: number; cache_read_tokens: number | null; cache_write_tokens: number | null;
   reported_tokens: number; estimated_tokens: number; source: 'reported'; generation_ms: number; measured_output_tokens: number;
   ttft_ms: number; timed_requests: number; context_tokens: number; request_count: number;
 };
+export function mergeProviderUsage(previous: ChatUsage | null, next: ChatUsage | null): ChatUsage | null {
+  if (!previous || !next) return next ?? previous;
+  const merged = { ...next };
+  for (const field of ['input_tokens', 'output_tokens', 'total_tokens', 'reported_tokens', 'estimated_tokens', 'generation_ms', 'measured_output_tokens', 'ttft_ms', 'timed_requests', 'request_count'] as const) merged[field] += previous[field];
+  for (const field of ['cache_read_tokens', 'cache_write_tokens'] as const) {
+    if (previous[field] !== null) merged[field] = (merged[field] ?? 0) + previous[field];
+  }
+  return merged;
+}
 export function parseChatToolArguments(value: Json | undefined): Json {
   if (value === undefined || value === null) return {};
   if (typeof value !== 'string') return structuredClone(value);
