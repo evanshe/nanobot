@@ -180,7 +180,7 @@ jobs:
           version=$(python -c 'import nanobot; print(nanobot.__version__)')
           printf 'ACCEPTANCE_WHEEL=%s\nACCEPTANCE_VERSION=%s\n' "$wheel" "$version" >> "$GITHUB_ENV"
 
-      - name: Verify offline public installer, Python default, and TypeScript lifecycle
+      - name: Verify offline installation, launcher, and TypeScript lifecycle
         run: |
           cd "$CANDIDATE_SOURCE"
           python -I scripts/verify_installed_release.py --install-wheel "$ACCEPTANCE_WHEEL" \

@@ -14,8 +14,8 @@
 #include <sys/syscall.h>
 #endif
 #ifdef _WIN32
+#include <uv.h>
 #include <windows.h>
-#include <io.h>
 #else
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -37,7 +37,11 @@ static napi_value lock(napi_env env, napi_callback_info info) {
     return fail(env, "Expected a file descriptor, unlock flag and optional shared mode");
   bool granted = true;
 #ifdef _WIN32
-  HANDLE handle = (HANDLE)_get_osfhandle(fd); OVERLAPPED position = {};
+  // File descriptors originate in Node's libuv, which can use a different
+  // Windows CRT instance from this addon. Ask the owning library for the handle.
+  HANDLE handle = uv_get_osfhandle(fd);
+  if (handle == INVALID_HANDLE_VALUE) return fail(env, "Windows session lock descriptor is invalid");
+  OVERLAPPED position = {};
   BOOL ok = release ? UnlockFileEx(handle, 0, 1, 0, &position)
     : LockFileEx(handle, (shared ? 0 : LOCKFILE_EXCLUSIVE_LOCK) | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &position);
   if (!ok) {
@@ -63,7 +67,9 @@ static napi_value set_times(napi_env env, napi_callback_info info) {
   const int64_t epoch = 116444736000000000LL;
   uint64_t at = (uint64_t)(access / 100 + epoch), mt = (uint64_t)(modified / 100 + epoch);
   FILETIME a = {(DWORD)at, (DWORD)(at >> 32)}, m = {(DWORD)mt, (DWORD)(mt >> 32)};
-  if (!SetFileTime((HANDLE)_get_osfhandle(fd), nullptr, &a, &m)) return fail(env, "Windows session timestamp operation failed");
+  HANDLE handle = uv_get_osfhandle(fd);
+  if (handle == INVALID_HANDLE_VALUE || !SetFileTime(handle, nullptr, &a, &m))
+    return fail(env, "Windows session timestamp operation failed");
 #else
   struct timespec times[2]; int64_t values[2] = {access, modified};
   for (int i = 0; i < 2; ++i) {
@@ -131,7 +137,9 @@ static napi_value descriptor_path(napi_env env, napi_callback_info info) {
   napi_value result;
 #ifdef _WIN32
   std::vector<wchar_t> path(32768);
-  DWORD length = GetFinalPathNameByHandleW((HANDLE)_get_osfhandle(fd), path.data(),
+  HANDLE handle = uv_get_osfhandle(fd);
+  if (handle == INVALID_HANDLE_VALUE) return fail(env, "Windows file identity descriptor is invalid");
+  DWORD length = GetFinalPathNameByHandleW(handle, path.data(),
                                          (DWORD)path.size(), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
   if (length < 7 || length >= path.size() || wcsncmp(path.data(), L"\\\\?\\", 4) != 0 || path[5] != L':')
     return fail(env, "Windows handle has no canonical local file path");

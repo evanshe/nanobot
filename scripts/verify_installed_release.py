@@ -273,6 +273,7 @@ def install_and_probe(
             command = [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                        str(scripts / "install.ps1"), "-Wheel", str(wheel), "-Sha256", digest]
             python = root / "managed/Scripts/python.exe"
+            launcher = python.with_name("nanobot.exe")
         else:
             installer_tools = root / "installer-tools"
             installer_tools.mkdir()
@@ -284,12 +285,14 @@ def install_and_probe(
             system["PATH"] = str(installer_tools)
             command = ["/bin/sh", str(scripts / "install.sh"), "--wheel", str(wheel), "--sha256", digest]
             python = root / "managed/bin/python"
+            launcher = root / "bin/nanobot"
         subprocess.run(command, check=True, cwd=root, env=system, timeout=600)
         receipt = json.loads((root / "managed/nanobot-install.json").read_bytes())
         if receipt != {"schema_version": 1, "owner": "nanobot-installer",
                        "environment": str((root / "managed").resolve()), "extras": []}:
             raise ValueError("The public installer did not establish its managed update identity")
-        command = [str(python), "-I", str(Path(__file__).resolve()), "--version", version, "--commit", commit]
+        command = [str(python), "-I", str(Path(__file__).resolve()), "--version", version, "--commit", commit,
+                   "--installed-launcher", str(launcher)]
         if gateway:
             command.append("--gateway")
         if report:
@@ -310,6 +313,7 @@ def main() -> None:
     parser.add_argument("--report", type=Path)
     parser.add_argument("--install-wheel", type=Path,
                         help="First run the public installer against this exact wheel in a disposable home")
+    parser.add_argument("--installed-launcher", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--wheelhouse", type=Path, help="Install from local dependency wheels")
     parser.add_argument("--typescript-report", type=Path, help="Also run the packaged TypeScript lifecycle probe")
     args = parser.parse_args()
@@ -346,9 +350,21 @@ def main() -> None:
         os.environ.update(env)
         os.chdir(root)
         try:
+            launcher_verified = False
+            if args.installed_launcher is not None:
+                launcher = args.installed_launcher.resolve(strict=True)
+                if not launcher.is_relative_to(Path(sys.prefix).resolve().parent):
+                    raise ValueError("The launcher does not belong to the disposable installation")
+                invoked = subprocess.run([str(launcher), "--version"], check=True, capture_output=True,
+                                         encoding="utf-8", errors="replace", timeout=20)
+                if not re.search(rf"\bnanobot v?{re.escape(args.version)}\s*$", invoked.stdout):
+                    raise ValueError("The installed launcher did not identify the expected version")
+                launcher_verified = True
             result = asyncio.run(verify_installed_release(
                 args.version, args.commit, root / "tui", gateway=args.gateway,
             ))
+            if launcher_verified:
+                result["installer_launcher_version_verified"] = True
         finally:
             os.chdir(original_cwd)
             os.environ.clear()

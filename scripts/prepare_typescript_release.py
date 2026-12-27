@@ -110,7 +110,7 @@ def accepted_artifact(directory: Path, *, version: str, target: str, candidate_c
             or str(install.get("platform")).lower() != system or str(install.get("machine")).lower() not in machines
             or install.get("frontend_build_tools_on_path") is not False
             or install.get("native_protocol_probe") != "1"
-            or not all(install.get(key) is True for key in ("gateway_ready", "gateway_process_stopped"))):
+            or not all(install.get(key) is True for key in ("gateway_ready", "gateway_process_stopped", "installer_launcher_version_verified"))):
         raise ValueError(f"Clean installation did not pass for {target}")
     service = {"linux": "systemd", "darwin": "launchd", "windows": None}[system]
     if (lifecycle.get("wheel") != artifact.filename or lifecycle.get("wheel_sha256") != artifact.sha256

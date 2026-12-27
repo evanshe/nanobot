@@ -376,6 +376,18 @@ def probe(wheel: Path) -> dict[str, object]:
                 "served_module_entrypoints": len(entrypoints), "parked_http_admission_refused": True,
                 "supervisor_exit_recovery": True,
             }
+        except (AssertionError, OSError, ValueError, subprocess.SubprocessError):
+            runtime_log = pilot / "logs/gateway.log"
+            if runtime_log.is_file():
+                with runtime_log.open("rb") as stream:
+                    stream.seek(max(0, runtime_log.stat().st_size - 16_384))
+                    errors = [
+                        line for line in stream.read().decode("utf-8", "replace").splitlines()
+                        if re.match(r"^(?:Error|TypeError|RangeError|GatewayIsolationError|GatewayReadError): ", line)
+                    ]
+                for line in errors[-4:]:
+                    print("Disposable TypeScript runtime: " + line[:300], file=sys.stderr)
+            raise
         finally:
             with suppress(ValueError):
                 cli(root, "nanobot", "gateway", "stop", *selectors)

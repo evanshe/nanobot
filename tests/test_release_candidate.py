@@ -204,7 +204,7 @@ def test_typescript_handoff_requires_exact_native_wheel_and_recovery_evidence(tm
     }
     install = {"version": version, "candidate_commit": commit, "platform": "Linux", "machine": "x86_64",
                "frontend_build_tools_on_path": False, "native_protocol_probe": "1",
-               "gateway_ready": True, "gateway_process_stopped": True}
+               "gateway_ready": True, "gateway_process_stopped": True, "installer_launcher_version_verified": True}
     lifecycle = {
         "wheel": wheel.name, "wheel_sha256": digest, "service_command": "systemd", "frontend_tools_on_path": False,
         "served_module_entrypoints": 1, **dict.fromkeys(
