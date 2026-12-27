@@ -1,4 +1,5 @@
 import type { GatewayProviderOAuth } from './provider-oauth.ts';
+import { ProviderProxy, providerProxyAddress } from '../provider/proxy.ts';
 import { ScopedHttpClient } from '../execution/http.ts';
 import type { Configuration } from '../config/index.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
@@ -60,8 +61,9 @@ async function load(client: ScopedHttpClient, url: URL, headers: Record<string, 
 /** Advisory catalogs; only constructor-issued endpoint authority permits direct discovery requests. */
 export class GatewayProviderModels {
   readonly #oauth?: GatewayProviderOAuth;
+  readonly #proxy?: { address: string; transport: ProviderProxy };
   readonly #client = new ScopedHttpClient(); readonly #bases: ReadonlySet<string>; readonly #environment: Readonly<Record<string, string | undefined>>; readonly #pending = new Map<Promise<ConfigObject>, AbortController>(); #closed = false;
-  constructor(options: { oauth?: GatewayProviderOAuth; bases?: readonly string[]; environment: Readonly<Record<string, string | undefined>> }) { if ((options.bases?.length ?? 0) > 32) throw new TypeError('at most thirty-two approved model catalog endpoints are allowed'); this.#bases = new Set((options.bases ?? []).map(approvedBase)); this.#environment = Object.freeze({ ...options.environment }); this.#oauth = options.oauth; }
+  constructor(options: { oauth?: GatewayProviderOAuth; providerProxy?: string; bases?: readonly string[]; environment: Readonly<Record<string, string | undefined>> }) { if ((options.bases?.length ?? 0) > 32) throw new TypeError('at most thirty-two approved model catalog endpoints are allowed'); this.#bases = new Set((options.bases ?? []).map(approvedBase)); this.#environment = Object.freeze({ ...options.environment }); this.#oauth = options.oauth; if (options.providerProxy) this.#proxy = { address: options.providerProxy, transport: new ProviderProxy(options.providerProxy) }; }
   read(config: Configuration, query: URLSearchParams, external?: AbortSignal, oauthStatus?: (spec: SettingsProviderSpec) => SettingsOAuthStatus): Promise<ConfigObject> {
     if (this.#closed) return Promise.reject(new GatewayReadError(503, 'model catalog owner is closing')); if (this.#pending.size >= 4) return Promise.reject(new GatewayReadError(503, 'too many model catalog requests'));
     query = new URLSearchParams(query);
@@ -80,7 +82,9 @@ export class GatewayProviderModels {
       if (oauth?.has(spec.name) && oauthStatus?.(spec).configured) {
         try {
           const refresh = ['1', 'true'].includes(query.get('refresh') ?? '');
-          const discovered = await oauth.catalog(spec.name, signal, refresh);
+          const network = resolveEnvRefs(config.data.network.proxy ?? '', { ...this.#environment });
+          const proxy = connection.useProxy ? oauth.approvedProxy(spec.name, typeof network === 'string' ? network : null) : undefined;
+          const discovered = await oauth.catalog(spec.name, signal, refresh, proxy);
           const rowsWithMetadata = discovered.value.flatMap(item => {
             const id = spec.name === 'openai_codex' ? item.slug ?? item.id : item.id ?? item.slug ?? item.name;
             if (typeof id !== 'string' || !id) return [];
@@ -122,11 +126,30 @@ export class GatewayProviderModels {
     const apiKey = expand(connection.apiKey); if (!(spec.name === 'azure_openai' || spec.is_oauth || spec.is_local || spec.is_direct) && !apiKey) return { ...base, status: 'not_configured', message: 'Configure this provider before loading models.' };
     let authorized: string; try { authorized = approvedBase(apiBase); } catch { throw new GatewayReadError(501, 'model catalog endpoint is outside approved endpoint authority'); }
     if (!this.#bases.has(authorized)) throw new GatewayReadError(501, 'model catalog endpoint is outside approved endpoint authority');
-    if (connection.useProxy) throw new GatewayReadError(501, 'model catalog proxy transport is not implemented');
+    const network = resolveEnvRefs(config.data.network.proxy ?? '', { ...this.#environment });
+    const selectedProxy = connection.useProxy && typeof network === 'string' && network ? providerProxyAddress(network) : undefined;
+    if (connection.useProxy && (!this.#proxy || selectedProxy !== this.#proxy.address)) throw new GatewayReadError(501, 'Provider proxy is outside the approved transport scope.');
     const headers: Record<string, string> = { Accept: 'application/json' }; if (apiKey) headers[spec.name === 'minimax_anthropic' ? 'X-Api-Key' : 'Authorization'] = spec.name === 'minimax_anthropic' ? apiKey : `Bearer ${apiKey}`;
     const url = new URL(authorized + (spec.name === 'minimax_anthropic' && !authorized.endsWith('/v1') ? '/v1/models' : '/models'));
-    try { const result = await load(this.#client, url, headers, signal); signal.throwIfAborted(); if ([401, 403].includes(result.status)) return { ...base, status: 'not_configured', message: 'The provider rejected the configured credential.' }; if (result.status < 200 || result.status >= 300) return { ...base, status: 'error', message: `Model list request failed with HTTP ${result.status}.` }; const models = rows(result.body, spec); return { ...base, status: 'available', models, model_count: models.length }; }
+    try { const result = connection.useProxy ? await this.#loadProxy(url, headers, signal) : await load(this.#client, url, headers, signal); signal.throwIfAborted(); if ([401, 403].includes(result.status)) return { ...base, status: 'not_configured', message: 'The provider rejected the configured credential.' }; if (result.status < 200 || result.status >= 300) return { ...base, status: 'error', message: `Model list request failed with HTTP ${result.status}.` }; const models = rows(result.body, spec); return { ...base, status: 'available', models, model_count: models.length }; }
     catch (error) { if (signal.aborted || error instanceof GatewayReadError) throw error; return { ...base, status: 'error', message: 'Could not load models: local catalog request failed.' }; }
   }
-  async close(): Promise<void> { this.#closed = true; this.#client.close(); for (const controller of this.#pending.values()) controller.abort(); await Promise.allSettled(this.#pending.keys()); }
+  async #loadProxy(url: URL, headers: Record<string, string>, signal: AbortSignal): Promise<{ status: number; body: Json }> {
+    const active = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    const response = await this.#proxy!.transport.fetch(url, { method: 'GET', headers: new Headers(headers), signal: active });
+    if (!response.ok || !response.body) { await response.body?.cancel(); return { status: response.status, body: null }; }
+    const stream = response.body.getReader(), chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (true) {
+        const chunk = await stream.read();
+        if (chunk.done) break;
+        size += chunk.value.length;
+        if (size > 1024 * 1024) throw new GatewayReadError(413, 'model catalog response is too large');
+        chunks.push(chunk.value);
+      }
+    } finally { await stream.cancel(); stream.releaseLock(); }
+    return { status: response.status, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Json };
+  }
+  async close(): Promise<void> { this.#closed = true; this.#client.close(); this.#proxy?.transport.close(); for (const controller of this.#pending.values()) controller.abort(); await Promise.allSettled(this.#pending.keys()); }
 }

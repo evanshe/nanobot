@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
+import { ProviderProxy, providerProxyAddress } from '../provider/proxy.ts';
 import { ChatTransportError } from '../provider/errors.ts';
 import { GatewayReadError } from './reads.ts';
 import { copilotHeaders, oauthEndpoint, oauthFiles, oauthServices, xaiHeaders } from './oauth-contract.ts';
@@ -19,14 +20,14 @@ type Flow = {
   id: string; state: string; verifier: string; expires: number; abort: AbortController;
   redirect?: string; tokenEndpoint?: string; identityEndpoint?: string; code?: string;
   device?: string; interval: number; nextPoll: number; listener?: Server;
-  completion?: Promise<boolean>; timeout?: ReturnType<typeof setTimeout>;
+  proxy?: string; completion?: Promise<boolean>; timeout?: ReturnType<typeof setTimeout>;
 };
 type CatalogResult = { value: ConfigObject[]; source: 'remote' | 'cache' | 'stale' };
 type Credential = Readonly<{ token: Token; generation: number; signal: AbortSignal }>;
 type Account = {
   grant: OAuthAccess; generation: number; lifecycle: AbortController; queue: Promise<unknown>;
   flow?: Flow; token?: Token | null; refresh?: Promise<Credential>; exchange?: { token: string; expires: number };
-  catalog?: { expires: number; value: ConfigObject[] }; discovery?: Promise<CatalogResult>;
+  catalog?: { expires: number; value: ConfigObject[]; proxy?: string }; discovery?: { task: Promise<CatalogResult>; proxy?: string };
 };
 const text = (value: Json | undefined) => typeof value === 'string' ? value : '';
 const opaque = () => randomBytes(32).toString('base64url');
@@ -76,10 +77,12 @@ export class GatewayProviderOAuth {
   readonly #pending = new Set<Promise<unknown>>();
   readonly #root: string;
   readonly #authorize: (path: string) => Promise<void>;
+  readonly #proxy?: { address: string; transport: ProviderProxy };
   #closed = false;
-  constructor(root: string, grants: readonly OAuthAccess[], authorize: (path: string) => Promise<void>) {
+  constructor(root: string, grants: readonly OAuthAccess[], authorize: (path: string) => Promise<void>, proxy?: string) {
     this.#root = root;
     this.#authorize = authorize;
+    if (proxy) this.#proxy = { address: proxy, transport: new ProviderProxy(proxy) };
     for (const grant of grants) this.#accounts.set(grant.provider, { grant, generation: 0, lifecycle: new AbortController(), queue: Promise.resolve() });
   }
   has(provider: string): provider is OAuthName { return this.#accounts.has(provider as OAuthName); }
@@ -150,11 +153,19 @@ export class GatewayProviderOAuth {
     return oauthEndpoint(account.grant, oauthServices[provider].apiBase);
   }
 
-  async #request(account: Account, path: string, options: { signal: AbortSignal; form?: Record<string, string>; headers?: Record<string, string> }): Promise<ConfigObject> {
+  approvedProxy(provider: OAuthName, configured: string | null): string {
+    const proxy = configured ? providerProxyAddress(configured) : undefined;
+    if (provider === 'github_copilot' || !this.#proxy || proxy !== this.#proxy.address) throw new GatewayReadError(501, 'Provider proxy is outside the approved transport scope.');
+    return this.#proxy.address;
+  }
+
+  async #request(account: Account, path: string, options: { signal: AbortSignal; form?: Record<string, string>; headers?: Record<string, string>; proxy?: string }): Promise<ConfigObject> {
     const signal = AbortSignal.any([options.signal, AbortSignal.timeout(20_000)]);
     const headers = { accept: 'application/json', ...(account.grant.provider === 'github_copilot' ? copilotHeaders : account.grant.provider === 'xai_grok' ? xaiHeaders : {}), ...options.headers };
     try {
-      const response = await fetch(path, { method: options.form ? 'POST' : 'GET', headers, body: options.form ? new URLSearchParams(options.form) : undefined, redirect: 'manual', signal });
+      const request = { method: options.form ? 'POST' as const : 'GET' as const, headers: new Headers(headers), body: options.form ? new URLSearchParams(options.form) : undefined, signal };
+      if (options.proxy) this.approvedProxy(account.grant.provider, options.proxy);
+      const response = options.proxy ? await this.#proxy!.transport.fetch(new URL(path), request) : await fetch(path, { ...request, redirect: 'manual' });
       if (!response.body) throw new OAuthServiceError('missing_response');
       const reader = response.body.getReader(), chunks: Uint8Array[] = [];
       let size = 0;
@@ -221,9 +232,9 @@ export class GatewayProviderOAuth {
     });
   }
 
-  async start(provider: OAuthName, remoteBrowser: boolean): Promise<ConfigObject> {
+  async start(provider: OAuthName, remoteBrowser: boolean, proxy?: string): Promise<ConfigObject> {
     const account = this.#account(provider), service = oauthServices[provider];
-    const flow: Flow = { id: opaque(), state: opaque(), verifier: opaque(), expires: Date.now() + 600_000, abort: new AbortController(), interval: 5_000, nextPoll: 0 };
+    const flow: Flow = { id: opaque(), state: opaque(), verifier: opaque(), expires: Date.now() + 600_000, abort: new AbortController(), interval: 5_000, nextPoll: 0, proxy };
     await this.#serialize(account, async () => {
       this.#account(provider);
       this.#stopFlow(account.flow);
@@ -234,7 +245,7 @@ export class GatewayProviderOAuth {
       let authorization: string, userCode: string | undefined;
       if (provider === 'github_copilot') {
         const service = oauthServices[provider];
-        const data = await this.#request(account, endpoint(service.device), { signal: flow.abort.signal, form: { client_id: service.clientId, scope: service.scope } });
+        const data = await this.#request(account, endpoint(service.device), { signal: flow.abort.signal, proxy: flow.proxy, form: { client_id: service.clientId, scope: service.scope } });
         flow.device = safeToken(data.device_code);
         userCode = safeToken(data.user_code);
         flow.interval = positive(data.interval, 5) * 1000;
@@ -255,7 +266,7 @@ export class GatewayProviderOAuth {
           authorization = endpoint(oauthServices[provider].authorization);
           flow.tokenEndpoint = endpoint(oauthServices[provider].token);
         } else {
-          const discovered = await this.#request(account, endpoint(oauthServices[provider].discovery), { signal: flow.abort.signal });
+          const discovered = await this.#request(account, endpoint(oauthServices[provider].discovery), { signal: flow.abort.signal, proxy: flow.proxy });
           const issuer = account.grant.mockOrigin ?? 'https://auth.x.ai';
           const scoped = (value: Json | undefined) => {
             const url = new URL(text(value));
@@ -332,21 +343,21 @@ export class GatewayProviderOAuth {
       if (provider === 'github_copilot') {
         const service = oauthServices[provider];
         flow.nextPoll = Date.now() + flow.interval;
-        payload = await this.#request(account, oauthEndpoint(account.grant, service.token), { signal: flow.abort.signal, form: { client_id: service.clientId, device_code: flow.device!, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' } });
+        payload = await this.#request(account, oauthEndpoint(account.grant, service.token), { signal: flow.abort.signal, proxy: flow.proxy, form: { client_id: service.clientId, device_code: flow.device!, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' } });
         if (payload.error === 'authorization_pending' || payload.error === 'slow_down') {
           if (payload.error === 'slow_down') { flow.interval = Math.min(60_000, flow.interval + 5000); flow.nextPoll = Date.now() + flow.interval; }
           return false;
         }
         if (payload.error) throw new OAuthServiceError(text(payload.error));
         if (safeToken(payload.access_token)) {
-          const profile = await this.#request(account, oauthEndpoint(account.grant, service.identity), { signal: flow.abort.signal, headers: { authorization: `token ${safeToken(payload.access_token)}` } }).catch(() => ({} as ConfigObject));
+          const profile = await this.#request(account, oauthEndpoint(account.grant, service.identity), { signal: flow.abort.signal, proxy: flow.proxy, headers: { authorization: `token ${safeToken(payload.access_token)}` } }).catch(() => ({} as ConfigObject));
           identity = safeAccount(profile.login);
         }
       } else {
         const service = oauthServices[provider];
-        payload = await this.#request(account, flow.tokenEndpoint!, { signal: flow.abort.signal, form: { grant_type: 'authorization_code', code: flow.code!, code_verifier: flow.verifier, redirect_uri: flow.redirect!, client_id: service.clientId } });
+        payload = await this.#request(account, flow.tokenEndpoint!, { signal: flow.abort.signal, proxy: flow.proxy, form: { grant_type: 'authorization_code', code: flow.code!, code_verifier: flow.verifier, redirect_uri: flow.redirect!, client_id: service.clientId } });
         if (flow.identityEndpoint && safeToken(payload.access_token)) {
-          const profile = await this.#request(account, flow.identityEndpoint, { signal: flow.abort.signal, headers: { authorization: `Bearer ${safeToken(payload.access_token)}` } }).catch(() => ({} as ConfigObject));
+          const profile = await this.#request(account, flow.identityEndpoint, { signal: flow.abort.signal, proxy: flow.proxy, headers: { authorization: `Bearer ${safeToken(payload.access_token)}` } }).catch(() => ({} as ConfigObject));
           identity = safeAccount(profile.email ?? profile.sub);
         }
       }
@@ -378,7 +389,7 @@ export class GatewayProviderOAuth {
     });
   }
 
-  async credential(provider: OAuthName, signal?: AbortSignal, staleToken?: string): Promise<Credential> {
+  async credential(provider: OAuthName, signal?: AbortSignal, staleToken?: string, proxy?: string): Promise<Credential> {
     const account = this.#account(provider);
     const { token, generation, lifecycle } = await abortable(this.#serialize(account, async () => ({ token: await this.#load(account), generation: account.generation, lifecycle: account.lifecycle })), signal);
     if (!token) throw new ChatTransportError('Provider sign-in is required.', { status: 401, kind: 'oauth_auth_required', shouldRetry: false });
@@ -400,7 +411,7 @@ export class GatewayProviderOAuth {
       if (!force && token.expires > Date.now() + margin || !force && !token.refresh && token.expires > Date.now()) return { token, generation, signal: lifecycle.signal };
       if (!token.refresh) throw new ChatTransportError('Provider sign-in expired.', { status: 401, kind: 'oauth_auth_required', shouldRetry: false });
       const service = oauthServices[provider];
-      const result = await this.#request(account, oauthEndpoint(account.grant, service.token), { signal: lifecycle.signal, form: { grant_type: 'refresh_token', refresh_token: token.refresh, client_id: service.clientId } });
+      const result = await this.#request(account, oauthEndpoint(account.grant, service.token), { signal: lifecycle.signal, proxy, form: { grant_type: 'refresh_token', refresh_token: token.refresh, client_id: service.clientId } });
       const replacement = this.#token(result, provider, token);
       await this.#serialize(account, async () => { active(); await this.#write(account, replacement, active); });
       return { token: replacement, generation, signal: lifecycle.signal };
@@ -421,11 +432,11 @@ export class GatewayProviderOAuth {
     return { api: responses && (automatic === 'responses' || !chat) ? 'responses' : 'chat_completions', fallbackToChat: chat };
   }
 
-  async catalog(provider: OAuthName, signal?: AbortSignal, refresh = false): Promise<CatalogResult> {
+  async catalog(provider: OAuthName, signal?: AbortSignal, refresh = false, proxy?: string): Promise<CatalogResult> {
     const account = this.#account(provider);
-    if (!refresh && account.catalog && account.catalog.expires > Date.now()) return { value: structuredClone(account.catalog.value), source: 'cache' };
+    if (!refresh && account.catalog && account.catalog.expires > Date.now() && account.catalog.proxy === proxy) return { value: structuredClone(account.catalog.value), source: 'cache' };
     const discover = async (): Promise<CatalogResult> => {
-      const auth = await this.credential(provider, account.lifecycle.signal);
+      const auth = await this.credential(provider, account.lifecycle.signal, undefined, proxy);
       const headers: Record<string, string> = { authorization: `Bearer ${auth.token.access}` };
       if (provider === 'openai_codex') {
         if (!auth.token.account_id) throw new OAuthServiceError('missing_account', 401);
@@ -440,28 +451,29 @@ export class GatewayProviderOAuth {
       }
       const url = this.endpoint(provider) + '/models' + (provider === 'openai_codex' ? '?client_version=99.99.99' : '');
       try {
-        const data = await this.#request(account, url, { signal: auth.signal, headers });
+        const data = await this.#request(account, url, { signal: auth.signal, headers, proxy });
         auth.signal.throwIfAborted();
         const raw = data.data ?? data.models;
         if (!Array.isArray(raw) || raw.length > 2000) throw new OAuthServiceError('invalid_catalog');
         const value = raw.filter(object);
         if (!value.length) throw new OAuthServiceError('empty_catalog');
-        account.catalog = { expires: Date.now() + 600_000, value };
+        account.catalog = { expires: Date.now() + 600_000, value, proxy };
         return { value, source: 'remote' };
       } catch (error) {
         auth.signal.throwIfAborted();
-        if (account.catalog && !(error instanceof OAuthServiceError && error.status === 401)) return { value: account.catalog.value, source: 'stale' };
+        if (account.catalog && account.catalog.proxy === proxy && !(error instanceof OAuthServiceError && error.status === 401)) return { value: account.catalog.value, source: 'stale' };
         throw error;
       }
     };
-    const task = account.discovery ?? this.#track(discover().finally(() => { if (account.discovery === task) account.discovery = undefined; }));
-    account.discovery = task;
+    const task = account.discovery?.proxy === proxy && account.discovery ? account.discovery.task : this.#track(discover().finally(() => { if (account.discovery?.task === task) account.discovery = undefined; }));
+    account.discovery = { task, proxy };
     return structuredClone(await abortable(task, signal));
   }
 
   async close(): Promise<void> {
     this.#closed = true;
     for (const account of this.#accounts.values()) { this.#stopFlow(account.flow); account.flow = undefined; this.#invalidate(account); }
+    this.#proxy?.transport.close();
     await Promise.allSettled([...this.#pending]);
   }
 }

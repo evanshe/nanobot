@@ -16,6 +16,7 @@ from typing import Any, NotRequired, TypedDict, cast
 from urllib.parse import urlsplit
 
 from nanobot import __version__
+from nanobot.config.network import NetworkConfig
 
 
 class ProviderBinding(TypedDict):
@@ -32,6 +33,7 @@ class PilotServices(TypedDict):
     providers: list[ProviderBinding]
     httpOrigins: list[str]
     oauthProviders: NotRequired[list[OAuthBinding]]
+    providerProxy: NotRequired[str]
 
 
 def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
@@ -40,7 +42,7 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
         raise ValueError("Explicit provider and HTTP-origin registry required")
     data = cast(dict[str, object], raw)
     providers, origins = data.get("providers"), data.get("httpOrigins")
-    if set(data) - {"providers", "httpOrigins", "oauthProviders"} or not isinstance(providers, list) or not isinstance(origins, list):
+    if set(data) - {"providers", "httpOrigins", "oauthProviders", "providerProxy"} or not isinstance(providers, list) or not isinstance(origins, list):
         raise ValueError("Invalid explicit service registry")
     bindings: list[ProviderBinding] = []
     for item in cast(list[object], providers):
@@ -93,6 +95,13 @@ def read_services(path: Path, *, synthetic: bool = False) -> PilotServices:
                 binding["mockOrigin"] = origin.rstrip("/")
             grants.append(binding)
         result["oauthProviders"] = grants
+    if "providerProxy" in data:
+        raw_proxy = data["providerProxy"]
+        if not isinstance(raw_proxy, str) or "${" in raw_proxy or not (proxy := NetworkConfig.normalize_proxy(raw_proxy)):
+            raise ValueError("An explicit provider proxy URL is required")
+        if synthetic and urlsplit(proxy).hostname not in {"127.0.0.1", "::1"}:
+            raise ValueError("Synthetic provider proxies must use loopback")
+        result["providerProxy"] = proxy
     return result
 
 
@@ -299,6 +308,8 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
                 preset.pop(name, None)
         first = services["providers"][0]
         projected = {"agents": {"defaults": defaults}, "providers": {"openai": {"apiBase": first["providerBase"], "apiKey": first["apiKey"], "api": {"supportedApis": ["chat_completions"], "preferredApi": "chat_completions"}}}, "modelPresets": presets, "tools": tools, "channels": {"websocket": {"enabled": True, "host": "127.0.0.1", "port": 0, "tokenIssueSecret": secrets.token_urlsafe(32)}}, "gateway": {"host": "127.0.0.1", "port": 0, "heartbeat": {"enabled": False}}}
+        if "providerProxy" in services:
+            projected["network"] = {"proxy": services["providerProxy"]}
         _private_json(temporary["configRoot"] / "config.json", projected)
         manifest = {"schema_version": 1, "runtime": "typescript", "version": __version__, "provenance": provenance, "source": {name: str(path) for name, path in original.items()}, "target": {name: str(path) for name, path in target.items()}, "services": services, "model": model, "source_snapshot": {name: record[4] for name, record in records.items()}, "excluded_source_domains": sorted(_EXCLUDED_CONFIG), "external_owners_disabled": ["cron", "triggers", "delivery", "channels", "dream", "tracing", "plugins", "mcp", "cli", "write_recovery"]}
         _private_json(staging / "pilot.json", manifest)

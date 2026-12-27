@@ -72,7 +72,7 @@ export class DevelopmentModelRuntime {
     try {
       let previous: string | undefined;
       for (let attempt = 0; ; attempt++) {
-        const { token, generation, signal: lease } = await oauth.credential(provider, signal, previous);
+        const { token, generation, signal: lease } = await oauth.credential(provider, signal, previous, options.proxy);
         if (provider === 'openai_codex' && !token.account_id) throw new ChatTransportError('Codex sign-in has no account identity.', { status: 401, kind: 'oauth_auth_required', shouldRetry: false });
         const headers: Record<string, string> = provider === 'github_copilot' ? copilotHeaders : provider === 'openai_codex' ? {
           'chatgpt-account-id': token.account_id!, 'openai-beta': 'responses=experimental',

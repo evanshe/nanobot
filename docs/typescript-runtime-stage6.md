@@ -6,13 +6,13 @@ The isolated installed pilot now resolves a saved Responses API declaration on a
 
 The provider handles ordinary JSON and SSE Responses, including converted message and tool inputs, reasoning summaries, function arguments, refusal text and usage. A terminal event releases the response even if a server leaves the connection open. Cancellation closes the request and prevents protocol fallback. When Chat Completions is also available, a structured Responses feature rejection can fall back and opens a per-model and reasoning-level circuit after repeated rejection. Responses-only declarations retain the original error.
 
-The same-version installed fixture switches the active provider protocol over authenticated settings between turns, restarts the Node process and uses the real browser and installed TUI to observe the resulting conversation. Local HTTP comparison with the Python provider covers streaming and nonstreaming wire bodies and response data. Responses WebSocket continuity, native compaction and opaque reasoning replay, further registered adapters, proxy routing and OAuth remain separate pending 6.1 work. Python remains the default runtime.
+The same-version installed fixture switches the active provider protocol over authenticated settings between turns, restarts the Node process and uses the real browser and installed TUI to observe the resulting conversation. Local HTTP comparison with the Python provider covers streaming and nonstreaming wire bodies and response data.
 
 ### Registry Chat Completions and Azure Responses
 
 An already admitted API endpoint and credential can now serve a registered OpenAI-compatible provider or Azure OpenAI. Provider defaults and named-preset request overrides resolve against that approved connection for each turn. The runtime snapshots case-insensitive headers, exact query and body keys, wire model prefixes and reasoning options. Existing calls retain their admitted values when settings change. Redirects and headers that conflict with the bound transport are refused. Azure uses the deployment name and authenticated `/openai/v1/responses` route.
 
-The differential fixture compares actual Python and TypeScript request bodies on the same synthetic endpoint for DashScope, Mistral, Gemini, OpenRouter and Azure. The installed two-client fixture uses authenticated settings to add the Azure connection and switch the model. After restart, the browser runs the Azure protocol through the same approved endpoint and the installed TUI reads the committed result. The current Azure pilot uses an explicit API key. Managed identity, Anthropic Messages, Bedrock, proxy routing and the remaining OAuth and Responses work are pending.
+The differential fixture compares actual Python and TypeScript request bodies on the same synthetic endpoint for DashScope, Mistral, Gemini, OpenRouter and Azure. The installed two-client fixture uses authenticated settings to add the Azure connection and switch the model. After restart, the browser runs the Azure protocol through the same approved endpoint and the installed TUI reads the committed result.
 
 ### Anthropic Messages and Bedrock Converse
 
@@ -26,7 +26,7 @@ The pilot service registry accepts an optional `oauthProviders` array containing
 
 Codex callback URLs, Copilot device approval and xAI authorization codes or loopback callbacks use the existing authenticated provider-settings requests. OAuth tokens are stored in private pilot-owned files. Concurrent requests share a refresh or Copilot token exchange. Logout invalidates the account's leases and catalog and prevents a delayed token response from restoring credentials. Saved credentials survive process restart, while pending authorization flows remain process-local. The settings and model-list endpoints expose account status and model metadata. HTTP model requests use the acquired credentials on their launch-approved account endpoints.
 
-Tests cover local synthetic OAuth services through actual gateway settings, three account model routes, callback state verification, device polling, shared refresh, catalog caching, logout during a blocked refresh, and persistence. The public installed fixture enrolls xAI and exercises a refreshed credential through the shipped browser, SSH proxy and TUI. Codex WebSocket continuity and persistent opaque Responses state remain separate from this OAuth batch.
+Tests cover local synthetic OAuth services through actual gateway settings, three account model routes, callback state verification, device polling, shared refresh, catalog caching, logout during a blocked refresh, and persistence. The public installed fixture enrolls xAI and exercises a refreshed credential through the shipped browser, SSH proxy and TUI.
 
 ### Responses continuity and Codex WebSocket transport
 
@@ -35,3 +35,13 @@ Responses execution records a private continuation only after a terminal complet
 Codex can reuse a WebSocket for the same authenticated session and matching request properties. If the server explicitly invalidates the preceding response ID, the runtime reopens the socket and submits the full known input once. An unavailable upgrade can use HTTP before sending model input. Partial output or cancellation closes the connection without replaying the request. The socket and continuation identity follow the approved account binding.
 
 Local fixtures cover real WebSocket reuse, rejected continuation IDs, partial output without HTTP replay, compaction negotiation and SQLite reload with a private encrypted item. The installed pilot fixture runs Codex OAuth and refreshed WebSocket execution from the public listener with the production browser and checks that private provider items remain absent from the public transcript.
+
+### Explicit provider proxy
+
+The service manifest can grant one `providerProxy` URL. It seeds the private `network.proxy` setting. Setting `use_proxy` for an OpenAI-compatible provider, Anthropic, Codex or xAI routes that provider's supported HTTP, catalog or WebSocket requests through the granted proxy. HTTP, HTTPS, SOCKS5 and SOCKS5 with proxy-side DNS are supported. The runtime checks the private saved URL against its launch grant, retains the route for admitted requests, refuses redirects and fails closed when the proxy is unavailable. Synthetic manifests only grant loopback proxies. Scope for general-purpose HTTP tools is independent of this provider grant.
+
+### Installed pilot scope
+
+The same-version Linux x64 pilot supports the registered compatible adapters on approved connections, native Anthropic Messages, Azure Responses with an API key, Bedrock Converse with a bearer API key, and instance-owned Codex, Copilot and xAI OAuth accounts. Codex WebSocket execution and Responses HTTP/SSE, continuation and compaction are bound to the approved endpoint and account where applicable. The pilot leaves Azure managed identity and the AWS host credential chain to the Python runtime because copied pilot profiles carry explicit service grants and own their authorization state. Python remains the default runtime. General session write recovery stays outside the pilot authorization scope.
+
+Local comparisons use the actual Python provider contracts and isolated loopback services. Installed coverage includes production browser and TUI, restart, isolated SSH and explicitly proxied Codex login, refresh and WebSocket execution.

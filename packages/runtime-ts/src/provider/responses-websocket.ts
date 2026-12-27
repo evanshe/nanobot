@@ -7,6 +7,7 @@ import { ChatTransportError } from './errors.ts';
 import { consumeResponses } from './responses.ts';
 import { responseFingerprint, responseInputFingerprint, responseItems, snapshotCapture } from './responses-state.ts';
 import type { ResponsesCapture } from './responses-state.ts';
+import type { ProviderProxy } from './proxy.ts';
 import type { NativeCallbacks } from './native-messages.ts';
 
 type Entry = {
@@ -103,6 +104,8 @@ class WebSocketEvents {
 export class ResponsesWebSocketPool {
   readonly #sessions = new Map<string, Entry>();
   #closed = false;
+  readonly #proxy?: ProviderProxy;
+  constructor(proxy?: ProviderProxy) { this.#proxy = proxy; }
 
   #reset(entry: Entry): void {
     const socket = entry.socket;
@@ -122,7 +125,7 @@ export class ResponsesWebSocketPool {
     const upgrade = new Headers(headers);
     for (const name of ['accept', 'content-type', 'openai-beta']) upgrade.delete(name);
     upgrade.set('openai-beta', 'responses_websockets=2026-02-06');
-    const socket = new WebSocket(address, { headers: Object.fromEntries(upgrade), followRedirects: false, handshakeTimeout: 15_000, maxPayload: 16 * 1024 * 1024 });
+    const socket = new WebSocket(address, { headers: Object.fromEntries(upgrade), followRedirects: false, handshakeTimeout: 15_000, maxPayload: 16 * 1024 * 1024, agent: this.#proxy?.agent(address.protocol) });
     socket.on('error', () => {}); // An idle socket can fail without a caller.
     entry.socket = socket;
     return new Promise<boolean>((resolve, reject) => {

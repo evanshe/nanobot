@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { providerProxyAddress } from '../provider/proxy.ts';
 import { isHostedSearch } from '../provider/responses.ts';
 import type { ChatProviderOptions } from '../provider/chat.ts';
 import { ConfigLoadError, resolveConfigEnvVars, Configuration } from '../config/index.ts';
@@ -14,7 +15,7 @@ import { isOAuthName, oauthEndpoint, oauthServices } from './oauth-contract.ts';
 import type { OAuthAccess, OAuthName } from './oauth-contract.ts';
 import { GatewayReadError } from './reads.ts';
 export type DevelopmentTransportBinding = Readonly<{ providerBase: string; apiKey: string }>;
-export type DevelopmentModelBinding = DevelopmentTransportBinding & Readonly<{ additionalBindings?: readonly DevelopmentTransportBinding[]; responses?: boolean; registered?: boolean; oauthProviders?: readonly OAuthAccess[] }>;
+export type DevelopmentModelBinding = DevelopmentTransportBinding & Readonly<{ additionalBindings?: readonly DevelopmentTransportBinding[]; responses?: boolean; registered?: boolean; oauthProviders?: readonly OAuthAccess[]; providerProxy?: string }>;
 export const developmentTransportBindings = (binding: DevelopmentModelBinding): readonly DevelopmentTransportBinding[] => [binding, ...binding.additionalBindings ?? []];
 type ModelOptions = { metadata?: ConfigObject; hasMedia?: boolean; environment?: Readonly<Record<string, string | undefined>> };
 export type DevelopmentModelSnapshot = Readonly<{ modelName: string; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset: string | null; runtimeId: string; requestApi?: 'responses' | 'chat_completions' | 'anthropic_messages' | 'bedrock_converse'; responsesFallback?: boolean; responsesReplay?: 'plaintext' | 'encrypted' }>;
@@ -23,18 +24,25 @@ function resolvedEnvironment(input: Configuration, options: ModelOptions): Confi
 }
 type ResolvedRoute = NonNullable<ReturnType<typeof resolveSettingsModelRoute>>;
 type WirePlan = { transport: number; options?: ChatProviderOptions; key?: string; oauth?: OAuthName };
-type RouteBinding = { index: number; spec: ReturnType<typeof settingsConnectionSpec>; base: string; oauth?: OAuthName };
+type RouteBinding = { index: number; spec: ReturnType<typeof settingsConnectionSpec>; base: string; proxy?: string; oauth?: OAuthName };
 
-function boundConnection(route: ResolvedRoute | null, binding: DevelopmentModelBinding): RouteBinding {
+function boundConnection(route: ResolvedRoute | null, binding: DevelopmentModelBinding, networkProxy?: string | null): RouteBinding {
   if (!route) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
   const { name, connection } = route, canonical = settingsProviderSpec(name);
   if (canonical && !binding.registered && !['openai', 'custom'].includes(name)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
   const spec = canonical ? settingsConnectionSpec(canonical, connection) : settingsDynamicSpec(name, connection);
+  let proxy: string | undefined;
+  if (connection.useProxy) {
+    const enabled = binding.providerProxy && networkProxy ? providerProxyAddress(networkProxy) : undefined;
+    const supportsProxy = ['openai_compat', 'anthropic', 'openai_codex', 'xai_grok'].includes(spec.backend);
+    if (!supportsProxy || !enabled || enabled !== binding.providerProxy) throw new GatewayReadError(501, 'Provider proxy is outside the approved transport scope.');
+    proxy = enabled;
+  }
   if (spec.is_oauth) {
     const grant = binding.oauthProviders?.find(candidate => candidate.provider === name);
     if (!binding.registered || !grant || !isOAuthName(name)) throw new GatewayReadError(501, 'unsupported capability: webui.provider-oauth.v1');
-    if (connection.useProxy || connection.apiKey || connection.apiBase || connection.extraHeaders || connection.extraQuery) throw new GatewayReadError(501, 'OAuth models require their approved account transport.');
-    return { index: -1, spec, base: oauthEndpoint(grant, oauthServices[name].apiBase), oauth: name };
+    if (connection.apiKey || connection.apiBase || connection.extraHeaders || connection.extraQuery) throw new GatewayReadError(501, 'OAuth models require their approved account transport.');
+    return { index: -1, spec, base: oauthEndpoint(grant, oauthServices[name].apiBase), oauth: name, proxy };
   }
   const backends = binding.registered ? ['openai_compat', 'azure_openai', 'anthropic', 'bedrock'] : ['openai_compat', 'azure_openai'];
   if (!backends.includes(spec.backend) || spec.is_oauth || spec.is_transcription_only) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
@@ -52,9 +60,9 @@ function boundConnection(route: ResolvedRoute | null, binding: DevelopmentModelB
   if (index < 0) throw new GatewayReadError(501, 'model selection is outside the bound development provider');
   const api = connection.api;
   if (!binding.responses && !binding.registered && api && (!api.supportedApis.includes('chat_completions') || api.preferredApi !== null && api.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
-  if (connection.useProxy || !binding.registered && (connection.thinkingStyle || hasOverrides(connection))) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
+  if (!binding.registered && (connection.thinkingStyle || hasOverrides(connection))) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
   if (binding.registered && !connection.apiKey && (['azure_openai', 'bedrock'].includes(spec.backend) || !(name === 'openai' || spec.is_direct || spec.is_local))) throw new GatewayReadError(400, `No API key configured for provider '${name}'.`);
-  return { index, spec, base };
+  return { index, spec, base, proxy };
 }
 
 function hasOverrides(overrides: Pick<ProviderConfig, 'extraHeaders' | 'extraBody' | 'extraQuery'>): boolean {
@@ -66,7 +74,7 @@ export function developmentBoundProviderKeys(input: Configuration, binding: Deve
   for (const name of Object.keys(config.data.providers)) {
     const canonical = settingsCatalog.providers.find(spec => spec.config_key === name);
     const connection = settingsProviderConnection(config, canonical?.name ?? name);
-    try { boundConnection(connection ? { name: canonical?.name ?? name, connection } : null, binding); result.push(name); }
+    try { boundConnection(connection ? { name: canonical?.name ?? name, connection } : null, binding, config.data.network.proxy); result.push(name); }
     catch (error) { if (!(error instanceof GatewayReadError)) throw error; }
   }
   return result;
@@ -88,7 +96,7 @@ function snapshotResolved(config: Configuration, binding: DevelopmentModelBindin
 
   const defaults = config.data.agents.defaults, name = selected?.name ?? (local.basePreset === null ? defaults.modelPreset ?? 'default' : resolveSessionPresetName(config, local.basePreset));
   const preset = selected?.preset ?? selectedPreset(config, name);
-  const route = resolveSettingsModelRoute(config, preset), approved = boundConnection(route, binding);
+  const route = resolveSettingsModelRoute(config, preset), approved = boundConnection(route, binding, config.data.network.proxy);
   if (!binding.registered && route!.name !== 'openai' && preset.model.includes('/') && preset.model.split('/')[0].replaceAll('-', '_').toLowerCase() === route!.name.replaceAll('-', '_').toLowerCase()) throw new GatewayReadError(501, 'custom provider model prefixes are not implemented');
   for (const value of [preset.api]) if (!binding.responses && !binding.registered && value && (!value.supportedApis.includes('chat_completions') || value.preferredApi !== null && value.preferredApi !== 'chat_completions')) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
   if (approved.spec.backend === 'bedrock' && (preset.extraHeaders && Object.keys(preset.extraHeaders).length || preset.extraQuery && Object.keys(preset.extraQuery).length)) throw new GatewayReadError(400, 'Bedrock model presets support only body overrides');
@@ -153,7 +161,7 @@ function wirePlan(route: ResolvedRoute, approved: RouteBinding, connection: Prov
   if (approved.oauth) {
     const oauth = approved.oauth;
     const options: ChatProviderOptions = {
-      oauth, apiBase: approved.base, modelPrefix: [oauth], automaticAccountApi: oauth === 'github_copilot' && automaticApi,
+      oauth, apiBase: approved.base, proxy: approved.proxy, modelPrefix: [oauth], automaticAccountApi: oauth === 'github_copilot' && automaticApi,
       disableRedirects: true, idleTimeoutMs: 120_000, requestTimeoutMs: 120_000,
       ...(protocol.requestApi === 'responses' ? { responses: {
         fallbackToChat: protocol.responsesFallback === true, reasoningReplay: 'encrypted',
@@ -168,7 +176,7 @@ function wirePlan(route: ResolvedRoute, approved: RouteBinding, connection: Prov
     if (!binding.registered) throw new GatewayReadError(501, 'unsupported capability: webui.provider-protocols.v1');
     const native = protocol.requestApi === 'anthropic_messages' ? 'anthropic' : 'bedrock';
     const options: ChatProviderOptions = {
-      native, apiBase: approved.base, apiKey: route.connection.apiKey || '',
+      native, apiBase: approved.base, proxy: approved.proxy, apiKey: route.connection.apiKey || '',
       modelPrefix: native === 'bedrock' ? ['bedrock'] : spec.backend === 'anthropic' ? ['anthropic'] : spec.strip_model_prefix || spec.strip_model_prefixes,
       disableRedirects: true, idleTimeoutMs: 120_000, requestTimeoutMs: 120_000,
       extraBody: connection.extraBody ? structuredClone(connection.extraBody) : undefined,
@@ -180,6 +188,7 @@ function wirePlan(route: ResolvedRoute, approved: RouteBinding, connection: Prov
   }
   const options: ChatProviderOptions = {
     apiBase: approved.base,
+    proxy: approved.proxy,
     apiKey: route.connection.apiKey ?? '',
     idleTimeoutMs: 120_000,
     requestTimeoutMs: 120_000,

@@ -5,6 +5,7 @@ import { ChatTransportError, chatFailure, resolveChatIdleTimeoutMs } from './err
 import type { ChatErrorMetadata } from './errors.ts';
 import { ChatToolAccumulator, chatUsage, parseChatToolCalls, replayChatArguments } from './values.ts';
 import type { ChatToolCall, ChatToolDelta, ChatUsage } from './values.ts';
+import { ProviderProxy } from './proxy.ts';
 import { ResponsesWebSocketPool } from './responses-websocket.ts';
 import { captureResponsesState, responsesContinuation } from './responses-state.ts';
 import type { ProviderConversationState, ResponsesCapture } from './responses-state.ts';
@@ -23,7 +24,7 @@ export type ChatRequest = {
 export type ChatResponse = Partial<ChatErrorMetadata> & { request_count?: number; providerState?: ProviderConversationState; thinking_blocks?: ConfigObject[]; is_fallback?: boolean; primary_error_kind?: string; content: string | null; reasoning_content: string | null; finish_reason: string; tool_calls: ChatToolCall[]; usage: ChatUsage | null };
 export type ChatCallbacks = { onStreamRecover?: () => void | Promise<void>; onContentDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onThinkingDelta?: (text: string, signal: AbortSignal) => void | Promise<void>; onToolCallDelta?: (delta: ChatToolDelta, signal: AbortSignal) => void | Promise<void> };
 export type ChatProviderOptions = {
-  apiBase: string; apiKey?: string; defaultModel?: string; extraHeaders?: Record<string, string>;
+  apiBase: string; apiKey?: string; proxy?: string; defaultModel?: string; extraHeaders?: Record<string, string>;
   extraBody?: ConfigObject; extraQuery?: Record<string, string>; idleTimeoutMs?: number; requestTimeoutMs?: number;
   disableRedirects?: boolean; responsesOwner?: string; nativeCompaction?: boolean; responses?: { fallbackToChat: boolean; reasoningReplay?: 'plaintext' | 'encrypted'; reasoningNone?: boolean };
   modelPrefix?: boolean | string[]; compatibility?: ChatCompatibility; azure?: boolean;
@@ -124,12 +125,14 @@ export class OpenAIChatProvider {
   #closed = false;
   #compactionDisabled = false;
   readonly #websocket?: ResponsesWebSocketPool;
+  readonly #proxy?: ProviderProxy;
   readonly #responsesFailures = new Map<string, { count: number; at: number; probing: boolean }>();
 
   constructor(options: ChatProviderOptions) {
     for (const value of [options.idleTimeoutMs, options.requestTimeoutMs]) if (value !== undefined && (!Number.isFinite(value) || value <= 0)) throw new RangeError('Provider timeouts must be positive finite milliseconds');
     this.#options = structuredClone(options);
-    if (options.oauth === 'openai_codex') this.#websocket = new ResponsesWebSocketPool();
+    if (options.proxy) this.#proxy = new ProviderProxy(options.proxy);
+    if (options.oauth === 'openai_codex') this.#websocket = new ResponsesWebSocketPool(this.#proxy);
   }
   #track<T>(task: Promise<T>): Promise<T> {
     this.#pending.add(task); void task.finally(() => this.#pending.delete(task)).catch(() => {}); return task;
@@ -166,6 +169,7 @@ export class OpenAIChatProvider {
   async close(): Promise<void> {
     this.#closed = true; for (const controller of this.#controllers) controller.abort(new DOMException('Chat provider closed', 'AbortError'));
     this.#websocket?.close();
+    this.#proxy?.close();
     await Promise.allSettled([...this.#pending]);
   }
   #model(request: ChatRequest): string {
@@ -230,7 +234,8 @@ export class OpenAIChatProvider {
   }
   async #post(path: string, body: ConfigObject, signal: AbortSignal, sessionKey?: string): Promise<Response> {
     const url = this.#url(path), headers = this.#headers(path, body, sessionKey);
-    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal, redirect: this.#options.disableRedirects || isLocalChatEndpoint(this.#options.apiBase) ? 'manual' : 'follow' });
+    const options = { method: 'POST' as const, headers, body: JSON.stringify(body), signal };
+    const response = await (this.#proxy?.fetch(url, options) ?? fetch(url, { ...options, redirect: this.#options.disableRedirects || isLocalChatEndpoint(this.#options.apiBase) ? 'manual' : 'follow' }));
     if (!response.ok) {
       const body = await response.text(); let payload: unknown; try { payload = JSON.parse(body); } catch { payload = null; }
       throw new ChatTransportError(`HTTP ${response.status}: ${body.slice(0, 500)}`, { status: response.status, headers: response.headers, ...(object(payload) ? { payload } : {}) });

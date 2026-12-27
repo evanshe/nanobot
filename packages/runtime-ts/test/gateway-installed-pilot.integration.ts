@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { OAuthFixture } from './provider-oauth-fixture.ts';
+import { providerProxyFixture } from './provider-proxy-fixture.ts';
 import { awsEvent } from './provider-native-frames.ts';
 import type { ConfigObject } from '../src/config/decoder.ts';
 const checkout = fileURLToPath(new URL('../../../', import.meta.url));
@@ -139,8 +140,10 @@ test('public installed production Chrome and TUI share one execution, recover di
   });
   provider.listen(0, '127.0.0.1'); await once(provider, 'listening'); t.after(() => { provider.closeAllConnections(); provider.close(); }); const address = provider.address(); assert.ok(address && typeof address !== 'string'); const providerPort = address.port;
   oauthFixture.origin = `http://127.0.0.1:${providerPort}`;
+  const proxy = await providerProxyFixture(oauthFixture.origin);
+  t.after(() => proxy.close());
   await writeFile(join(source.configRoot, 'config.json'), JSON.stringify({ agents: { defaults: { workspace: source.workspaceRoot } }, tools: { exec: { enable: true }, web: { enable: false } } }));
-  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
+  const services = join(directory, 'services.json'); await writeFile(services, JSON.stringify({ providers: [{ providerBase: `http://127.0.0.1:${providerPort}/v1`, apiKey: 'SYNTHETIC_PUBLIC_KEY' }], httpOrigins: [], providerProxy: proxy.url, oauthProviders: [{ provider: 'xai_grok', mockOrigin: oauthFixture.origin }, { provider: 'openai_codex', mockOrigin: oauthFixture.origin }] }), { mode: 0o600 });
   await command(join(checkout, '.venv/bin/python'), [join(checkout, 'scripts/install_ts_gateway_pilot.py'), '--destination', installation, '--node', process.execPath]);
   const python = join(installation, 'python-env/bin/python'), profile = join(directory, 'pilot/pilot.json');
   await command(python, ['-IB', '-m', 'nanobot.cli.typescript_pilot_profile', '--source-config', source.configRoot, '--source-state', source.stateRoot, '--source-workspace', source.workspaceRoot, '--destination', join(directory, 'pilot'), '--services', services, '--model', 'synthetic-model', '--provenance', 'synthetic-fixture', '--source-stopped'], { HOME: directory, PATH: '', LANG: 'C.UTF-8' });
@@ -175,6 +178,10 @@ test('public installed production Chrome and TUI share one execution, recover di
       });
     }
     try {
+      if (provider === 'openai_codex') {
+        const route = await edit('installed:codex-proxy', 'settings.provider.update', { provider, use_proxy: true });
+        assert.equal(route.ok, true, JSON.stringify(route.error));
+      }
       if (provider === 'xai_grok' || provider === 'openai_codex') {
         const started = await edit(`installed:oauth-start:${provider}`, 'settings.provider.oauth_login', { provider, remote_browser: true });
         assert.equal(started.ok, true, JSON.stringify(started.error));
@@ -252,6 +259,9 @@ test('public installed production Chrome and TUI share one execution, recover di
   await codexBrowser.done();
   assert.equal(codexWires.length, 1);
   assert.equal(oauthFixture.refreshes.get('openai_codex'), 1);
+  assert.deepEqual(proxy.paths.map(record => [record.path, record.upgrade]), [
+    ['/openai_codex/oauth/token', false], ['/openai_codex/oauth/token', false], ['/openai_codex/backend-api/codex/responses', true],
+  ]);
   const codexHistory = await (await fetch(String(connection.url) + '/api/sessions/' + encodeURIComponent('websocket:' + String(codexResult.chat)) + '/webui-thread', { headers: { Authorization: 'Bearer ' + remoteBoot.api_token } })).json();
   assert.match(JSON.stringify(codexHistory), /synthetic public shared answer/u);
   assert.doesNotMatch(JSON.stringify(codexHistory), /PRIVATE_SYNTHETIC_CODEX_STATE/u);
