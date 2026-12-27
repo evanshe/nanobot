@@ -97,3 +97,9 @@ The local fixture checks FIFO ownership, literal slash input, authenticated crea
 Copied jobs and triggers bind to a session generation when an operator enables them. The local CLI checks that generation against the selected profile before enqueuing, and the gateway checks it again before model execution. A turn waits while the bound conversation has interrupted input or a recovery checkpoint. Empty model responses and iteration limits without a valid final response are failed runs.
 
 The Cron executor reads only its managed schedule and audit files. A Cron-only profile can schedule jobs even if an ungranted workspace trigger store is damaged. Out-of-range deadlines are refused before publication, and affected legacy jobs appear disabled without blocking other jobs. Cron authoring, activation, and chat reassignment share the same input-length limit.
+
+### 6.3 review follow-ups
+
+- Up to sixteen Cron jobs or distinct local triggers can wait for unavailable conversations while holding their respective execution slots. Sixteen waits behind one interrupted conversation can delay work for otherwise available conversations.
+- Disabling a Cron job prevents future schedule admission. An already queued run that is waiting for an interrupted conversation can still execute its original instructions after the conversation becomes available.
+- After `/new` replaces a conversation generation, that conversation's model-facing Cron tool can still list, inspect, update, or delete jobs from the earlier generation because those management operations use the session key. Execution checks the bound generation.
