@@ -12,12 +12,12 @@ try {
   let length = 0;
   for await (const chunk of process.stdin) {
     length += chunk.length;
-    if (length > 160_000) throw new GatewayReadError(413, 'Trigger input exceeds capacity.');
+    if (length > 1024 * 1024) throw new GatewayReadError(413, 'Trigger input exceeds capacity.');
     chunks.push(chunk);
   }
   const input: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (!object(input) || typeof input.trigger !== 'string' || typeof input.content !== 'string') throw new GatewayReadError(400, 'Invalid trigger input.');
-  const pilot = await GatewayPilotAdmission.open(process.argv[2], input.observation);
+  const pilot = await GatewayPilotAdmission.open(process.argv[2], input.observation, input.kind === 'wheel' ? input : undefined);
   if (!pilot.services.triggers) throw new GatewayReadError(403, 'This private profile has no local trigger grant.');
   const paths = await GatewayPathAuthority.create({ source: pilot.source, target: pilot.target });
   const files = new AutomationStorage(pilot.target.configRoot, pilot.target.workspaceRoot, path => paths.automation(path), Date.now, true);

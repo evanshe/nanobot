@@ -1,3 +1,5 @@
+import { RuntimeMaintenanceError } from '../bus/admission.ts';
+import type { RuntimeAdmission } from '../bus/admission.ts';
 import { subagentCapabilities } from './subagent-reads.ts';
 import type { GatewaySubagentReads } from './subagent-reads.ts';
 import { mcpOAuthCallbackPath } from './mcp-oauth.ts';
@@ -27,7 +29,7 @@ import type { GatewayWorkspaces } from './workspaces.ts';
 import type { GatewaySidebarState } from './sidebar.ts';
 import type { GatewayChat } from './chat.ts';
 export type GatewayIdentity = { protocolVersion: 1; gatewayId: string; webui: { version: string; min_protocol: 1; max_protocol: 1; capabilities: string[] } };
-export type GatewayHttpOptions = { pilot?: GatewayPilotAdmission; webui?: GatewayWebUI; localResources?: GatewayLocalResources; localAssets?: GatewayLocalClientAssets; marketplace?: GatewaySkillsMarketplace; automations?: GatewayAutomations; subagents?: GatewaySubagentReads; transcription?: GatewayTranscription; maximumMessageBytes?: number; secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
+export type GatewayHttpOptions = { admission?: RuntimeAdmission; pilot?: GatewayPilotAdmission; webui?: GatewayWebUI; localResources?: GatewayLocalResources; localAssets?: GatewayLocalClientAssets; marketplace?: GatewaySkillsMarketplace; automations?: GatewayAutomations; subagents?: GatewaySubagentReads; transcription?: GatewayTranscription; maximumMessageBytes?: number; secret: string; version: string; port?: number; tokenTtlSeconds?: number; maximumTokens?: number; reads?: GatewayReads; chat?: GatewayChat; sidebar?: GatewaySidebarState; workspaces?: GatewayWorkspaces; attachments?: GatewayAttachments; media?: GatewayMedia; localAttachments?: GatewayLocalAttachments; skills?: GatewaySkills; settings?: GatewaySettings; commands?: GatewayHelpCommands; previews?: GatewayFilePreviews };
 export type GatewayHttp = { url: string; identity: GatewayIdentity; credentials: GatewayCredentials; close(): Promise<void> };
 export function singleHeader(request: IncomingMessage, name: string): string | undefined {
   const values: string[] = [];
@@ -55,8 +57,10 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   await options.localResources?.bindGateway(credentials.gatewayId);
   let url = '', closing = false;
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
-    void dispatch(request, response).catch(error => {
+    const operation = () => dispatch(request, response);
+    void (options.admission ? options.admission.withActivity(operation) : operation()).catch(error => {
       if (response.destroyed) return;
+      if (error instanceof RuntimeMaintenanceError) { response.setHeader('Connection', 'close'); jsonResponse(response, 503, { error: error.message }); return; }
       jsonResponse(response, error instanceof GatewayReadError ? error.status : 500, { error: error instanceof GatewayReadError ? error.message : 'gateway read failed' });
     });
   };

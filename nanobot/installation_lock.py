@@ -31,6 +31,10 @@ class FileLease:
 
     _handle: BinaryIO = field(repr=False)
 
+    def fileno(self) -> int:
+        """Expose a held descriptor to an explicitly supervised child."""
+        return self._handle.fileno()
+
     @contextmanager
     def inherit_for_exec(self) -> Generator[None]:
         """Keep a dedicated POSIX worker's lease when exec replaces its program.

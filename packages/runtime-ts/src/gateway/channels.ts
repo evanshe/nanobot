@@ -1,3 +1,4 @@
+import { privateWorkerEnvironment } from './private-environment.ts';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
@@ -50,7 +51,7 @@ class ChannelWorker {
       this.states.set(runtime, (instance.enabled ?? config.enabled) === true ? 'starting' : 'stopped');
     }
     this.#child = spawn(options.python, ['-IB', '-m', 'nanobot.cli.typescript_channel_transport', name, options.directory], {
-      cwd: options.directory, env: { PATH: '/usr/bin:/bin', HOME: options.directory, LANG: 'C.UTF-8' },
+      cwd: options.directory, env: privateWorkerEnvironment(options.directory),
       stdio: ['pipe', 'pipe', 'pipe'], detached: true,
     });
     this.#exit = new Promise(resolve => this.#child.once('close', () => { this.#disconnect(); resolve(); }));
@@ -298,7 +299,7 @@ class ChannelWorker {
 
   #terminate(): void {
     if (!this.#child.pid) return;
-    try { process.kill(-this.#child.pid, 'SIGKILL'); } catch (error) {
+    try { process.kill(process.platform === 'win32' ? this.#child.pid : -this.#child.pid, 'SIGKILL'); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
     }
   }

@@ -277,6 +277,8 @@ def test_start_background_writes_state_and_child_command(tmp_path, monkeypatch):
         "/tmp/workspace",
         "--config",
         "/tmp/config.json",
+        "--runtime",
+        "python",
     ]
     assert calls[0]["kwargs"]["start_new_session"] is True
     child_env = calls[0]["kwargs"]["env"]

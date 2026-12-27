@@ -13,7 +13,12 @@ import asyncio
 import os
 import time
 from collections.abc import Callable
-from contextlib import AbstractContextManager, ExitStack
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    AsyncExitStack,
+    ExitStack,
+)
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -90,9 +95,9 @@ def _coordinator_present(environment: str) -> bool:
 
 async def watch_gateway_stop(
     profile: ProfileReceipt,
-    maintenance: Callable[[], AbstractContextManager[None]],
+    maintenance: Callable[[], AbstractContextManager[None] | AbstractAsyncContextManager[None]],
     shutdown_event: asyncio.Event,
-    shutdown_gate: ExitStack,
+    shutdown_gate: ExitStack | AsyncExitStack,
 ) -> None:
     """Serve this run's mailbox on the same event loop as task admission.
 
@@ -119,9 +124,9 @@ async def watch_gateway_stop(
 async def _prepare_gateway_stop(
     profile: ProfileReceipt,
     request: _Request,
-    maintenance: Callable[[], AbstractContextManager[None]],
+    maintenance: Callable[[], AbstractContextManager[None] | AbstractAsyncContextManager[None]],
     shutdown_event: asyncio.Event,
-    shutdown_gate: ExitStack,
+    shutdown_gate: ExitStack | AsyncExitStack,
 ) -> None:
     directory, plan = _job(profile.environment, request.plan_id)
     selected = next((item for item in plan.profiles if item.receipt.id == profile.id), None)
@@ -132,9 +137,16 @@ async def _prepare_gateway_stop(
         return
     plan.validate_for(plan.installation)
     committed = False
-    with ExitStack() as gate:
+    async with AsyncExitStack() as async_gate:
+        gate = async_gate.enter_context(ExitStack())
         try:
-            gate.enter_context(maintenance())
+            hold = maintenance()
+            if isinstance(hold, AbstractAsyncContextManager):
+                if not isinstance(shutdown_gate, AsyncExitStack):
+                    raise TypeError("An async runtime requires an async shutdown gate")
+                await async_gate.enter_async_context(hold)
+            else:
+                gate.enter_context(hold)
         except (RuntimeBusyError, RuntimeMaintenanceError):
             _reply(directory, request, profile, "busy")
             return
@@ -149,6 +161,8 @@ async def _prepare_gateway_stop(
                     # Commit is durable and irrevocable even if its coordinator
                     # exits. Only a prepared run can accept it; startup replay
                     # or a new run identity cannot enter this branch.
+                    if isinstance(shutdown_gate, AsyncExitStack):
+                        await shutdown_gate.enter_async_context(async_gate.pop_all())
                     shutdown_gate.enter_context(gate.pop_all())
                     committed = True
                     shutdown_event.set()
@@ -172,6 +186,7 @@ async def _prepare_gateway_stop(
                 # Release before publishing the acknowledgement. A failed write
                 # cannot keep task intake closed after refusal/cancellation.
                 gate.close()
+                await async_gate.aclose()
                 _reply(directory, request, profile, "released")
 
 

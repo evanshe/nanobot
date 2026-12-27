@@ -347,6 +347,10 @@ class ManagedProcessRuntime(Generic[_StartOptionsT]):
             pgid = os.getpgid(pid)
         except OSError:
             pgid = None
+        # A foreground launch may share the terminal's process group. Only
+        # signal a group led by the reviewed process itself.
+        if pgid != pid:
+            pgid = None
         try:
             if pgid is not None:
                 os.killpg(pgid, signal.SIGTERM)

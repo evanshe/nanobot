@@ -83,6 +83,13 @@ def create_gateway_app(
         instance = instance_for_selectors(workspace=workspace, config=config)
         return GatewayRuntime(paths=instance.paths)
 
+    def pilot_selection(profile: Path, config: str | None, workspace: str | None):
+        if config is not None or workspace is not None:
+            raise typer.BadParameter("--pilot-profile cannot be combined with --config or --workspace")
+        from nanobot.cli.typescript_gateway import TypeScriptProfile
+
+        return TypeScriptProfile.open(profile)
+
     def service_installer():
         return service_factory() if service_factory is not None else GatewayServiceInstaller()
 
@@ -153,11 +160,32 @@ def create_gateway_app(
         if runtime_choice not in {None, "python", "typescript"}:
             ctx.fail("--runtime must be python or typescript")
         if runtime_choice == "typescript":
-            if ctx.invoked_subcommand or pilot_profile is None or config is not None or workspace is not None or background:
-                ctx.fail("TypeScript requires --pilot-profile and foreground operation without Python config/workspace selectors")
-            from nanobot.cli.typescript_pilot import run_private_pilot
+            if ctx.invoked_subcommand is not None or pilot_profile is None:
+                ctx.fail("TypeScript requires an explicit --pilot-profile")
+            if foreground and background:
+                ctx.fail("--foreground and --background cannot be used together")
+            from nanobot.cli.typescript_gateway import run_packaged_gateway
+            from nanobot.cli.typescript_package import TypeScriptPackage
+            from nanobot.cli.typescript_pilot import is_legacy_pilot_installation, run_private_pilot
 
-            run_private_pilot(pilot_profile, port=port)
+            if is_legacy_pilot_installation():
+                if background or config is not None or workspace is not None:
+                    ctx.fail("The legacy private pilot supports foreground without Python profile selectors")
+                run_private_pilot(pilot_profile, port=port)
+                return
+            profile = pilot_selection(pilot_profile, config, workspace)
+            options = profile.options(port, verbose=verbose)
+            if background:
+                profile.check_python_tools()
+                TypeScriptPackage.installed()
+                result = GatewayRuntime(paths=profile.instance.paths).start_background(options)
+                print_status(result.status)
+                if not result.ok and result.message != "gateway_already_running":
+                    raise typer.Exit(1)
+                return
+            status_code = run_packaged_gateway(profile, options)
+            if status_code:
+                raise typer.Exit(status_code)
             return
         if pilot_profile is not None:
             ctx.fail("--pilot-profile requires --runtime typescript")
@@ -276,9 +304,12 @@ def create_gateway_app(
     def gateway_status(  # pyright: ignore[reportUnusedFunction]
         workspace: str | None = typer.Option(None, "--workspace", "-w", help="Workspace directory"),
         config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
+        pilot_profile: Path | None = typer.Option(None, "--pilot-profile", help="Canonical copied TypeScript profile"),
     ) -> None:
         """Show the background gateway status."""
-        print_status(runtime_for_instance(workspace=workspace, config=config).status())
+        profile = pilot_selection(pilot_profile, config, workspace) if pilot_profile is not None else None
+        selected_runtime = GatewayRuntime(paths=profile.instance.paths) if profile else runtime_for_instance(workspace=workspace, config=config)
+        print_status(selected_runtime.status())
 
     @gateway_app.command("logs")
     def gateway_logs(  # pyright: ignore[reportUnusedFunction]
@@ -286,9 +317,12 @@ def create_gateway_app(
         follow: bool = typer.Option(True, "--follow/--no-follow", help="Follow new log output"),
         workspace: str | None = typer.Option(None, "--workspace", "-w", help="Workspace directory"),
         config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
+        pilot_profile: Path | None = typer.Option(None, "--pilot-profile", help="Canonical copied TypeScript profile"),
     ) -> None:
         """Show background gateway logs."""
-        runtime = runtime_for_instance(workspace=workspace, config=config)
+        profile = pilot_selection(pilot_profile, config, workspace) if pilot_profile is not None else None
+        selected_runtime = GatewayRuntime(paths=profile.instance.paths) if profile else runtime_for_instance(workspace=workspace, config=config)
+        runtime = selected_runtime
         if follow:
             raise typer.Exit(runtime.follow_logs(tail=tail))
         lines = runtime.read_log_tail(tail=tail)
@@ -303,9 +337,12 @@ def create_gateway_app(
         timeout: int = typer.Option(20, "--timeout", help="Stop timeout in seconds"),
         workspace: str | None = typer.Option(None, "--workspace", "-w", help="Workspace directory"),
         config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
+        pilot_profile: Path | None = typer.Option(None, "--pilot-profile", help="Canonical copied TypeScript profile"),
     ) -> None:
         """Stop the background gateway."""
-        runtime = runtime_for_instance(workspace=workspace, config=config)
+        profile = pilot_selection(pilot_profile, config, workspace) if pilot_profile is not None else None
+        selected_runtime = GatewayRuntime(paths=profile.instance.paths) if profile else runtime_for_instance(workspace=workspace, config=config)
+        runtime = selected_runtime
         result = runtime.stop(timeout_s=timeout)
         if result.ok:
             console.print("[green]Gateway stopped.[/green]")
@@ -322,24 +359,26 @@ def create_gateway_app(
         verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
         config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
         timeout: int = typer.Option(20, "--timeout", help="Restart timeout in seconds"),
+        pilot_profile: Path | None = typer.Option(None, "--pilot-profile", help="Canonical copied TypeScript profile"),
     ) -> None:
         """Restart the background gateway."""
-        cfg = load_runtime_config(config, workspace)
-        if validate_startup_config is not None:
-            validate_startup_config(cfg)
-        if prepare_webui_bundle is not None:
-            prepare_webui_bundle(cfg, interactive_build_mode())
-        runtime = runtime_for_instance(workspace=workspace, config=config)
-        result = runtime.restart(
-            start_options(
-                port=port,
-                verbose=verbose,
-                workspace=workspace,
-                config=config,
-                loaded_config=cfg,
-            ),
-            timeout_s=timeout,
-        )
+        if pilot_profile is not None:
+            from nanobot.cli.typescript_package import TypeScriptPackage
+
+            profile = pilot_selection(pilot_profile, config, workspace)
+            profile.check_python_tools()
+            TypeScriptPackage.installed()
+            runtime = GatewayRuntime(paths=profile.instance.paths)
+            options = profile.options(port if port is not None else runtime.status().port, verbose=verbose)
+        else:
+            cfg = load_runtime_config(config, workspace)
+            if validate_startup_config is not None:
+                validate_startup_config(cfg)
+            if prepare_webui_bundle is not None:
+                prepare_webui_bundle(cfg, interactive_build_mode())
+            runtime = runtime_for_instance(workspace=workspace, config=config)
+            options = start_options(port=port, verbose=verbose, workspace=workspace, config=config, loaded_config=cfg)
+        result = runtime.restart(options, timeout_s=timeout)
         if result.ok:
             console.print("[green]Gateway restarted in the background.[/green]")
             print_status(result.status)
@@ -377,10 +416,20 @@ def create_gateway_app(
         enable: bool = typer.Option(True, "--enable/--no-enable", help="Enable the service after writing it"),
         start_now: bool = typer.Option(True, "--start/--no-start", help="Start the service after writing it"),
         dry_run: bool = typer.Option(False, "--dry-run", help="Print generated service without installing"),
+        pilot_profile: Path | None = typer.Option(None, "--pilot-profile", help="Canonical copied TypeScript profile"),
     ) -> None:
         """Install a systemd user service or macOS LaunchAgent for the gateway."""
+        if pilot_profile is not None:
+            from nanobot.cli.typescript_package import TypeScriptPackage
+
+            profile = pilot_selection(pilot_profile, config, workspace)
+            profile.check_python_tools()
+            TypeScriptPackage.installed()
+            selected_start = profile.options(port, verbose=verbose)
+        else:
+            selected_start = start_options(port=port, verbose=verbose, workspace=workspace, config=config)
         options = GatewayServiceOptions(
-            start=start_options(port=port, verbose=verbose, workspace=workspace, config=config),
+            start=selected_start,
             name=name,
             manager=manager,
             enable=enable,

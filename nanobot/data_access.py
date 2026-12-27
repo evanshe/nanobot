@@ -221,6 +221,11 @@ def _canonical_roots(paths: Iterable[str | Path]) -> tuple[str, ...]:
     return tuple(sorted(roots))
 
 
+def typescript_profile_data_paths(profile: Path) -> tuple[Path, ...]:
+    """All owned stores of a canonical copied TypeScript profile."""
+    return (profile, *(profile.parent / name for name in ("config", "state", "workspace")))
+
+
 def profile_data_paths(*, home: Path, data_dir: Path, config: Path, workspace: Path) -> tuple[Path, ...]:
     """One store inventory for runtime leases and scoped update backups.
 

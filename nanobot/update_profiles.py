@@ -14,15 +14,21 @@ import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 from uuid import uuid4
 
 from filelock import FileLock
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 import nanobot
 from nanobot.config.home import get_home_path
-from nanobot.data_access import DataStartupGrant, profile_data_access, profile_data_paths
+from nanobot.data_access import (
+    DataStartupGrant,
+    data_access,
+    profile_data_access,
+    profile_data_paths,
+    typescript_profile_data_paths,
+)
 from nanobot.gateway.runtime import (
     GatewayHealthIdentity,
     GatewayInstance,
@@ -45,9 +51,18 @@ class ProfileLaunch(BaseModel):
     working_directory: str
     verbose: bool
     lifetime: Literal["explicit", "on_demand"]
-    runtime: Literal["python"] = "python"
+    runtime: Literal["python", "typescript"] = "python"
+    pilot_profile: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
-    @field_validator("home", "config_path", "workspace", "working_directory")
+    @model_validator(mode="after")
+    def verified_selector(self) -> Self:
+        if (self.runtime == "typescript") != (self.pilot_profile is not None):
+            raise ValueError("Protected TypeScript launches require the original pilot selector")
+        if self.pilot_profile is not None and (self.config_path is not None or self.workspace is not None):
+            raise ValueError("A pilot launch cannot use Python profile selectors")
+        return self
+
+    @field_validator("home", "config_path", "workspace", "working_directory", "pilot_profile")
     @classmethod
     def bounded_path(cls, value: str | None) -> str | None:
         if value is not None and (not Path(value).is_absolute() or len(value) > 4096 or "\0" in value):
@@ -56,7 +71,8 @@ class ProfileLaunch(BaseModel):
 
     def options(self, *, port: int) -> GatewayStartOptions:
         return GatewayStartOptions(home=self.home, config_path=self.config_path,
-                                   workspace=self.workspace, port=port, verbose=self.verbose, runtime=self.runtime)
+                                   workspace=self.workspace, port=port, verbose=self.verbose,
+                                   runtime=self.runtime, pilot_profile=self.pilot_profile)
 
 
 class ProfileReceipt(BaseModel):
@@ -105,6 +121,8 @@ class ProfileReceipt(BaseModel):
     def data_paths(self) -> tuple[Path, ...]:
         # Preserve individual store paths: leases and backups must reject links,
         # not resolve them into additional read/write authority.
+        if self.launch is not None and self.launch.pilot_profile is not None:
+            return typescript_profile_data_paths(Path(self.launch.pilot_profile))
         return profile_data_paths(home=Path(self.home), data_dir=Path(self.data_dir),
                                   config=Path(self.config), workspace=Path(self.workspace))
 
@@ -174,7 +192,8 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
                            data_dir: Path, workspace: Path, port: int,
                            verbose: bool = False,
                            grant: DataStartupGrant | None = None,
-                           cooperative_stop: bool = False) -> Generator[ProfileReceipt]:
+                           cooperative_stop: bool = False,
+                           launch_options: GatewayStartOptions | None = None) -> Generator[ProfileReceipt]:
     """Record an already-claimed gateway and retain its profile after shutdown."""
     state_path = str(instance.paths.state_path.resolve())
     directory = installation_state_dir() / "profiles"
@@ -182,7 +201,7 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
     status = runtime.status()
     if not status.running or status.pid != os.getpid():
         raise ValueError("Only the gateway that claimed this runtime may record its profile")
-    options = instance.start_options(port=port, verbose=verbose)
+    options = launch_options or instance.start_options(port=port, verbose=verbose)
     receipt = ProfileReceipt(
         id=_profile_id(state_path), run_id=uuid4().hex,
         environment=str(Path(sys.prefix).resolve()), python=str(Path(sys.executable).absolute()),
@@ -196,12 +215,18 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
         stop_protocol=1 if cooperative_stop else None,
         launch=ProfileLaunch(home=options.home, config_path=options.config_path,
                              workspace=options.workspace, working_directory=str(Path.cwd().resolve()),
-                             verbose=options.verbose, lifetime=status.lifetime, runtime=options.runtime),
+                             verbose=options.verbose, lifetime=status.lifetime,
+                             runtime=options.runtime, pilot_profile=options.pilot_profile),
     )
     if grant is not None and grant.participant != receipt.id:
         raise ValueError("Startup grant belongs to a different gateway instance")
-    with profile_data_access(home=Path(receipt.home), data_dir=Path(receipt.data_dir),
-                             config=Path(receipt.config), workspace=Path(receipt.workspace), grant=grant):
+    profile_access = (
+        data_access(receipt.data_paths, grant=grant)
+        if options.pilot_profile is not None
+        else profile_data_access(home=Path(receipt.home), data_dir=Path(receipt.data_dir),
+                                 config=Path(receipt.config), workspace=Path(receipt.workspace), grant=grant)
+    )
+    with profile_access:
         with FileLock(str(directory / "profiles.lock"), timeout=5):
             _save(directory, receipt)
         try:

@@ -120,6 +120,14 @@ def run_gateway(directory: Path, participant: str) -> None:
     if Path.cwd().resolve() != Path(launch.working_directory):
         raise ValueError("Gateway restart used a different working directory")
     set_home_path(Path(launch.home) if launch.home else None)
+    if launch.pilot_profile is not None:
+        from nanobot.cli.typescript_gateway import TypeScriptProfile, run_packaged_gateway
+
+        pilot = TypeScriptProfile.open(Path(launch.pilot_profile))
+        result = run_packaged_gateway(pilot, launch.options(port=previous.port), startup=startup)
+        if result:
+            raise SystemExit(result)
+        return
     config = _load_runtime_config(launch.config_path, launch.workspace)
     instance = GatewayInstance.resolve(config_path=get_config_path(), workspace=launch.workspace)
     _run_gateway(config, port=previous.port, verbose=launch.verbose, gateway_instance=instance,
@@ -211,10 +219,13 @@ def run_restarts(directory: Path) -> None:
         status.advance(directory, Phase.RESTARTING, "Starting the reviewed gateways with task intake closed", mutation_started=True)
         for previous in profiles:
             if observed[previous.id].state == "stopped":
-                grant = data.grant_profile_startup(
-                    previous.id, home=Path(previous.home), data_dir=Path(previous.data_dir),
-                    config=Path(previous.config), workspace=Path(previous.workspace),
-                )
+                if previous.launch is not None and previous.launch.pilot_profile is not None:
+                    grant = data.grant_startup(previous.id, previous.data_paths)
+                else:
+                    grant = data.grant_profile_startup(
+                        previous.id, home=Path(previous.home), data_dir=Path(previous.data_dir),
+                        config=Path(previous.config), workspace=Path(previous.workspace),
+                    )
                 _start_gateway(directory, previous, grant)
 
         # A resumed activation can include already active runs; their durable

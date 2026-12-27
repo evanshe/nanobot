@@ -41,7 +41,8 @@ class GatewayStartOptions(ProcessStartOptions):
     """Gateway launch options, including the explicit instance root."""
 
     home: str | None = None
-    runtime: Literal["python"] = "python"
+    runtime: Literal["python", "typescript"] = "python"
+    pilot_profile: str | None = None
 
 GatewayLaunchMode = Literal["foreground", "background", "unknown"]
 GatewayLifetime = Literal["explicit", "on_demand"]
@@ -153,6 +154,8 @@ def build_gateway_command(python_executable: str, options: GatewayStartOptions) 
     if options.config_path:
         command.extend(["--config", options.config_path])
     command.extend(["--runtime", options.runtime])
+    if options.pilot_profile is not None:
+        command.extend(["--pilot-profile", options.pilot_profile])
     return command
 
 

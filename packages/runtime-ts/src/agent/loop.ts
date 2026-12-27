@@ -92,6 +92,9 @@ export class AgentLoop {
     });
     const job = { controller, task }; jobs.add(job); this.#tails.set(key, task); this.#pending.add(task); void task.catch(() => {}); return task;
   }
+  maintenance(): () => void {
+    return this.#options.bus.admission.pauseIfIdle(() => this.#pending.size > 0 || this.#deliveries.size > 0);
+  }
   async drain(): Promise<void> { while (this.#pending.size || this.#deliveries.size) await Promise.allSettled([...this.#pending, ...this.#deliveries]); }
   async run(options: { signal?: AbortSignal; onTurnError?: (error: unknown, message: InboundMessage) => void | Promise<void> } = {}): Promise<void> {
     if (this.#closed) throw new Error('Agent loop is closed');

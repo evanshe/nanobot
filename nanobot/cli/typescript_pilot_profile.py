@@ -654,8 +654,11 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
     if destination.exists() or any(_within(path, destination) or _within(destination, path) for path in original.values()):
         raise ValueError("Pilot destination must be new and disjoint from every source root")
     services_path = _absolute(services_path)
-    if not stat.S_ISREG(services_path.lstat().st_mode) or services_path.stat().st_size > 1024 * 1024 or services_path.stat().st_nlink != 1 or services_path.stat().st_mode & 0o077:
+    if not stat.S_ISREG(services_path.lstat().st_mode) or services_path.stat().st_size > 1024 * 1024 or services_path.stat().st_nlink != 1 or os.name != "nt" and services_path.stat().st_mode & 0o077:
         raise ValueError("Explicit service registry must be a private regular file")
+    from nanobot.cli.typescript_windows_profile import check_windows_pilot_acl
+
+    check_windows_pilot_acl((services_path,))
     services = read_services(services_path, synthetic=provenance == "synthetic-fixture")
     if not model.strip() or any(char in model for char in "\r\n\0"):
         raise ValueError("An explicit active Chat Completions model is required")
@@ -665,6 +668,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
     temporary = {name: staging / leaf for name, leaf in zip(_ROOT_NAMES, ("config", "state", "workspace"))}
     records: dict[str, tuple[int, int, int, int, str]] = {}
     try:
+        check_windows_pilot_acl((staging,), limit_acl=True)
         for path in temporary.values():
             path.mkdir(mode=0o700)
         from nanobot.data_access import data_access, profile_data_paths
@@ -713,9 +717,12 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
         for name in ("mcpServers", "mcp_servers", "imageGeneration", "image_generation", "cliApps", "cli_apps", "my"):
             tools.pop(name, None)
         shell = tools.setdefault("exec", {})
-        if shell.get("sandbox", "") not in {"", "bwrap"}:
-            raise ValueError("The private Linux pilot cannot substitute another configured sandbox")
-        shell["sandbox"] = "bwrap"
+        if sys.platform == "linux":
+            if shell.get("sandbox", "") not in {"", "bwrap"}:
+                raise ValueError("The private Linux pilot cannot substitute another configured sandbox")
+            shell["sandbox"] = "bwrap"
+        else:
+            shell["enable"] = False
         web = tools.setdefault("web", {})
         web.update({"useProxy": False, "fetch": {"useJinaReader": False}, "search": {"apiKey": "", "baseUrl": ""}})
         web.pop("use_proxy", None)

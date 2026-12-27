@@ -1,3 +1,4 @@
+import { privateWorkerEnvironment } from './private-environment.ts';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -26,7 +27,7 @@ export class GatewayLocalResources {
 
   private constructor(options: GatewayLocalResourcesOptions) {
     this.directory = options.directory;
-    this.#process = spawn(options.pythonExecutable, ['-I', '-B', options.script, options.directory, options.gatewayId], { cwd: options.directory, env: { PATH: '/usr/bin:/bin', HOME: options.directory, LANG: 'C.UTF-8' }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.#process = spawn(options.pythonExecutable, ['-I', '-B', options.script, options.directory, options.gatewayId], { cwd: options.directory, env: privateWorkerEnvironment(options.directory), detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.#exited = new Promise(resolve => this.#process.once('close', () => { this.#stop(); resolve(); }));
     this.#process.on('error', () => this.#stop());
     this.#process.stdin.on('error', () => this.#stop());
@@ -86,7 +87,7 @@ export class GatewayLocalResources {
     this.#closed = true; const error = new GatewayReadError(503, 'local_resource_unavailable'); this.#failed?.(error); this.#failed = undefined;
     for (const pending of this.#pending.values()) { clearTimeout(pending.timer); pending.reject(error); } this.#pending.clear();
   }
-  #terminate(): void { if (this.#process.pid) { try { process.kill(-this.#process.pid, 'SIGKILL'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; } } }
+  #terminate(): void { if (this.#process.pid) { try { process.kill(process.platform === 'win32' ? this.#process.pid : -this.#process.pid, 'SIGKILL'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; } } }
   close(): Promise<void> {
     this.#closing ??= (async () => {
       this.#stop(); if (this.#process.exitCode === null && this.#process.signalCode === null) this.#process.stdin.end(JSON.stringify({ operation: 'close' }) + '\n');

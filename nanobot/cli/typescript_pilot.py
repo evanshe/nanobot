@@ -7,6 +7,13 @@ import tempfile
 from pathlib import Path
 
 
+def is_legacy_pilot_installation() -> bool:
+    import nanobot
+
+    root = Path(nanobot.__file__).resolve().parents[2]
+    return (root / "installation.json").is_file()
+
+
 def _installed_pilot_root(profile: Path) -> Path:
     import nanobot
 
@@ -64,9 +71,14 @@ def run_private_pilot(profile: Path, *, port: int | None = None) -> None:
 
 
 def queue_private_pilot_trigger(profile: Path, trigger_id: str, content: str) -> None:
-    root = _installed_pilot_root(profile)
     if not content.strip() or len(content.encode("utf-8")) > 64_000:
         raise ValueError("A non-empty trigger message of at most 64,000 bytes is required")
+    if not is_legacy_pilot_installation():
+        from nanobot.cli.typescript_gateway import TypeScriptProfile, queue_packaged_trigger
+
+        queue_packaged_trigger(TypeScriptProfile.open(profile), trigger_id, content)
+        return
+    root = _installed_pilot_root(profile)
     environment = _pilot_environment(profile)
     observed = _observe_installation(root)
     command = [str(root / "node"), "--disable-warning=ExperimentalWarning", str(root / "packages/runtime-ts/src/gateway/pilot-trigger.ts"), str(profile)]

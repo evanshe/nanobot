@@ -15,8 +15,9 @@ export class GatewayLocalClientAssets {
   readonly #directory: string;
   readonly #assets: ReadonlyMap<string, Asset>;
   readonly #identity: string;
-  private constructor(directory: string, assets: Map<string, Asset>, identity: string) { this.#directory = directory; this.#assets = assets; this.#identity = identity; }
-  static async open(directory: string, expected: Readonly<Record<string, string>>): Promise<GatewayLocalClientAssets> {
+  readonly #allowHardlinks: boolean;
+  private constructor(directory: string, assets: Map<string, Asset>, identity: string, allowHardlinks: boolean) { this.#directory = directory; this.#assets = assets; this.#identity = identity; this.#allowHardlinks = allowHardlinks; }
+  static async open(directory: string, expected: Readonly<Record<string, string>>, allowHardlinks = false): Promise<GatewayLocalClientAssets> {
     if (!isAbsolute(directory) || await canonicalStoragePath(directory) !== directory) throw new GatewayReadError(403, 'installed_asset_scope_invalid');
     const info = await lstat(directory, { bigint: true }); if (!info.isDirectory()) throw new GatewayReadError(403, 'installed_asset_scope_invalid');
     const assets = new Map<string, Asset>();
@@ -27,28 +28,28 @@ export class GatewayLocalClientAssets {
         else if (entry.isFile()) {
           if (!roots.has(name) && !/^(assets|brand|fonts)\//.test(name)) continue;
           const hash = expected[name]; if (!/^[0-9a-f]{64}$/.test(hash ?? '')) throw new GatewayReadError(403, 'installed_asset_manifest_incomplete');
-          const bytes = await assetBytes(file); if (createHash('sha256').update(bytes).digest('hex') !== hash) throw new GatewayReadError(403, 'installed_asset_identity_changed');
+          const bytes = await assetBytes(file, allowHardlinks); if (createHash('sha256').update(bytes).digest('hex') !== hash) throw new GatewayReadError(403, 'installed_asset_identity_changed');
           assets.set('/' + name, { path: file, sha256: hash, size: bytes.length });
           if (assets.size > 10000) throw new GatewayReadError(413, 'installed_asset_capacity');
         } else throw new GatewayReadError(403, 'installed_asset_alias_denied');
       }
     }
     await visit(directory); if (!assets.has('/index.html')) throw new GatewayReadError(503, 'installed_webui_unavailable');
-    return new GatewayLocalClientAssets(directory, assets, `${info.dev}:${info.ino}`);
+    return new GatewayLocalClientAssets(directory, assets, `${info.dev}:${info.ino}`, allowHardlinks);
   }
   async serve(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean> {
     const asset = this.#assets.get(pathname === '/' ? '/index.html' : pathname); if (!asset) return false;
     if (request.method !== 'GET' && request.method !== 'HEAD') throw new GatewayReadError(405, 'Method not allowed');
     const info = await lstat(this.#directory, { bigint: true }); if (`${info.dev}:${info.ino}` !== this.#identity || await canonicalStoragePath(asset.path) !== asset.path) throw new GatewayReadError(403, 'installed_asset_identity_changed');
-    const bytes = await assetBytes(asset.path); if (bytes.length !== asset.size || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new GatewayReadError(403, 'installed_asset_identity_changed');
+    const bytes = await assetBytes(asset.path, this.#allowHardlinks); if (bytes.length !== asset.size || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new GatewayReadError(403, 'installed_asset_identity_changed');
     response.writeHead(200, { 'Content-Type': mime[extname(asset.path)] ?? 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': /^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?|ttf|svg|png|webp|ico)$/.test(pathname) ? 'private, max-age=31536000, immutable' : 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Nanobot-UI': 'local' });
     response.end(request.method === 'HEAD' ? undefined : bytes); return true;
   }
 }
-async function assetBytes(path: string): Promise<Buffer> {
+async function assetBytes(path: string, allowHardlinks: boolean): Promise<Buffer> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const info = await file.stat(); if (!info.isFile() || info.nlink !== 1 || info.size > 64 * 1024 * 1024) throw new GatewayReadError(403, 'installed_asset_alias_denied');
+    const info = await file.stat(); if (!info.isFile() || !allowHardlinks && info.nlink !== 1 || info.size > 64 * 1024 * 1024) throw new GatewayReadError(403, 'installed_asset_alias_denied');
     return await file.readFile();
   } finally { await file.close(); }
 }

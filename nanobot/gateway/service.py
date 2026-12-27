@@ -211,12 +211,16 @@ def _platform_name() -> str:
 
 
 def _working_directory(options: GatewayStartOptions) -> Path:
+    if options.pilot_profile:
+        return Path(options.pilot_profile).parent
     if options.workspace:
         return Path(options.workspace).expanduser()
     return Path.home()
 
 
 def _working_directory_text(options: GatewayStartOptions) -> str:
+    if options.pilot_profile:
+        return str(Path(options.pilot_profile).parent)
     if options.workspace:
         return os.path.expanduser(options.workspace)
     return str(Path.home())
