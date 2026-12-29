@@ -17,7 +17,7 @@ Implement in this order **0 → 1 → 2A → 2B → 3 → 4 → 5 → 6**. Batch
 
 ## Continuation
 
-The [Stage 7–10 roadmap](./typescript-runtime-roadmap.md) records the planned follow-up batches and their authorization and acceptance gates. Python remains the default.
+The [Stage 7–10 roadmap](./typescript-runtime-roadmap.md) records the planned follow-up batches and their authorization and acceptance gates. The [issue register](./typescript-runtime-issues.md) records postponed findings and evidence gaps from Stages 0–6. Python remains the default.
 
 ## Batch 0 · Establish the behavioral baseline
 
