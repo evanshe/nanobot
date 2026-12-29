@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from nanobot.config.errors import ConfigLoadError
 from nanobot.config.home import set_home_path
-from nanobot.config.loader import load_config, resolve_config_env_vars, save_config
+from nanobot.config.loader import get_config_path, load_config, resolve_config_env_vars, save_config
 
 
 def record(value):
@@ -32,7 +32,7 @@ for name in list(os.environ):
         del os.environ[name]
 os.environ.update(request.get('env', {}))
 set_home_path(Path(request['home']) if request.get('home') else None)
-path = Path(request['path'])
+path = Path(request['path']) if 'path' in request else get_config_path()
 try:
     config = load_config(path)
     output = {'data': record(config), 'sourcePath': str(path.expanduser().resolve()), 'runtimeDataDir': str(config.runtime_data_dir),

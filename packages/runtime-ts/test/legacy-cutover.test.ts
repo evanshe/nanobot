@@ -249,14 +249,17 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
   const metadataMutation = `
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
-    key = sys.argv[2]
-    if len(sys.argv) == 3:
+    action, key = sys.argv[2:4]
+    if action in ("read", "change"):
         print(db.execute("SELECT metadata FROM sessions WHERE key=?", (key,)).fetchone()[0])
-        db.execute("UPDATE sessions SET metadata=json_set(metadata, '$.corrupt_startup', true) WHERE key=?", (key,))
-    else:
-        db.execute("UPDATE sessions SET metadata=? WHERE key=?", (sys.argv[3], key))
+    if action == "change":
+        db.execute("UPDATE sessions SET metadata=json_set(metadata, '$.corrupt_startup', json('true')) WHERE key=?", (key,))
+    elif action == "restore":
+        db.execute("UPDATE sessions SET metadata=? WHERE key=?", (sys.argv[4], key))
 `;
-  const originalMetadata = (await dispatch(['-c', metadataMutation, database, sessionKey])).trim();
+  const editMetadata = (action: 'read' | 'change' | 'restore', value?: string) =>
+    dispatch(['-c', metadataMutation, database, action, sessionKey, ...(value === undefined ? [] : [value])]);
+  const originalMetadata = (await editMetadata('change')).trim();
   for (let attempt = 0; attempt < 2; attempt++) {
     const refused = await run(cutover('resume')).done;
     assert.notEqual(refused.status, 0);
@@ -264,9 +267,20 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.equal((await inspect()).job.phase, 'prepared');
     assert.equal((await fetch(base + '/health')).status, 503);
   }
-  await dispatch(['-c', metadataMutation, database, sessionKey, originalMetadata]);
+  await editMetadata('restore', originalMetadata);
   const reverified = JSON.parse(await dispatch(cutover('resume', '--park')));
   assert.equal(reverified.job.run_id, parked.job.run_id);
+
+  await editMetadata('change');
+  const historyRefusal = await run(cutover('rollback')).done;
+  assert.notEqual(historyRefusal.status, 0);
+  assert.match(historyRefusal.stderr, /changed committed session history/);
+  assert.deepEqual((await inspect()).job, reverified.job);
+  assert.equal(await readFile(firstBackup, 'utf8'), originalSnapshot);
+  const deniedAfterHistory = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
+  assert.match(deniedAfterHistory.stderr, /reserved by an unfinished update/);
+  assert.equal(JSON.parse(await editMetadata('read')).corrupt_startup, true);
+  await editMetadata('restore', originalMetadata);
 
   const originalBackupDir = join(firstBackup, '..');
   await rename(originalBackupDir, originalBackupDir + '.unavailable');

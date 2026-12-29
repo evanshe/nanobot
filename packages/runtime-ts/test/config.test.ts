@@ -17,7 +17,7 @@ async function isolated(run: (directory: string) => Promise<void>) {
   try { await run(directory); } finally { await rm(directory, { recursive: true, force: true }); }
 }
 type Scenario = { name: string; input: unknown; env?: Record<string, string>; home?: boolean; resolve?: boolean };
-function pythonReference(request: { path: string; env?: Record<string, string>; home?: string; resolve?: boolean; saveAtSource?: boolean }) {
+function pythonReference(request: { path?: string; env?: Record<string, string>; home?: string; resolve?: boolean; saveAtSource?: boolean }) {
   const child = spawnSync(python, [reference], { cwd: repository, input: JSON.stringify(request), encoding: 'utf8', env: { ...process.env, PYTHONPATH: repository, TZ: 'UTC' } });
   assert.equal(child.status, 0, child.stderr);
   return JSON.parse(child.stdout);
@@ -149,6 +149,23 @@ test('Python source identity follows symlinks before parent components, includin
   assert.equal(selected.sourcePath, selectedReference.sourcePath);
   assert.equal(selected.workspacePath, selectedReference.workspacePath);
   assert.equal(selected.workspacePath, join(instance, 'workspace'));
+}));
+test('selected home resolves a missing component before reading and saving the existing config', async () => isolated(async directory => {
+  const instance = join(directory, 'instance'); await mkdir(instance);
+  const path = join(instance, 'config.json');
+  const original = '{"agents":{"defaults":{"model":"existing-model"}}}\n';
+  await writeFile(path, original);
+  const options = { home: `${instance}/missing/..`, env: {}, timezone: 'UTC' };
+  const expected = pythonReference(options);
+  await writeFile(path, original);
+  const selected = await loadConfig(undefined, options);
+  assert.equal(await readFile(path, 'utf8'), original);
+  assert.equal(selected.sourcePath, expected.sourcePath);
+  assert.equal(selected.workspacePath, expected.workspacePath);
+  assert.deepEqual(plain(selected.data), expected.data);
+  await saveConfig(selected);
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), expected.saved);
+  assert.deepEqual(await readdir(instance), ['config.json']);
 }));
 test('dangling source symlink keeps Python ownership and default save follows its missing target', async () => isolated(async directory => {
   const instance = join(directory, 'instance'); await mkdir(instance);

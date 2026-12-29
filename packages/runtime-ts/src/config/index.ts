@@ -134,7 +134,8 @@ export class Configuration {
 }
 export async function loadConfig(path?: string, options: ConfigOptions = {}): Promise<Configuration> {
   const userHome = options.userHome ?? homedir();
-  const source = absoluteRaw(expandUser(path ?? getConfigPath(options), userHome));
+  const home = options.home ? await canonical(expandUser(options.home, userHome)) : undefined;
+  const source = absoluteRaw(path == null ? getConfigPath({ home, userHome }) : expandUser(path, userHome));
   let input: Json = {};
   try {
     const bytes = await readFile(source);
@@ -164,7 +165,7 @@ export async function loadConfig(path?: string, options: ConfigOptions = {}): Pr
     const parsed = decode(data) as ConfigData;
     // Portable workspace default depends on explicit instance selection, never process-global state.
     const inputDefaults = object(data.agents) && object(data.agents.defaults) ? data.agents.defaults : {};
-    if (!('workspace' in inputDefaults) && options.home) parsed.agents.defaults.workspace = join(await canonical(absoluteRaw(expandUser(options.home, userHome))), 'workspace');
+    if (!('workspace' in inputDefaults) && home) parsed.agents.defaults.workspace = join(home, 'workspace');
     validateConfig(parsed);
     const oauthSettings: Record<string, string[]> = {};
     const providers = object(data.providers) ? data.providers : {};

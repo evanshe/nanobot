@@ -378,12 +378,16 @@ def _await_receipt(profile: CutoverProfile, job: CutoverJob, *, maintenance: boo
     raise ValueError("The reviewed gateway did not confirm readiness; inspect its saved log and resume the handoff")
 
 
-def _verify_parked(profile: CutoverProfile, job: CutoverJob, parked: ProfileReceipt) -> None:
-    _check_database(profile)
+def _verify_baseline(profile: CutoverProfile, job: CutoverJob) -> None:
     if _digest(profile) != job.config_sha256:
         raise ValueError("The candidate changed the original configuration during startup")
     if job.history_sha256 is None or _history_digest(profile) != job.history_sha256:
         raise ValueError("The candidate changed committed session history during protected startup")
+
+
+def _verify_parked(profile: CutoverProfile, job: CutoverJob, parked: ProfileReceipt) -> None:
+    _check_database(profile)
+    _verify_baseline(profile, job)
     current = _receipt(profile, job, maintenance=True)
     if current is None or current.health_identity != parked.health_identity:
         raise ValueError("The parked candidate changed during startup verification")
@@ -585,6 +589,19 @@ async def _smoke_turn(profile: CutoverProfile, job: CutoverJob) -> None:
     raise ValueError("The candidate closed before finishing the cutover verification turn")
 
 
+def _published_activation(profile: CutoverProfile, job: CutoverJob) -> bool:
+    if job.phase != "activating" or job.run_id is None:
+        return False
+    try:
+        decision = _read(profile.directory(job.id) / "activation.json")
+    except FileNotFoundError:
+        return False
+    instance, _ = profile.instance(job.candidate, job.port)
+    return decision == asdict(GatewayHealthIdentity(
+        _profile_id(str(instance.paths.state_path.resolve())), job.run_id, job.version,
+    ))
+
+
 def _prepare_replacement(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
     """Capture the current committed state after a previously activated run stops."""
     with data_access(profile.roots, updating=True, job_id=job.id):
@@ -592,18 +609,9 @@ def _prepare_replacement(profile: CutoverProfile, job: CutoverJob) -> CutoverJob
         if _digest(profile) != job.config_sha256:
             raise ValueError("Configuration changed since this runtime handoff was recorded")
         _check_database(profile)
-        approval = profile.directory(job.id) / "activation.json"
-        try:
-            decision = _read(approval)
-        except FileNotFoundError:
-            decision = {}
         # A saved phase alone cannot authorize changes to pre-activation data.
         # Only a published approval for the prior run can explain new writes.
-        instance, _ = profile.instance(job.candidate, job.port)
-        approved = job.run_id is not None and decision == asdict(GatewayHealthIdentity(
-            _profile_id(str(instance.paths.state_path.resolve())), job.run_id, job.version,
-        ))
-        baseline = _history_digest(profile) if approved else job.history_sha256
+        baseline = _history_digest(profile) if _published_activation(profile, job) else job.history_sha256
         return profile.save(job, phase="prepared", run_id=None, chat_id=None, history_sha256=baseline)
 
 
@@ -693,14 +701,19 @@ def rollback_cutover(home: Path) -> dict[str, Any]:
                 _stop_candidate(profile, job)
                 with data_access(profile.roots, updating=True, job_id=job.id) as lease:
                     lease.validate_runtime_scope(job.source)
+                    if _digest(profile) != job.config_sha256:
+                        raise ValueError("Configuration changed since this runtime handoff was recorded")
                     _config(profile, job.port)
                     _check_database(profile)
-                    if job.phase != "reserving":
-                        _verify_snapshot(profile, job)
-                    lease.reserve()
                     if job.phase == "reserving":
+                        lease.reserve()
                         ensure_backup(profile.directory(job.id), profile.sources, _request_digest(profile, job),
                                       mutated=False)
+                    else:
+                        _verify_snapshot(profile, job)
+                        if not _published_activation(profile, job):
+                            _verify_baseline(profile, job)
+                        lease.reserve()
                     lease.stage_runtime_owner(job.source, job.source)
                     job = profile.save(job, candidate=job.source, rollback=True, phase="prepared",
                                        run_id=None, chat_id=None, history_sha256=_history_digest(profile))
