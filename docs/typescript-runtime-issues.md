@@ -57,7 +57,7 @@ This register follows the recorded Stage 0–6 evidence through the Stage 6.9 re
 ## Stage 5 · Gateway, clients and optional capability gaps
 
 | ID | Priority · status | Finding or evidence gap | Batch | Closure evidence or retained scope |
-| --- | --- | --- | --- |
+| --- | --- | --- | --- | --- |
 | TS-501 | P1 · Historical | The early public audience admitted ordinary actions only. Bootstrap, credential lifecycle, public authenticated WebUI binding and actual selectable installed entry had separate gates. They were delivered for the copied Linux pilot. [Final public boundary](./typescript-runtime-stage5.md#55ab-public-installed-dual-client-completion-and-fresh-full-gate) | 7.6, 8.5 | Repeat real identity and credential refusal, asset integrity and public host tests on applicable installed targets. Shared-profile capability remains separate. |
 | TS-502 | P2 · Historical | Thread paging, canonical backfill, fork markers, compaction, trace and context facts were refused during the read-only frontier. The corresponding required history owners were integrated for the copied pilot. [Session/history work](./typescript-runtime-stage5.md#53bb-session-history-control-boundaries-and-selected-module-acceptance) | 7.3, 8.5, 8.6 | Compare current normal Python and TS histories with large fragments, mixed legacy sources, cache/reopen and disabled optional projections. Retain source-owned identity. |
 | TS-503 | P2 · Historical | Temporary and named-model controls, busy follow-ups, session handles and references, workspace authority, sidebar and cross-device events had distinct staged gaps. Later source and copied-pilot evidence applies to the verified contract. [Stage 5 frontier](./typescript-runtime-stage5-core-gaps.md#concrete-completion-queue-after-53bi) | 7.4, 8.5 | Real same-release clients verify authority, private disposal and model state after reconnect/restart. Test both the visible control and the request path for gated features. |
@@ -112,7 +112,7 @@ This register follows the recorded Stage 0–6 evidence through the Stage 6.9 re
 ## Stage 6 · Native distribution and shared-profile handoff
 
 | ID | Priority · status | Finding or evidence gap | Batch | Closure evidence or retained scope |
-| --- | --- | --- | --- |
+| --- | --- | --- | --- | --- |
 | TS-660 | P1 · Blocker | Windows provider OAuth retains POSIX permission checks on ACL-protected paths. The Windows resource ACL correction covers a different owner. [6.8 findings](./typescript-runtime-stage6.md#deferred-packaging-and-portability-findings) | 7.4, 7.6, 8.1 | Verify native private credentials, invalid/broad ACL refusal, authorized login and refresh before granting Windows provider OAuth. |
 | TS-661 | P1 · Blocker | Packaged update recovery tested a startup failure before SQLite. A later failure after persisted changes can prevent automatic restoration. The 6.9 cutover port-conflict case exercises a different transaction. [6.8 findings](./typescript-runtime-stage6.md#deferred-packaging-and-portability-findings) | 7.6, 9.4 | Inject late failure in the installed updater after SQLite and config changes. Verify protected ownership and data preservation through recovery or explicit repair. |
 | TS-662 | P1 · Blocker | macOS case and Unicode folding can merge authorization identities on case-sensitive volumes. [6.8 findings](./typescript-runtime-stage6.md#deferred-packaging-and-portability-findings) | 7.4, 7.6 | Prove identity and denial on both case-sensitive and insensitive native filesystems with Unicode and name-collision fixtures. |
