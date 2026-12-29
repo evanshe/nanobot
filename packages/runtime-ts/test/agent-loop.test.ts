@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import sqlite3 from 'sqlite3';
 import { test } from 'node:test';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -239,6 +239,107 @@ test('busy loop injects a complete ordered input snapshot and commits each journ
     assert.equal(requests.length, 2); assert.match(String(requests[1].messages.at(-1)?.content), /second\n\nthird/);
     const saved = await runtime.store.state.get('websocket:inbox'); assert.deepEqual(saved.messages.filter(row => row.role === 'user').map(row => row.content), ['first', 'second', 'third']);
     assert.equal(saved.metadata.pending_user_followups, undefined); assert.equal(saved.messages.filter(row => row.content === 'first answer').length, 1);
+  } finally { release(); await runtime.loop.close(); await runtime.store.close(); }
+}));
+test('concurrent accepted follow-up replay has one owner, one tool effect and one durable input after reopen', async () => isolated(async (directory, agent, builtin) => {
+  let entered!: () => void, release!: () => void;
+  const reached = new Promise<void>(resolve => { entered = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const effect = join(directory, 'tool-effects'), requests: ChatRequest[] = [];
+  const model: AgentModel = { chatStream: async request => {
+    requests.push(structuredClone(request));
+    if (requests.length === 1) { entered(); await blocked; return frame('first answer'); }
+    if (requests.length === 2) return frame(null, [toolCall]);
+    return frame('completed');
+  } };
+  const tools = registry();
+  tools.execute = async () => { await appendFile(effect, 'tool executed\n'); return { content: 'observed effect', status: 'ok' }; };
+  const key = 'websocket:exactly-once', id = 'fixture:follow-up';
+  let runtime = await create(directory, agent, builtin, model, tools);
+  const initialGeneration = (await runtime.store.state.get(key)).generation;
+  const input = new InboundMessage({ channel: 'websocket', chatId: 'exactly-once', senderId: 'synthetic',
+    content: 'declared follow-up', sessionGeneration: initialGeneration, metadata: { _recovery_followup_id: id } });
+  try {
+    const first = runtime.loop.processDirect('first', { channel: 'websocket', sessionKey: key });
+    await reached;
+    assert.equal(await runtime.store.state.queueFollowup(key, input), id);
+    const owner = runtime.loop.processMessage(input, { allowInjection: true });
+    const duplicate = runtime.loop.processMessage(input, { allowInjection: true });
+    await new Promise(resolve => setImmediate(resolve));
+    release();
+    assert.equal((await first)?.content, 'completed');
+    assert.deepEqual(await Promise.all([owner, duplicate]), [null, null]);
+    assert.equal(await runtime.loop.processMessage(input), null);
+    assert.equal(requests.length, 3);
+    assert.equal(await readFile(effect, 'utf8'), 'tool executed\n');
+  } finally { release(); await runtime.loop.close(); await runtime.store.close(); }
+  runtime = await create(directory, agent, builtin, model, tools);
+  try {
+    assert.equal(await runtime.loop.processMessage(input), null);
+    const session = await runtime.store.state.read(key);
+    assert.equal(session?.generation, initialGeneration);
+    assert.equal(session?.metadata.pending_user_followups, undefined);
+    const copies = session?.messages.filter(row => row.role === 'user' && row.content === 'declared follow-up');
+    assert.equal(copies?.length, 1);
+    assert.deepEqual(copies?.[0]._followup_receipt, { id, generation: initialGeneration });
+    assert.equal(requests.length, 3);
+    assert.equal(await readFile(effect, 'utf8'), 'tool executed\n');
+    assert.equal((await runtime.loop.processDirect('distinct next input', { channel: 'websocket', sessionKey: key }))?.content, 'completed');
+    assert.match(JSON.stringify(requests[3].messages), /declared follow-up/);
+    assert.doesNotMatch(JSON.stringify(requests[3].messages), /_followup_receipt|fixture:follow-up/);
+  } finally { await runtime.loop.close(); await runtime.store.close(); }
+}));
+test('a pending follow-up still has one owner when replayed after a process dies', { timeout: 10_000 }, async () => isolated(async (directory, agent, builtin) => {
+  const requests: ChatRequest[] = [], model: AgentModel = { chatStream: async request => {
+    requests.push(structuredClone(request)); return frame('recovered answer');
+  } };
+  const key = 'websocket:follow-up-reopen', id = 'fixture:queued-before-close';
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./session-crash-child.ts', import.meta.url)), agent, join(directory, 'node-sessions'), 'followup', id]);
+  let stdout = '', stderr = '';
+  child.stdout.on('data', bytes => { stdout += bytes; }); child.stderr.on('data', bytes => { stderr += bytes; });
+  const [, signal] = await once(child, 'close');
+  assert.equal(signal, 'SIGKILL', stderr);
+  const accepted = JSON.parse(stdout);
+  assert.equal(accepted.id, id);
+  const runtime = await create(directory, agent, builtin, model);
+  const input = new InboundMessage({ channel: 'websocket', chatId: 'follow-up-reopen', senderId: 'synthetic',
+    content: 'durable queued input', sessionGeneration: accepted.generation, metadata: { _recovery_followup_id: id } });
+  try {
+    assert.match(JSON.stringify((await runtime.store.state.get(key)).metadata.pending_user_followups), /durable queued input/);
+    await assert.rejects(runtime.loop.processMessage(new InboundMessage({ ...input, content: 'different contents' })), /identity already belongs/);
+    const outcomes = await Promise.all([runtime.loop.processMessage(input), runtime.loop.processMessage(input)]);
+    assert.deepEqual(outcomes.map(result => result?.content ?? null), ['recovered answer', null]);
+    assert.equal(requests.length, 1);
+    const session = await runtime.store.state.get(key);
+    assert.equal(session.metadata.pending_user_followups, undefined);
+    assert.deepEqual(session.messages.map(row => row.content), ['durable queued input', 'recovered answer']);
+  } finally { await runtime.loop.close(); await runtime.store.close(); }
+}));
+test('closing the loop retains a cancelled model until its actual settlement', async () => isolated(async (directory, agent, builtin) => {
+  let entered!: () => void, aborted!: () => void, release!: () => void;
+  const reached = new Promise<void>(resolve => { entered = resolve; });
+  const cancelled = new Promise<void>(resolve => { aborted = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const runtime = await create(directory, agent, builtin, { chatStream: async (_request, _callbacks, signal) => {
+    signal!.addEventListener('abort', aborted, { once: true });
+    entered(); await blocked; return frame('late result');
+  } });
+  try {
+    const turn = runtime.loop.processDirect('retain accepted input');
+    await reached;
+    const cancelledTurn = assert.rejects(turn, { name: 'AbortError' });
+    let closed = false;
+    const closing = runtime.loop.close().then(() => { closed = true; });
+    await cancelled;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, false);
+    assert.throws(() => runtime.bus.admission.pauseIfIdle(() => false), RuntimeBusyError);
+    release();
+    await cancelledTurn; await closing;
+    const saved = await runtime.store.state.get('cli:direct');
+    assert.deepEqual(saved.messages.map(row => row.content), ['retain accepted input']);
+    assert.equal(saved.metadata.pending_user_turn, true);
+    const resume = runtime.bus.admission.pauseIfIdle(() => false); resume();
   } finally { release(); await runtime.loop.close(); await runtime.store.close(); }
 }));
 test('a non-injectable command is a FIFO barrier for later ordinary inputs', async () => isolated(async (directory, agent, builtin) => {

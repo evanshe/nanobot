@@ -3,11 +3,13 @@
 export class AsyncQueue<T> {
   #items: T[] = [];
   #waiters: { wake: () => void }[] = [];
+  #accepting = false;
   get size(): number { return this.#items.length; }
   putNowait(item: T): void { this.#items.push(item); this.#wakeNext(); }
   #wakeNext(): void { this.#waiters.shift()?.wake(); }
   get(signal?: AbortSignal): Promise<T> { return this.claim(item => item, signal); }
   async claim<U>(accept: (item: T) => U, signal?: AbortSignal): Promise<U> {
+    if (this.#accepting) throw new Error('A queue claim cannot reenter its synchronous handoff');
     try {
       signal?.throwIfAborted();
       while (!this.#items.length) {
@@ -24,9 +26,12 @@ export class AsyncQueue<T> {
         });
         signal?.throwIfAborted();
       }
-      const result = accept(this.#items[0]);
-      this.#items.shift();
-      return result;
+      this.#accepting = true;
+      try {
+        const result = accept(this.#items[0]);
+        this.#items.shift();
+        return result;
+      } finally { this.#accepting = false; }
     } catch (error) {
       if (this.#items.length) this.#wakeNext();
       throw error;

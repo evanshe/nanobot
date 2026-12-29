@@ -61,7 +61,7 @@ const CONTINUATION = 'Continue the interrupted request from the saved conversati
 function recoveryFingerprint(session: SessionRecord): string { return createHash('sha256').update(JSON.stringify({ generation: session.generation, messages: session.messages, metadata: session.metadata })).digest('hex'); }
 export type AgentRecoveryCandidate = { recoveryId: string; canContinue: boolean; key: string; generation: string; phase: string | null; checkpointValid: boolean; pendingInput: boolean; pendingFollowups: number; unfinishedDisplayTurn: boolean; requiresConfirmation: boolean };
 type TurnOptions = DirectTurnOptions & { resume?: boolean; workspaceScope?: WorkspaceScope | null };
-type InboxEntry = { options: TurnOptions; message: InboundMessage; ready: Promise<void>; started: boolean; injected: boolean; durable: boolean; injectable: boolean; rejectedScope: boolean };
+type InboxEntry = { options: TurnOptions; message: InboundMessage; ready: Promise<void>; started: boolean; injected: boolean; durable: boolean; injectable: boolean; rejectedScope: boolean; duplicate: boolean; identity?: { id: string; generation: string } };
 type SubagentResultInbox = {
   generation: string;
   pending: Map<string, { row: ConfigObject; settle: (accepted: boolean) => void }>;
@@ -211,12 +211,18 @@ export class AgentLoop {
     const message = cloneRecoveryInbound(input), key = message.sessionKey;
     const captured: TurnOptions = { ...options, workspaceScope: options.subagentResultId ? null : currentWorkspaceScope() };
     if (options.automationHistory === undefined && message.isUserInput && message.content.trim() === '/stop') return this.stopSession(key, { expectedGeneration: message.sessionGeneration ?? undefined }).then(() => ({ channel: message.channel, chatId: message.chatId, content: '', metadata: { ...message.metadata }, event: { kind: 'command_result' as const, command: '/stop', parts: [{ key: 'stop.done', values: {} }], outcome: 'stopped' as const } }));
-    const entry: InboxEntry = { options: captured, message, ready: Promise.resolve(), started: false, injected: false, durable: false, rejectedScope: false, injectable: options.allowInjection === true && !options.ephemeral && message.isUserInput && !message.content.trimStart().startsWith('/') };
-    const task = this.#serial(key, controller => { entry.started = true; return entry.rejectedScope || entry.injected && entry.durable ? Promise.resolve(null) : this.#turn(message, { ...captured, signal: controller.signal }); }, options.signal, async controller => {
+    const entry: InboxEntry = { options: captured, message, ready: Promise.resolve(), started: false, injected: false, durable: false, rejectedScope: false, duplicate: false, injectable: options.allowInjection === true && !options.ephemeral && message.isUserInput && !message.content.trimStart().startsWith('/') };
+    const task = this.#serial(key, controller => { entry.started = true; return entry.duplicate || entry.rejectedScope || entry.injected && entry.durable ? Promise.resolve(null) : this.#turn(message, { ...captured, signal: controller.signal }); }, options.signal, async controller => {
       const inbox = this.#inboxes.get(key) ?? []; inbox.push(entry); this.#inboxes.set(key, inbox);
       entry.ready = (async () => {
         if (options.ephemeral || options.automationHistory !== undefined) return;
         const accepted = await this.#options.state.acceptFollowup(key, message);
+        if (accepted.id && accepted.generation) {
+          if (accepted.alreadyOwned || inbox.some(owner => owner.identity?.id === accepted.id && owner.identity.generation === accepted.generation)) {
+            entry.duplicate = true; return;
+          }
+          entry.identity = { id: accepted.id, generation: accepted.generation };
+        }
         if (accepted.id) message.metadata._recovery_followup_id = accepted.id;
         if (accepted.generation) this.#acceptedGenerations.set(controller, accepted.generation);
         const header = await this.#options.state.readHeader(key); controller.signal.throwIfAborted();
@@ -229,7 +235,7 @@ export class AgentLoop {
         const recovery = this.#activeResume.get(key);
         if (message.isUserInput && recovery && header?.generation === recovery.generation) recovery.controller.abort(new AgentLoopCancellation('Recovery superseded by new input', false));
       })();
-      await entry.ready; options.onInputAdmitted?.();
+      await entry.ready; if (!entry.duplicate) options.onInputAdmitted?.();
     });
     const result = task.finally(() => { const inbox = this.#inboxes.get(key); if (inbox) { const index = inbox.indexOf(entry); if (index >= 0) inbox.splice(index, 1); if (!inbox.length) this.#inboxes.delete(key); } });
     void result.catch(() => {}); return result;
@@ -305,15 +311,13 @@ export class AgentLoop {
       const injectedEntries = new Map<string, InboxEntry>();
       const inject = async (): Promise<ConfigObject[]> => {
         if (options.ephemeral || options.automationHistory !== undefined || message.content.trimStart().startsWith('/')) return [];
-        const snapshot: InboxEntry[] = [];
-        for (const entry of this.#inboxes.get(key) ?? []) {
-          if (entry.started || entry.injected) continue;
-          if (!entry.injectable) break;
-          snapshot.push(entry);
-        }
-        const rows: ConfigObject[] = [];
+        const snapshot = (this.#inboxes.get(key) ?? []).filter(entry => !entry.started && !entry.injected);
+        const rows: { entry: InboxEntry; id: string; row: ConfigObject }[] = [];
         for (const entry of snapshot) {
-          await entry.ready; signal.throwIfAborted();
+          try { await entry.ready; } catch { continue; } // Its own turn reports failed admission.
+          signal.throwIfAborted();
+          if (entry.duplicate || entry.rejectedScope) continue;
+          if (!entry.injectable) break;
           const input = cloneRecoveryInbound(entry.message);
           await referenceNonImageAttachments(input, path => this.#options.context.authorizeRead(path));
           if (input.sessionGeneration !== null && input.sessionGeneration !== draft.generation) break;
@@ -323,13 +327,13 @@ export class AgentLoop {
           const converted = await context.buildTranscript({ history: [], currentMessage: input.content, currentRole: 'user', media: input.media, runtimeContextBlocks: extra, inputMetadata: inputMetadata(input) }, contextOptions);
           const row = converted.at(-1)!;
           const id = typeof input.metadata._recovery_followup_id === 'string' ? input.metadata._recovery_followup_id : randomUUID();
-          row._recovery_followup_id = id; rows.push(row);
+          row._recovery_followup_id = id; rows.push({ entry, id, row });
         }
         signal.throwIfAborted();
         // Conversion owns a finite snapshot. Nothing is removed/marked until
         // the entire conversion succeeds, so failures preserve FIFO ownership.
-        for (let index = 0; index < rows.length; index++) { const entry = snapshot[index]; entry.injected = true; injectedEntries.set(String(rows[index]._recovery_followup_id), entry); }
-        return rows;
+        for (const { entry, id } of rows) { entry.injected = true; injectedEntries.set(id, entry); }
+        return rows.map(item => item.row);
       };
       const acceptsResults = !ephemeral && !subagentResult && !options.resume && options.automationHistory === undefined &&
         message.isUserInput && !message.content.trimStart().startsWith('/');
@@ -340,7 +344,7 @@ export class AgentLoop {
       const pendingResults = (): ConfigObject[] => [...resultInbox?.pending.values() ?? []].map(item => item.row);
       const runnerEvents = events;
       const checkpoint = async (payload: AgentCheckpoint) => {
-        const preceding = newSession('checkpoint'); preceding.policy = draft.policy;
+        const preceding = newSession('checkpoint'); preceding.policy = draft.policy; preceding.generation = draft.generation;
         await persistAgentMessages(preceding, payload.preceding_messages.filter(row => !(object(row._hidden_history) && row._hidden_history.kind === 'internal_continuation')), { dataDirectory, storeImages: !ephemeral });
         const record: ConfigObject = { phase: payload.phase, iteration: payload.iteration, model: payload.model, assistant_message: payload.assistant_message, completed_tool_results: payload.completed_tool_results, pending_tool_calls: payload.pending_tool_calls, preceding_messages: preceding.messages, consumed_followup_ids: [...preceding.consumedFollowupIds] };
         if (Object.hasOwn(payload, 'provider_state')) { record.provider_state_checkpoint_version = 'v1'; draft.providerState = null; }

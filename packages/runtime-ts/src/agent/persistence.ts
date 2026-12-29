@@ -31,7 +31,10 @@ export async function persistAgentMessages(session: SessionRecord, messages: rea
       if (options.storeImages !== false && session.policy.persist) entry.content = await persistUserImages(entry.content, options.dataDirectory);
     }
     if (!Object.hasOwn(entry, 'timestamp')) entry.timestamp = localTimestamp(); session.messages.push(entry);
-    if (entry.role === 'user' && typeof followupId === 'string' && followupId) session.consumedFollowupIds = [...new Set([...session.consumedFollowupIds, followupId])];
+    if (entry.role === 'user' && typeof followupId === 'string' && followupId) {
+      entry._followup_receipt = { id: followupId, generation: session.generation };
+      session.consumedFollowupIds = [...new Set([...session.consumedFollowupIds, followupId])];
+    }
     if (entry.role === 'assistant') {
       lastAssistant = session.messages.length - 1;
       if (Array.isArray(entry.tool_calls)) for (const call of entry.tool_calls) if (object(call) && call.id) declared.add(String(call.id));

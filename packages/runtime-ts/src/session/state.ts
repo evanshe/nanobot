@@ -11,7 +11,7 @@ import type { SessionInfo } from './repository.ts';
 import type { SqlRead, SqlWrite } from './sqlite.ts';
 import { DEFAULT_SESSION_POLICY, SessionConflictError, encodeJson, equal, hiddenHistory, localTimestamp, newSession, parseObject, publicHistoryMessage } from './records.ts';
 import type { SessionPolicy, SessionRecord } from './records.ts';
-export type FollowupAcceptance = Readonly<{ id: string | null; generation: string | null }>;
+export type FollowupAcceptance = Readonly<{ id: string | null; generation: string | null; alreadyOwned: boolean }>;
 export class SessionOperationQueueFullError extends Error {
   constructor(capacity: number) { super(`session operation queue is full: capacity=${capacity}`); this.name = 'SessionOperationQueueFullError'; }
 }
@@ -224,7 +224,7 @@ export class SessionState {
     return this.acceptFollowup(key, message, signal).then(accepted => accepted.id);
   }
   acceptFollowup(key: string, message: InboundMessage, signal?: AbortSignal): Promise<FollowupAcceptance> {
-    if (message.channel !== 'websocket' && !isSessionMessageInput(message)) return Promise.resolve({ id: null, generation: null });
+    if (message.channel !== 'websocket' && !isSessionMessageInput(message)) return Promise.resolve({ id: null, generation: null, alreadyOwned: false });
     const payload = cloneRecoveryInbound(message);
     return this.#submit([key], async () => {
       const committed = await this.#repository.driver.write(async transaction => {
@@ -234,13 +234,26 @@ export class SessionState {
           current = newSession(key); current.policy = this.#policies.get(key) ?? DEFAULT_SESSION_POLICY;
         }
         if (payload.sessionGeneration !== null && current.generation !== payload.sessionGeneration) throw new SessionConflictError('follow-up belongs to a replaced session');
+        const replayId = payload.metadata._recovery_followup_id, checkpoint = current.metadata.runtime_checkpoint;
+        if (typeof replayId === 'string' && replayId && current.policy.persist && current.persisted) {
+          // Both facts live in the same SQLite snapshot as the pending journal.
+          // A recovery-owned input must be resolved through its checkpoint.
+          const checkpointOwns = object(checkpoint) && Array.isArray(checkpoint.consumed_followup_ids) && checkpoint.consumed_followup_ids.includes(replayId);
+          if (checkpointOwns || (await transaction.all(
+            "SELECT 1 FROM messages WHERE session_key=? AND json_extract(record,'$._followup_receipt.id')=? " +
+              "AND json_extract(record,'$._followup_receipt.generation')=? AND json_extract(record,'$.role')='user' LIMIT 1",
+            [key, replayId, current.generation],
+          )).length) return { current, id: replayId, headerOnly: true, alreadyOwned: true };
+        }
         const id = recordPendingFollowup(current, payload), headerOnly = current.policy.persist && current.persisted;
         if (headerOnly) { await this.#repository.writeMetadataTo(transaction, key, current.metadata); await transaction.run('UPDATE sessions SET updated_at=? WHERE key=?', [current.updatedAt, key]); current.revision++; }
         else await this.#save(transaction, current);
-        return { current, id, headerOnly };
+        return { current, id, headerOnly, alreadyOwned: false };
       });
-      if (committed.headerOnly) this.#publishHeader(committed.current); else this.#publish(committed.current);
-      return { id: committed.id, generation: committed.current.generation };
+      if (!committed.alreadyOwned) {
+        if (committed.headerOnly) this.#publishHeader(committed.current); else this.#publish(committed.current);
+      }
+      return { id: committed.id, generation: committed.current.generation, alreadyOwned: committed.alreadyOwned };
     }, { signal });
   }
   acknowledgeFollowups(key: string, ids: readonly string[], signal?: AbortSignal, expectedGeneration?: string): Promise<void> {

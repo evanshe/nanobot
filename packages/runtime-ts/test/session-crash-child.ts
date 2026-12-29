@@ -1,5 +1,13 @@
-import { openSessionStore, addSessionMessage } from '@nanobot/runtime';
+import { openSessionStore, addSessionMessage, InboundMessage } from '@nanobot/runtime';
 const opened = await openSessionStore({ workspace: process.argv[2], sessionsRoot: process.argv[3] });
+if (process.argv[4] === 'followup') {
+  const session = await opened.state.get('websocket:follow-up-reopen');
+  const id = await opened.state.queueFollowup(session.key, new InboundMessage({ channel: 'websocket',
+    chatId: 'follow-up-reopen', senderId: 'synthetic', content: 'durable queued input', sessionGeneration: session.generation,
+    metadata: { _recovery_followup_id: process.argv[5] } }));
+  process.stdout.write(JSON.stringify({ id, generation: session.generation }) + '\n', () => process.kill(process.pid, 'SIGKILL'));
+  await new Promise<never>(() => {});
+}
 const session = await opened.state.get('websocket:crashed');
 addSessionMessage(session, 'user', 'finish the accepted input'); session.metadata.pending_user_turn = true;
 await opened.state.prepareInput(session);

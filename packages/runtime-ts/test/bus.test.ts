@@ -109,6 +109,26 @@ test('queue cancellation before or after wakeup never consumes accepted messages
   const pending = new AbortController(); const a = queue.get(pending.signal); const b = queue.get();
   pending.abort(); queue.putNowait('next'); await assert.rejects(a, { name: 'AbortError' }); assert.equal(await b, 'next');
 });
+test('reentrant claims refuse without stealing the head and failed handoffs preserve FIFO', async () => {
+  const bus = new MessageBus();
+  const first = new InboundMessage({ ...fixture.inbound, content: 'first' });
+  const second = new InboundMessage({ ...fixture.inbound, content: 'second' });
+  await bus.publishInbound(first); await bus.publishInbound(second);
+  let nested!: Promise<unknown>;
+  await assert.rejects(bus.consumeInbound(undefined, claim => {
+    assert.equal(claim.message, first);
+    nested = assert.rejects(bus.consumeInbound(), /cannot reenter/);
+    throw new Error('handoff refused');
+  }), /handoff refused/);
+  await nested;
+  const cancelled = new AbortController(); cancelled.abort();
+  await assert.rejects(bus.consumeInbound(cancelled.signal), { name: 'AbortError' });
+  const recovered = await bus.consumeInbound(), later = await bus.consumeInbound();
+  assert.equal(recovered.message, first); assert.equal(later.message, second);
+  recovered.release(); assert.throws(() => bus.admission.pauseIfIdle(() => false), RuntimeBusyError);
+  later.release(); later.release();
+  const resume = bus.admission.pauseIfIdle(() => false); resume();
+});
 test('admission busy refusal is synchronous; activity includes awaited cleanup', async () => {
   const admission = new RuntimeAdmission(); const entered = gate(), release = gate();
   const work = admission.withActivity(async () => { entered.resolve(); await release.promise; });

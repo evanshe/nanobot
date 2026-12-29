@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { InboundMessage } from '../bus/events.ts';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
-import { encodeJson, equal, localTimestamp } from './records.ts';
+import { SessionConflictError, encodeJson, equal, localTimestamp } from './records.ts';
 import type { SessionRecord } from './records.ts';
 export const UNCERTAIN_TOOL_PHASES: ReadonlySet<string> = new Set(['awaiting_tools']);
 export const KNOWN_CHECKPOINT_PHASES: ReadonlySet<string> = new Set(['model_input', 'final_response', 'tools_completed', 'awaiting_tools', 'error']);
@@ -36,7 +36,14 @@ export function recordPendingFollowup(session: SessionRecord, message: InboundMe
   try { const raw: unknown = JSON.parse(encodeJson(message.metadata)); if (!object(raw)) return null; metadata = raw; } catch { return null; }
   const existing = metadata._recovery_followup_id; delete metadata._recovery_followup_id;
   const id = typeof existing === 'string' && existing ? existing : randomUUID().replaceAll('-', '');
-  const records = followups(session); if (records.some(record => record.id === id)) return id;
+  const records = followups(session), saved = records.find(record => record.id === id);
+  if (saved) {
+    if (saved.sender_id !== message.senderId || saved.chat_id !== message.chatId || saved.content !== message.content
+        || !equal(saved.media, message.media) || !equal(saved.metadata, metadata)) {
+      throw new SessionConflictError('Follow-up identity already belongs to different input');
+    }
+    return id;
+  }
   records.push({ id, sender_id: message.senderId, chat_id: message.chatId, content: message.content, timestamp: timestamp(message), media: [...message.media], metadata });
   session.metadata.pending_user_followups = records; session.updatedAt = localTimestamp(); return id;
 }
