@@ -640,9 +640,14 @@ class WebUIOutboundDelivery:
                 (metadata or {}).get("webui") is True
                 and websocket_turn_transcript_persistence_failed(chat_id, turn_owner)
             )
+            # The live wire omits a successful outcome by contract. Persist it
+            # explicitly so recovery can distinguish success from missing evidence.
+            terminal = {"outcome": body.get("outcome", "completed")}
+            if prior_failure:
+                terminal[WEBUI_TRANSCRIPT_INCOMPLETE_KEY] = True
             persisted = await self._persist_turn_transcript_event(
                 chat_id, body, metadata=metadata, phase="complete",
-                transcript_overrides={WEBUI_TRANSCRIPT_INCOMPLETE_KEY: True} if prior_failure else None,
+                transcript_overrides=terminal,
             )
             clear_websocket_turn_if_current(chat_id, turn_owner, preserve_persistence_failure=not persisted)
             self.discard(chat_id, complete=True)

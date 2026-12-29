@@ -73,6 +73,7 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
   const { server, port: providerPort } = await listen();
   t.after(() => { server.closeAllConnections(); server.close(); });
   const requests: string[] = [];
+  let failVerification = false;
   server.on('request', (request, response) => {
     let body = '';
     request.on('data', chunk => { body += chunk; });
@@ -80,7 +81,13 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
       const parsed = JSON.parse(body);
       const prompt = String(parsed.messages?.at(-1)?.content ?? '');
       requests.push(prompt);
-      const content = prompt.includes('confirm this runtime handoff') ? 'ready' : 'reply to ' + prompt;
+      const verification = prompt.includes('confirm this runtime handoff');
+      if (failVerification && verification) {
+        response.writeHead(400, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: { type: 'invalid_request_error', message: 'Synthetic verification failure' } }));
+        return;
+      }
+      const content = verification ? 'ready' : 'reply to ' + prompt;
       const base = { id: 'chatcmpl-cutover', created: 1, model: 'cutover-model' };
       const usage = { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 };
       if (parsed.stream) {
@@ -123,7 +130,7 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
     }
     assert.fail('local gateway did not reach its expected state');
   };
-  async function killActivationCoordinator(point: 'before' | 'after') {
+  async function interruptCoordinator(point: 'before' | 'after' | 'smoke') {
     const marker = join(account, 'interrupted-' + point);
     // Stop only the coordinator at the activation write. The public CLI and
     // detached installed gateways perform the rest of the handoff unchanged.
@@ -134,6 +141,7 @@ from nanobot import runtime_cutover
 
 point, marker = sys.argv[1:3]
 write = runtime_cutover._write
+smoke = runtime_cutover._smoke_turn
 def halt():
     Path(marker).touch()
     os.kill(os.getpid(), signal.SIGSTOP)
@@ -144,6 +152,11 @@ def boundary(path, value):
     if path.name == "activation.json" and point == "after":
         halt()
 runtime_cutover._write = boundary
+async def after_smoke(profile, job):
+    await smoke(profile, job)
+    halt()
+if point == "smoke":
+    runtime_cutover._smoke_turn = after_smoke
 sys.argv = ["nanobot", *sys.argv[3:]]
 runpy.run_module("nanobot", run_name="__main__")
 `;
@@ -184,7 +197,10 @@ runpy.run_module("nanobot", run_name="__main__")
         socket.on('message', data => {
           const frame = JSON.parse(data.toString());
           if (frame.event === 'error') reject(new Error(JSON.stringify(frame)));
-          if (frame.event === 'turn_end' && frame.turn_id === turnId) resolve();
+          if (frame.event === 'turn_end' && frame.chat_id === chat && frame.turn_id === turnId) {
+            if ((frame.outcome ?? 'completed') === 'completed') resolve();
+            else reject(new Error(JSON.stringify(frame)));
+          }
         });
       });
       await once(socket, 'open');
@@ -278,6 +294,53 @@ runpy.run_module("nanobot", run_name="__main__")
   await rename(jobPath + '.fault', jobPath);
   const workspaceId = (await readFile(join(workspace, '.nanobot', 'workspace-id'), 'utf8')).trim();
   const database = join(configDir, 'sessions', workspaceId, 'sessions.sqlite3');
+  type VerificationJob = { id: string; chat_id: string; candidate: string };
+  const terminalFixture = `
+import json, sqlite3, sys
+from pathlib import Path
+
+database, chat, turn, action = sys.argv[1:5]
+key = "websocket:" + chat
+path = Path(database).as_uri() + ("?mode=ro" if action == "read" else "?mode=rw")
+with sqlite3.connect(path, uri=True) as db:
+    if action == "read":
+        rows = db.execute(
+            "SELECT * FROM history_entries WHERE session_key=? AND kind='completion' "
+            "AND json_extract(record, '$.turn_id')=?", (key, turn),
+        ).fetchall()
+        assert len(rows) == 1, rows
+        print(json.dumps(rows[0]))
+    else:
+        row = json.loads(sys.argv[5])
+        db.execute("DELETE FROM history_entries WHERE (session_key, turn_ordinal, position) IN "
+                   "((?, ?, ?), (?, ?, ?))", (*row[:3], "websocket:wrong-fixture-chat", *row[1:3]))
+        fact = json.loads(row[4])
+        if action == "wrong-chat":
+            row[0] = "websocket:wrong-fixture-chat"
+        elif action == "wrong-turn":
+            fact["turn_id"] = "fixture:other-turn"
+        elif action in ("failed", "cancelled"):
+            fact["content"]["outcome"] = action
+        elif action == "incomplete":
+            fact["content"]["transcript_incomplete"] = True
+        if action not in ("restore", "partial-answer"):
+            row[4] = json.dumps(fact)
+        if action != "partial-answer":
+            db.execute("INSERT INTO history_entries VALUES (?, ?, ?, ?, ?)", row)
+`;
+  async function verificationRow(job: VerificationJob, outcome = 'completed') {
+    const turn = 'cutover:' + job.id;
+    assert.ok(job.chat_id);
+    const row = JSON.parse(await dispatch(['-c', terminalFixture, database, job.chat_id, turn, 'read']));
+    const record = JSON.parse(row[4]);
+    assert.equal(row[0], 'websocket:' + job.chat_id);
+    assert.equal(record.turn_id, turn);
+    assert.equal(record.phase, 'complete');
+    assert.equal(record.content.outcome, outcome);
+    assert.equal(record.content.transcript_incomplete, undefined);
+    t.diagnostic(`Durable verification ${job.candidate} ${job.chat_id} ${turn} ${outcome}`);
+    return row;
+  }
   const sessionKey = 'websocket:' + chat;
   const metadataMutation = `
 import sqlite3, sys
@@ -331,6 +394,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   const rolledBack = JSON.parse(await dispatch(cutover('rollback')));
   assert.equal(rolledBack.owner, 'python');
   assert.equal(rolledBack.job.rollback, true);
+  await verificationRow(rolledBack.job);
   assert.equal(await readFile(firstBackup, 'utf8'), originalSnapshot);
   assert.match(await thread(chat), /reply to original Python turn/);
   await expectAttachment(legacyMediaChat, legacyMediaText);
@@ -339,7 +403,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   const forward = JSON.parse(await dispatch(cutover('begin', '--target', 'typescript', '--operator-port', String(operator))));
   const activation = join(manifest, '..', 'jobs', forward.job.id, 'activation.json');
   const callsBeforeActivation = requests.length;
-  const beforePublication = await killActivationCoordinator('before');
+  const beforePublication = await interruptCoordinator('before');
   assert.equal(beforePublication.owner, 'python');
   assert.equal(beforePublication.job.phase, 'activating');
   assert.equal(beforePublication.job.run_id, forward.job.run_id);
@@ -359,7 +423,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   await assert.rejects(access(activation), { code: 'ENOENT' });
   assert.equal(requests.length, callsBeforeActivation);
 
-  const afterPublication = await killActivationCoordinator('after');
+  const afterPublication = await interruptCoordinator('after');
   assert.equal(afterPublication.owner, 'python');
   assert.equal(afterPublication.job.phase, 'activating');
   assert.equal(afterPublication.job.run_id, replacement.job.run_id);
@@ -376,10 +440,34 @@ with sqlite3.connect(sys.argv[1]) as db:
   const deniedAfterPublication = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
   assert.match(deniedAfterPublication.stderr, /reserved by an unfinished update/);
 
+  const interruptedSmoke = await interruptCoordinator('smoke');
+  assert.equal(interruptedSmoke.owner, 'python');
+  assert.equal(interruptedSmoke.job.phase, 'activating');
+  assert.notEqual(interruptedSmoke.job.run_id, replacement.job.run_id);
+  const successfulRow = await verificationRow(interruptedSmoke.job);
+  const verificationCalls = requests.length;
+  for (const fault of ['wrong-chat', 'wrong-turn', 'failed', 'cancelled', 'incomplete', 'partial-answer']) {
+    const edit = (action: string) => dispatch(['-c', terminalFixture, database, interruptedSmoke.job.chat_id,
+      'cutover:' + interruptedSmoke.job.id, action, JSON.stringify(successfulRow)]);
+    await edit(fault);
+    try {
+      const refused = await run(cutover('resume')).done;
+      assert.notEqual(refused.status, 0, fault);
+      assert.match(refused.stderr, /lacks durable successful completion/, fault);
+      assert.deepEqual(await inspect(), interruptedSmoke);
+      assert.equal(requests.length, verificationCalls, fault);
+    } finally {
+      await edit('restore');
+    }
+  }
+  const deniedAfterTerminalFault = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
+  assert.match(deniedAfterTerminalFault.stderr, /reserved by an unfinished update/);
   const ts = JSON.parse(await dispatch(cutover('resume')));
   assert.equal(ts.owner, 'typescript');
   assert.equal(ts.job.phase, 'complete');
-  assert.notEqual(ts.job.run_id, replacement.job.run_id);
+  assert.equal(ts.job.run_id, interruptedSmoke.job.run_id);
+  assert.equal(ts.job.chat_id, interruptedSmoke.job.chat_id);
+  assert.equal(requests.length, verificationCalls);
   assert.deepEqual((await bootstrap()).terminal.webui.capabilities, ['webui.runtime-cutover.v1']);
   assert.equal((await fetch(base + '/api/attachments', { method: 'POST' })).status, 501);
   assert.match(await thread(chat), /reply to original Python turn/);
@@ -403,6 +491,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   const python = JSON.parse(await dispatch(cutover('rollback')));
   assert.equal(python.owner, 'python');
   assert.notEqual(python.job.id, ts.job.id);
+  await verificationRow(python.job);
   const history = await thread(chat);
   assert.match(history, /reply to original Python turn/);
   assert.match(history, /reply to TypeScript follow-up/);
@@ -416,4 +505,26 @@ with sqlite3.connect(sys.argv[1]) as db:
   const archives = await readdir(join(manifest, '..', 'jobs'));
   assert.ok(archives.includes(ts.job.id) && archives.includes(python.job.id));
   assert.ok((await readFile(join(manifest, '..', 'jobs', python.job.id, 'backup', 'receipt.json'))).length);
+
+  await dispatch(stopPython);
+  failVerification = true;
+  await dispatch(cutover('begin', '--target', 'typescript', '--operator-port', String(operator)));
+  const failedSmoke = await run(cutover('resume')).done;
+  assert.notEqual(failedSmoke.status, 0);
+  assert.match(failedSmoke.stderr, /verification turn ended without success/);
+  const failedState = await inspect();
+  assert.equal(failedState.owner, 'python');
+  assert.equal(failedState.job.phase, 'activating');
+  await verificationRow(failedState.job, 'failed');
+  const callsAfterFailure = requests.length;
+  for (const stopCandidate of [false, true]) {
+    if (stopCandidate) await dispatch(stopTS);
+    const failedRetry = await run(cutover('resume')).done;
+    assert.notEqual(failedRetry.status, 0);
+    assert.match(failedRetry.stderr, /lacks durable successful completion/);
+    assert.deepEqual(await inspect(), failedState);
+    assert.equal(requests.length, callsAfterFailure);
+  }
+  const deniedAfterFailedVerification = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
+  assert.match(deniedAfterFailedVerification.stderr, /reserved by an unfinished update/);
 });

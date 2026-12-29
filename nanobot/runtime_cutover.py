@@ -533,24 +533,39 @@ def begin_cutover(home: Path, target: RuntimeEngine, port: int) -> dict[str, Any
         return _inspect(profile)
 
 
-def _smoke_complete(profile: CutoverProfile, job: CutoverJob) -> bool:
-    if job.chat_id is None:
-        return False
+def _require_smoke_success(profile: CutoverProfile, job: CutoverJob) -> None:
+    key = f"websocket:{job.chat_id}"
+    turn_id = f"cutover:{job.id}"
     with closing(sqlite3.connect(profile.session_database.as_uri() + "?mode=ro",
                                  uri=True, timeout=2)) as db:
+        db.execute("BEGIN")
         records = db.execute(
             "SELECT json_extract(record, '$.role'), json_extract(record, '$.content') "
             "FROM messages WHERE session_key=? ORDER BY position",
-            (f"websocket:{job.chat_id}",),
+            (key,),
         ).fetchall()
-    if (records and records[0][0] == "user" and isinstance(records[0][1], str)
-            and (records[0][1] == _SMOKE_PROMPT or records[0][1].startswith(_SMOKE_PROMPT + "\n"))
-            and any(role == "assistant" and isinstance(content, str) and content.strip()
-                    for role, content in records[1:])):
-        return True
-    if records:
-        raise ValueError("The cutover check has a committed input without an answer; inspect that turn before retrying")
-    return False
+        terminal = db.execute(
+            """SELECT json_extract(terminal.record, '$.turn_id'),
+                      json_extract(terminal.record, '$.phase'),
+                      json_extract(terminal.record, '$.content.outcome'),
+                      json_extract(terminal.record, '$.content.transcript_incomplete')
+               FROM history_entries AS terminal
+               WHERE terminal.session_key=? AND terminal.kind='completion'
+                 AND EXISTS (
+                   SELECT 1 FROM history_entries AS input
+                   WHERE input.session_key=terminal.session_key AND input.turn_ordinal=terminal.turn_ordinal
+                     AND input.kind='input' AND json_extract(input.record, '$.turn_id')=?
+                     AND json_extract(input.record, '$.content.text')=?
+                 )
+               LIMIT 2""",
+            (key, turn_id, _SMOKE_PROMPT),
+        ).fetchall()
+    if (not records or records[0][0] != "user" or not isinstance(records[0][1], str)
+            or (records[0][1] != _SMOKE_PROMPT and not records[0][1].startswith(_SMOKE_PROMPT + "\n"))
+            or not any(role == "assistant" and isinstance(content, str) and content.strip()
+                       for role, content in records[1:])
+            or terminal != [(turn_id, "complete", "completed", None)]):
+        raise ValueError("The recorded cutover verification turn lacks durable successful completion; inspect it before retrying")
 
 
 async def _smoke_turn(profile: CutoverProfile, job: CutoverJob) -> None:
@@ -576,15 +591,21 @@ async def _smoke_turn(profile: CutoverProfile, job: CutoverJob) -> None:
         f"ws://127.0.0.1:{websocket.port}{websocket_path}?token={token}",
         proxy=None,
     ) as socket:
+        turn_id = f"cutover:{job.id}"
         await socket.send(json.dumps({
-            "type": "message", "chat_id": job.chat_id, "turn_id": f"cutover:{job.id}",
+            "type": "message", "chat_id": job.chat_id, "turn_id": turn_id,
             "webui": True, "content": _SMOKE_PROMPT,
         }))
         async for message in socket:
             frame = cast(dict[str, object], json.loads(message))
             if frame.get("event") == "error":
                 raise ValueError("The candidate refused the cutover verification turn")
-            if frame.get("event") == "turn_end" and frame.get("turn_id") == f"cutover:{job.id}":
+            if (frame.get("event") == "turn_end" and frame.get("chat_id") == job.chat_id
+                    and frame.get("turn_id") == turn_id):
+                # Python's live wire contract omits the outcome for success.
+                outcome = frame.get("outcome", "completed" if job.candidate == "python" else None)
+                if outcome != "completed":
+                    raise ValueError("The candidate verification turn ended without success")
                 return
     raise ValueError("The candidate closed before finishing the cutover verification turn")
 
@@ -609,9 +630,13 @@ def _prepare_replacement(profile: CutoverProfile, job: CutoverJob) -> CutoverJob
         if _digest(profile) != job.config_sha256:
             raise ValueError("Configuration changed since this runtime handoff was recorded")
         _check_database(profile)
-        # A saved phase alone cannot authorize changes to pre-activation data.
-        # Only a published approval for the prior run can explain new writes.
-        baseline = _history_digest(profile) if _published_activation(profile, job) else job.history_sha256
+        if _published_activation(profile, job):
+            if job.chat_id is not None:
+                _require_smoke_success(profile, job)
+            baseline = _history_digest(profile)
+        else:
+            _verify_baseline(profile, job)
+            baseline = job.history_sha256
         return profile.save(job, phase="prepared", run_id=None, chat_id=None, history_sha256=baseline)
 
 
@@ -634,16 +659,18 @@ def _activate(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
         _verify_snapshot(profile, job)
         if active is None and parked is not None:
             _verify_parked(profile, job, parked)
-            job = profile.save(job, phase="activating", run_id=parked.run_id, chat_id=job.chat_id or str(uuid4()))
+            job = profile.save(job, phase="activating", run_id=parked.run_id)
             _write(directory / "activation.json", asdict(parked.health_identity))
             active = _await_receipt(profile, job, maintenance=False)
-        if (active is None or active.run_id != job.run_id or job.chat_id is None
+        if (active is None or active.run_id != job.run_id
                 or job.phase != "activating" or _read(directory / "activation.json") != asdict(active.health_identity)):
             raise ValueError("Activation did not confirm the same protected process")
-        if not _smoke_complete(profile, job):
+        if job.chat_id is None:
+            # Saving the chat identity records dispatch intent. Retry can inspect
+            # that turn, but cannot know that an empty chat was never submitted.
+            job = profile.save(job, chat_id=str(uuid4()))
             asyncio.run(_smoke_turn(profile, job))
-            if not _smoke_complete(profile, job):
-                raise ValueError("The candidate did not persist its completed verification turn")
+        _require_smoke_success(profile, job)
         if _digest(profile) != job.config_sha256:
             raise ValueError("The candidate changed the original configuration")
         _check_database(profile)
