@@ -37,6 +37,18 @@ const cases: Scenario[] = [
   { name: 'missing env is reported before proxy expansion validation', input: { network: { proxy: '${PROXY}' }, tools: { exec: { pathPrepend: '${MISSING_PATH}' } } }, env: { PROXY: 'bad proxy' }, resolve: true },
   { name: 'explicit modelPresets environment alias root', input: {}, env: { modelPresets__DEMO__MODEL: 'from-alias' } },
   { name: 'explicit model_presets environment alias root', input: {}, env: { model_presets__DEMO__MODEL: 'from-snake-alias' } },
+  { name: 'complete camel-case model presets environment object', input: {}, env: { modelPresets: '{"fast":{"model":"camel","maxTokens":300,"codexFastMode":true}}' } },
+  { name: 'complete snake-case model presets environment object', input: {}, env: { model_presets: '{"fast":{"model":"snake","max_tokens":300,"codex_fast_mode":"ultrafast"}}' } },
+  { name: 'model presets root aliases honor Python precedence', input: {}, env: { modelPresets: '{"camel":{"model":"preferred"}}', model_presets: '{"snake":{"model":"ignored"}}' } },
+  { name: 'model presets merge the file over nested and whole environment values', input: {
+    model_presets: { shared: { model: 'from-file' } },
+  }, env: {
+    model_presets: '{"shared":{"model":"from-root","max_tokens":100},"envOnly":{"model":"from-root"}}',
+    modelPresets__SHARED__MODEL: 'from-nested',
+    modelPresets__SHARED__MAX_TOKENS: '250',
+  } },
+  { name: 'model presets root object validates nested model settings', input: {}, env: { modelPresets: '{"fast":{"model":"bad","codexFastMode":"true"}}' } },
+  { name: 'model presets root must be an object', input: {}, env: { model_presets: '[]' } },
   { name: 'prefixed model preset environment root is ignored', input: {}, env: { NANOBOT_MODEL_PRESETS__DEMO__MODEL: 'ignored' } },
   { name: 'template inherited constructor is missing', input: { providers: { groq: { apiKey: '${constructor}' } } }, resolve: true },
   { name: 'template own constructor is resolved', input: { providers: { groq: { apiKey: '${constructor}' } } }, env: { constructor: 'own-value' }, resolve: true },

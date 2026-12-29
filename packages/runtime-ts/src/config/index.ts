@@ -80,19 +80,26 @@ function canonicalKeys(value: Json, schema = rootShape): Json {
 }
 function environmentData(env: Record<string, string | undefined>): ConfigObject {
   const result: ConfigObject = Object.create(null);
-  for (const [name, raw] of Object.entries(env).sort(([a], [b]) => a.split('__').length - b.split('__').length)) {
-    if (raw === undefined) continue;
-    const rawParts = name.toLowerCase().split('__');
+  const values = new Map<string, string>();
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined) values.set(name.toLowerCase(), value);
+  }
+  for (const [name, raw] of [...values].sort(([a], [b]) => a.split('__').length - b.split('__').length)) {
+    const rawParts = name.split('__');
     // Explicit Pydantic validation aliases replace the prefixed environment name.
     const root = Object.entries(rootShape.properties ?? {}).find(([, field]) => field['x-env-names']?.some(alias => alias.toLowerCase() === rawParts[0]));
     if (!root) continue;
+    if (rawParts.length === 1) {
+      const preferred = root[1]['x-env-names']?.find(alias => values.has(alias.toLowerCase()));
+      if (preferred?.toLowerCase() !== name) continue;
+    }
     const parts = [root[0], ...rawParts.slice(1)];
     let target = result;
     let schema = rootShape;
     for (let index = 0; index < parts.length; index++) {
       const shape = shapeOf(schema);
-      const match = Object.entries(shape.properties ?? {}).find(([key, field]) => [key, ...(field['x-aliases'] ?? [])].some(alias => alias.toLowerCase() === parts[index]));
-      const key = match ? [match[0], ...(match[1]['x-aliases'] ?? [])].find(alias => alias.toLowerCase() === parts[index])! : parts[index];
+      const match = index === 0 ? root : Object.entries(shape.properties ?? {}).find(([key, field]) => [key, ...(field['x-aliases'] ?? [])].some(alias => alias.toLowerCase() === parts[index]));
+      const key = index === 0 ? root[0] : match ? [match[0], ...(match[1]['x-aliases'] ?? [])].find(alias => alias.toLowerCase() === parts[index])! : parts[index];
       schema = match?.[1] ?? (typeof shape.additionalProperties === 'object' ? shape.additionalProperties : {});
       if (index < parts.length - 1) {
         if (!Object.hasOwn(target, key) || !object(target[key])) target[key] = Object.create(null);
