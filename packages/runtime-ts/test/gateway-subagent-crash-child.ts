@@ -3,9 +3,20 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
 import { openSessionStore } from '../src/session/open.ts';
 import { addSessionMessage } from '../src/session/records.ts';
+import { SessionState } from '../src/session/state.ts';
 import { WorkspaceScope } from '../src/security/workspace.ts';
 
 const root = process.argv[2], providerBase = process.argv[3];
+const boundary = process.argv[4];
+if (boundary === 'prepared') {
+  const prepare = SessionState.prototype.prepareInput;
+  SessionState.prototype.prepareInput = async function (draft, signal) {
+    await prepare.call(this, draft, signal);
+    if (draft.key === 'websocket:report-restart' && draft.messages.some(row => row.injected_event === 'subagent_result')) {
+      process.kill(process.pid, 'SIGKILL');
+    }
+  };
+}
 const source = { configRoot: join(root, 'source-config'), stateRoot: join(root, 'source-state'), workspaceRoot: join(root, 'source-work') };
 const target = { configRoot: join(root, 'config'), stateRoot: join(root, 'state'), workspaceRoot: join(root, 'work') };
 const runtime = await startIsolatedDevelopmentGateway({ enabled: true, subagentFixture: true,
@@ -13,8 +24,8 @@ const runtime = await startIsolatedDevelopmentGateway({ enabled: true, subagentF
 const sessions = await openSessionStore({ workspace: target.workspaceRoot, sessionsRoot: target.stateRoot });
 const manager = runtime.internal.subagents!;
 const scope = await WorkspaceScope.create(target.workspaceRoot, 'restricted');
-const children = [];
-for (const chat of ['report-restart', 'report-retired', 'report-stopped']) {
+const children: { key: string; childKey: string; id: string; generation: string }[] = [];
+for (const chat of boundary ? ['report-restart'] : ['report-restart', 'report-retired', 'report-stopped']) {
   const key = 'websocket:' + chat, parent = await sessions.state.get(key);
   addSessionMessage(parent, 'user', 'Archive this synthetic parent input');
   addSessionMessage(parent, 'assistant', 'Prior archived parent reply');
@@ -37,5 +48,7 @@ for (const chat of ['report-restart', 'report-retired', 'report-stopped']) {
   }
   children.push({ key, childKey, id: result.task_id, generation: parent.generation });
 }
-process.stdout.write(JSON.stringify(children) + '\n', () => process.kill(process.pid, 'SIGKILL'));
+await new Promise<void>(resolve => process.stdout.write(JSON.stringify(children) + '\n', () => resolve()));
+if (!boundary) process.kill(process.pid, 'SIGKILL');
+else await sessions.state.finishTurn(await sessions.state.get(children[0].key));
 await new Promise<never>(() => {});

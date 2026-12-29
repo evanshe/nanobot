@@ -12,7 +12,7 @@ import type { GatewaySubagents } from './subagents.ts';
 import { projectToolValue } from './tool-events.ts';
 
 const unavailable = () => new GatewayReadError(404, 'task unavailable');
-export const subagentCapabilities = ['webui.subagents.v1', 'webui.subagents.events.v1', 'webui.subagents.history.v1'];
+export const subagentCapabilities = ['webui.subagents.v1', 'webui.subagents.events.v1', 'webui.subagents.history.v1', 'webui.subagents.summary-recovery.v1'];
 
 export class GatewaySubagentReads {
   readonly #sessions: SessionState;
@@ -45,6 +45,16 @@ export class GatewaySubagentReads {
     const owner = await this.#owner(key);
     if (!owner) throw unavailable();
     return this.#tasks.cancel(owner, id);
+  }
+
+  async resumeSummary(payload: ConfigObject): Promise<ConfigObject> {
+    const { session_key: key, task_id: id, confirmed } = payload;
+    if (typeof key !== 'string' || typeof id !== 'string' || !isSubagentId(id)) throw unavailable();
+    if (confirmed !== true) throw new GatewayReadError(400, 'Subagent summary recovery requires explicit confirmation');
+    const owner = await this.#owner(key);
+    if (!owner) throw unavailable();
+    await this.#tasks.resumeSummary(owner, id);
+    return { task_id: id, status: 'completed' };
   }
 
   async thread(key: string, id: string, signal?: AbortSignal): Promise<ConfigObject> {

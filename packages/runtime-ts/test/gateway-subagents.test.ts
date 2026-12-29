@@ -408,3 +408,94 @@ test('a terminal child survives a gateway SIGKILL before parent admission, and o
     await rm(root, { recursive: true, force: true });
   }
 });
+
+for (const boundary of ['prepared', 'dispatching']) test(`idle child summary recovery after SIGKILL at ${boundary}`, { timeout: 35000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nanobot-child-summary-'));
+  const source = { configRoot: join(root, 'source-config'), stateRoot: join(root, 'source-state'), workspaceRoot: join(root, 'source-work') };
+  const target = { configRoot: join(root, 'config'), stateRoot: join(root, 'state'), workspaceRoot: join(root, 'work') };
+  const requests: ConfigObject[] = [];
+  let child: ReturnType<typeof spawn> | undefined;
+  const provider = createServer(async (request, response) => {
+    const parts = [];
+    for await (const part of request) parts.push(part);
+    requests.push(JSON.parse(Buffer.concat(parts).toString()) as ConfigObject);
+    if (boundary === 'dispatching' && requests.length === 1) {
+      child?.kill('SIGKILL');
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end('data: {"choices":[{"delta":{"content":"Settled parent summary"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  assert.ok(address && typeof address === 'object');
+  const providerBase = 'http://127.0.0.1:' + address.port + '/v1';
+  let sessions: Awaited<ReturnType<typeof openSessionStore>> | undefined, runtime: Awaited<ReturnType<typeof startIsolatedDevelopmentGateway>> | undefined;
+  let bridge: Awaited<ReturnType<typeof startInternalWebUIBridge>> | undefined, socket: WebSocket | undefined;
+  try {
+    for (const path of Object.values(source)) await mkdir(path);
+    child = spawn(process.execPath, [fileURLToPath(new URL('./gateway-subagent-crash-child.ts', import.meta.url)), root, providerBase, boundary], { timeout: 15000 });
+    let stdout = '', stderr = '';
+    child.stdout?.on('data', chunk => { stdout += chunk; });
+    child.stderr?.on('data', chunk => { stderr += chunk; });
+    const [exit, signal] = await once(child, 'close');
+    assert.equal(exit, null, stderr);
+    assert.equal(signal, 'SIGKILL', stderr);
+    const [task] = JSON.parse(stdout) as { key: string; childKey: string; id: string }[];
+    const contacted = boundary === 'dispatching' ? 1 : 0;
+    assert.equal(requests.length, contacted);
+    sessions = await openSessionStore({ workspace: target.workspaceRoot, sessionsRoot: target.stateRoot });
+    const state = sessions.state;
+    assert.equal((await state.readHeader(task.childKey))?.metadata._subagent_notice_pending, true);
+    const unsettled = await state.get(task.key);
+    assert.equal(unsettled.messages.filter(row => row.subagent_task_id === task.id).length, 1);
+    assert.doesNotMatch(JSON.stringify(unsettled.messages), /Settled parent summary/);
+    runtime = await startIsolatedDevelopmentGateway({ enabled: true, subagentFixture: true,
+      source, target, providerBase, secret: 'synthetic', version: '0.4.2', model: 'synthetic' });
+
+    if (boundary === 'dispatching') {
+      await delay(300);
+      assert.equal(requests.length, contacted);
+      assert.equal((await state.readHeader(task.childKey))?.metadata._subagent_notice_pending, true);
+      bridge = await startInternalWebUIBridge(runtime);
+      const boot = await fetch(bridge.url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic' } }).then(response => response.json());
+      socket = new WebSocket(boot.ws_url + '?token=' + encodeURIComponent(boot.token));
+      const frames: ConfigObject[] = [];
+      socket.on('message', bytes => frames.push(JSON.parse(bytes.toString())));
+      await once(socket, 'open');
+      const retry = (request: string, confirmed: boolean, key = task.key) => {
+        socket!.send(JSON.stringify({ type: 'webui_request', request_id: request, action: 'subagent.resume_summary',
+          payload: { session_key: key, task_id: task.id, confirmed } }));
+        return until(() => frames.find(frame => frame.request_id === request), 'missing summary recovery receipt');
+      };
+      assert.equal((await retry('unconfirmed-summary', false)).ok, false);
+      assert.equal((await retry('wrong-summary-owner', true, 'websocket:another-parent')).ok, false);
+      assert.equal(requests.length, contacted);
+      const retries = await Promise.all([retry('confirmed-summary', true), retry('duplicate-summary', true)]);
+      assert.equal(retries.filter(result => result.ok === true).length, 1);
+    }
+
+    await until(async () => (await state.readHeader(task.childKey))?.metadata._subagent_notice_pending === undefined ? true : undefined,
+      'completed summary did not settle the child notice');
+    assert.equal(requests.length, contacted + 1);
+    for (const request of requests) {
+      assert.equal(request.tools, undefined);
+      assert.equal((request.messages as ConfigObject[]).filter(row => String(row.content).includes('Private child finding')).length, 1);
+    }
+    const committed = await state.get(task.key);
+    assert.equal(committed.messages.filter(row => row.subagent_task_id === task.id).length, 1);
+    assert.equal(committed.messages.filter(row => row.content === 'Settled parent summary').length, 1);
+    assert.equal(committed.lastArchived, unsettled.lastArchived);
+    assert.deepEqual(committed.messages.slice(0, unsettled.lastArchived), unsettled.messages.slice(0, unsettled.lastArchived));
+  } finally {
+    child?.kill('SIGKILL');
+    socket?.terminate();
+    await bridge?.close();
+    await runtime?.close();
+    await sessions?.close();
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});

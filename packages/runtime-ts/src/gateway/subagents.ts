@@ -38,13 +38,13 @@ type Task = {
   partial: string; lastProgressAt: number; persistence: Promise<void>;
   execution?: Promise<void>; fileExclusions: FileExclusions;
 };
-type Notice = { key: string; childGeneration: string; controller: AbortController; task: Promise<void> };
+type Notice = { key: string; controller: AbortController; task: Promise<void> };
 export type SubagentOptions = {
   sessions: SessionState; context: ContextBuilder; dataDirectory: string; admission: RuntimeAdmission;
   concurrency: number; maxIterations: number; maxResultChars: number;
   archive?: Pick<OrdinaryMemoryArchiver, 'archive'>;
   changed?: (owner: SubagentOwner, status: SubagentStatus) => Promise<void>;
-  announce?: (owner: SubagentOwner, status: SubagentStatus, signal: AbortSignal) => Promise<boolean>;
+  announce?: (owner: SubagentOwner, status: SubagentStatus, signal: AbortSignal, confirmedSummary?: boolean) => Promise<boolean>;
 };
 type CreateSpec = {
   owner: SubagentOwner; text: string; label?: string; inline: boolean; temperature?: number;
@@ -57,12 +57,14 @@ export class GatewaySubagents {
   readonly #queue: Task[] = [];
   readonly #detach: () => void;
   readonly #admissions = new Set<Promise<SubagentStatus>>();
-  readonly #notices = new Map<string, Notice>();
+  readonly #notices = new Map<string, Notice & { childGeneration: string }>();
+  readonly #summaryRetries = new Map<string, Notice>();
   #running = 0;
   #closed = false;
   constructor(options: SubagentOptions) {
     this.#options = options;
-    this.#detach = options.admission.registerPendingWork(() => this.#admissions.size > 0 || this.#tasks.size > 0 || this.#notices.size > 0 || this.#running > 0);
+    this.#detach = options.admission.registerPendingWork(() => this.#admissions.size > 0 || this.#tasks.size > 0 ||
+      this.#notices.size > 0 || this.#summaryRetries.size > 0 || this.#running > 0);
   }
 
   async recover(): Promise<void> {
@@ -334,6 +336,24 @@ export class GatewaySubagents {
     }
   }
 
+  resumeSummary(owner: SubagentOwner, id: string): Promise<void> {
+    if (this.#closed || !this.#options.announce) throw unavailable();
+    if (this.#summaryRetries.has(id)) throw new GatewayReadError(409, 'Subagent summary recovery is already running');
+    const controller = new AbortController();
+    const task = this.#resumeSummary(owner, id, controller.signal).finally(() => this.#summaryRetries.delete(id));
+    this.#summaryRetries.set(id, { key: owner.key, controller, task });
+    return task;
+  }
+
+  async #resumeSummary(owner: SubagentOwner, id: string, signal: AbortSignal): Promise<void> {
+    const status = await this.check(owner, id);
+    const key = subagentKey(id), child = await this.#options.sessions.readHeader(key, signal);
+    if (!child || child.metadata[pendingNotice] !== true || child.metadata.parent_session_key !== owner.key ||
+        child.metadata.parent_generation !== owner.generation || activeSubagentStates.has(status.state)) throw unavailable();
+    if (!await this.#options.announce!(owner, status, signal, true)) throw new GatewayReadError(409, 'Subagent summary is not ready for confirmed recovery');
+    await this.#options.sessions.updateMetadata(key, {}, { remove: [pendingNotice], expectedGeneration: child.generation, signal });
+  }
+
   #owned(id: string, owner: SubagentOwner): Task | undefined {
     if (!isSubagentId(id)) throw unavailable();
     const task = this.#tasks.get(id);
@@ -428,8 +448,10 @@ export class GatewaySubagents {
     const tasks = [...this.#tasks.values()].filter(task => task.owner.key === key);
     for (const task of tasks) { task.suppressNotice = true; this.#requestStop(task); }
     const notices = [...this.#notices].filter(([, notice]) => notice.key === key);
+    const summaries = [...this.#summaryRetries.values()].filter(notice => notice.key === key);
     for (const [, notice] of notices) notice.controller.abort();
-    await Promise.allSettled([...tasks.map(task => task.execution ?? task.done), ...notices.map(([, notice]) => notice.task)]);
+    for (const summary of summaries) summary.controller.abort();
+    await Promise.allSettled([...tasks.map(task => task.execution ?? task.done), ...notices.map(([, notice]) => notice.task), ...summaries.map(notice => notice.task)]);
     const cancelled = new Map(notices.map(([id, notice]) => [subagentKey(id), notice.childGeneration]));
     for (const { child } of tasks) if (child) cancelled.set(child.key, child.generation);
     for (const [childKey, generation] of cancelled) {
@@ -444,8 +466,9 @@ export class GatewaySubagents {
     const tasks = [...this.#tasks.values()];
     for (const task of tasks) { task.suppressNotice = true; this.#requestStop(task); }
     await Promise.allSettled([...tasks.map(task => task.execution ?? task.done), ...this.#admissions]);
-    for (const notice of this.#notices.values()) notice.controller.abort();
-    await Promise.allSettled([...this.#notices.values()].map(notice => notice.task));
+    const notices = [...this.#notices.values(), ...this.#summaryRetries.values()];
+    for (const notice of notices) notice.controller.abort();
+    await Promise.allSettled(notices.map(notice => notice.task));
     this.#detach();
   }
 }

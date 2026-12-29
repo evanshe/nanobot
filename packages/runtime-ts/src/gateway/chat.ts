@@ -570,16 +570,18 @@ export class GatewayChat {
     this.#broadcast(chat, { event: 'subagent_task', task: status });
   }
 
-  async deliverSubagent(owner: SubagentOwner, status: SubagentStatus, signal: AbortSignal): Promise<boolean> {
-    if (!websocketSessionKey(owner.key)) return true;
-    const chat = owner.key.slice(10), id = 'subagent:' + status.task_id;
+  async deliverSubagent(owner: SubagentOwner, status: SubagentStatus, signal: AbortSignal, confirmedSummary = false): Promise<boolean> {
+    if (!websocketSessionKey(owner.key)) return !confirmedSummary;
+    const chat = owner.key.slice(10);
     const stateText = status.state === 'done' ? 'completed successfully' : status.state === 'cancelled' ? 'was cancelled'
       : status.state === 'incomplete' ? 'stopped before completing the task' : 'failed';
     const report = subagentAnnouncement({ label: status.label, status_text: stateText, task: status.task_description,
       result: status.result ?? '', stop_reason: status.stop_reason, error: status.error, partial_result: status.partial }) +
       (Object.keys(status.receipts).length ? '\nMessage receipts: ' + JSON.stringify(status.receipts) : '');
+    const savedReport = (session: SessionRecord) => session.messages.find(row => subagentReportId(row) === status.task_id);
     const accepted = (session: SessionRecord) => {
-      if (session.messages.some(row => subagentReportId(row) === status.task_id)) return true;
+      const saved = savedReport(session);
+      if (saved) return saved._subagent_summary_phase === undefined;
       const checkpoint = session.metadata.runtime_checkpoint;
       return object(checkpoint) && runtimeCheckpointIsWellFormed(checkpoint) && Array.isArray(checkpoint.preceding_messages) &&
         checkpoint.preceding_messages.some(row => object(row) && subagentReportId(row) === status.task_id);
@@ -589,17 +591,22 @@ export class GatewayChat {
       if (this.#closed || this.#controls.has(chat)) return false;
       const parent = await this.#state.read(owner.key, signal);
       if (this.#closed || this.#controls.has(chat)) return false;
-      if (!parent || automationSessionGeneration(parent) !== owner.generation || accepted(parent)) return true;
+      if (!parent || automationSessionGeneration(parent) !== owner.generation || accepted(parent)) return !confirmedSummary;
+      const phase = savedReport(parent)?._subagent_summary_phase;
+      if (confirmedSummary ? phase !== 'dispatching' : phase === 'dispatching') return false;
       const active = this.#active.get(chat);
       if (active) {
-        if (await this.#loop.offerSubagentResult(owner.key, owner.generation, status.task_id, report, signal)) return true;
+        if (confirmedSummary) return false;
+        if (!phase && await this.#loop.offerSubagentResult(owner.key, owner.generation, status.task_id, report, signal)) return true;
         await this.#waitForPreceding(active, signal);
         continue;
       }
       if (this.#inputs.has(chat) || this.#compacts.has(chat) || parent.metadata.pending_user_turn || parent.metadata.runtime_checkpoint) {
+        if (confirmedSummary) return false;
         await delay(50, undefined, { signal });
         continue;
       }
+      const id = 'subagent:' + status.task_id + (phase ? ':' + randomUUID() : '');
       await this.#runBoundTurn(chat, id, signal, async childSignal => {
         const session = await this.#state.read(owner.key, childSignal);
         if (this.#closed || this.#controls.has(chat) || !session || automationSessionGeneration(session) !== owner.generation || accepted(session)) return;
@@ -614,14 +621,15 @@ export class GatewayChat {
           const result = await this.#loop.processMessage(new InboundMessage({ channel: 'websocket', chatId: chat,
             senderId: 'subagent', inputRole: 'system', content: report, sessionKeyOverride: owner.key,
             sessionGeneration: owner.generation, requireExistingSession: true, metadata: { webui_turn_id: id },
-          }), { signal: childSignal, enableStreaming: this.#streaming, publishCompletion: true, publishAcceptance: false, subagentResultId: status.task_id });
+          }), { signal: childSignal, enableStreaming: this.#streaming, publishCompletion: true, publishAcceptance: false,
+            subagentResultId: status.task_id, confirmedSubagentSummary: confirmedSummary });
           answer = result?.content ?? '';
         } catch { if (childSignal.aborted) outcome = 'cancelled'; }
         finally { detach(); }
         await this.#finishStream(chat, owner.key, id, owner.generation, stream, answer, outcome);
       });
       const current = await this.#state.read(owner.key, signal);
-      return !current || automationSessionGeneration(current) !== owner.generation || accepted(current);
+      return !current || automationSessionGeneration(current) !== owner.generation ? !confirmedSummary : accepted(current);
     }
   }
 

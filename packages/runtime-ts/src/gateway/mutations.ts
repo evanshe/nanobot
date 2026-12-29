@@ -94,6 +94,10 @@ export class GatewayMutations {
             if (!this.#subagents) throw new GatewayReadError(503, 'subagent manager unavailable');
             return { event: 'webui_response', request_id: request, ok: true, result: await this.#subagents.cancel(payload) };
           }
+          if (action === 'subagent.resume_summary') {
+            if (!this.#subagents) throw new GatewayReadError(501, 'subagent summary recovery is unavailable');
+            return { event: 'webui_response', request_id: request, ok: true, result: await this.#subagents.resumeSummary(payload) };
+          }
           if (action.startsWith('automation.')) { if (!this.#automations) throw new GatewayReadError(503, 'automation service unavailable'); return { event: 'webui_response', request_id: request, ok: true, result: await this.#automations.mutate(action.slice('automation.'.length), payload, request) }; }
           if (action === 'background.update' || action === 'background.delete') {
             if (!this.#settings) throw new GatewayReadError(503, 'settings owner unavailable');

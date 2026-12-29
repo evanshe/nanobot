@@ -23,7 +23,7 @@ import { persistAgentMessages } from './persistence.ts';
 import { WorkspaceScopeResolver, buildWorkspaceScope, currentWorkspaceScope, withWorkspaceScope } from '../security/workspace.ts';
 import type { WorkspaceScope } from '../security/workspace.ts';
 export type AgentRuntime = Readonly<{ runtimeId: string; modelName: string; model: AgentModel; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset?: string | null; providerStateEnabled?: boolean }>;
-export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; routeChannelEvents?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean; onInputAdmitted?: () => void; automationHistory?: string; onAutomationReady?: (signal: AbortSignal) => Promise<void>; subagentResultId?: string };
+export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; routeChannelEvents?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean; onInputAdmitted?: () => void; automationHistory?: string; onAutomationReady?: (signal: AbortSignal) => Promise<void>; subagentResultId?: string; confirmedSubagentSummary?: boolean };
 export type AgentLoopOptions = {
   bus: MessageBus<AgentRuntime>; state: SessionState; context: ContextBuilder; dataDirectory: string; tools: AgentTools;
   toolsForTurn?: (session: SessionRecord, message: InboundMessage, base: AgentTools, runtime: AgentRuntime, scope: WorkspaceScope) => AgentTools;
@@ -281,8 +281,14 @@ export class AgentLoop {
       if (message.sessionGeneration !== null && message.sessionGeneration !== draft.generation) return null;
     }
     const subagentResult = message.isUserInput ? undefined : options.subagentResultId;
+    const report = subagentResult ? subagentResultRow(subagentResult, message.content) : null;
     if ((options.automationHistory !== undefined || subagentResult) && (draft.metadata.pending_user_turn || draft.metadata.runtime_checkpoint)) throw new Error('Session has unfinished input');
-    if (subagentResult && draft.messages.some(row => row.injected_event === 'subagent_result' && row.subagent_task_id === subagentResult)) return null;
+    if (report && !subagentReportId(report)) throw new Error('Invalid subagent report');
+    const savedReport = subagentResult ? draft.messages.find(row => subagentReportId(row) === subagentResult) : undefined;
+    const summaryPhase = savedReport?._subagent_summary_phase;
+    if (options.confirmedSubagentSummary && summaryPhase !== 'dispatching') return null;
+    if (savedReport && summaryPhase !== 'prepared' && !options.confirmedSubagentSummary) return null;
+    if (savedReport && savedReport.content !== message.content) throw new SessionConflictError('Pending subagent report changed');
     message.sessionGeneration = draft.generation;
     const ephemeral = !draft.policy.persist;
     let resultInbox: SubagentResultInbox | undefined;
@@ -325,14 +331,17 @@ export class AgentLoop {
       const transcript = await context.buildTranscript({ history, currentMessage: message.content, currentRole: message.isUserInput ? 'user' : 'system', media: message.media, runtimeContextBlocks: blocks, inputMetadata: options.resume ? undefined : inputMetadata(message), sessionSummary: object(draft.metadata._last_summary) && typeof draft.metadata._last_summary.text === 'string' ? { text: draft.metadata._last_summary.text, last_active: typeof draft.metadata._last_summary.last_active === 'string' ? draft.metadata._last_summary.last_active : draft.updatedAt } : null }, contextOptions);
       signal.throwIfAborted();
       const current = transcript.at(-1)!, early = !options.resume && Boolean(message.content.trim() || message.media.length || blocks.length);
-      if (subagentResult) Object.assign(current, subagentResultRow(subagentResult, message.content));
+      if (report) Object.assign(current, report);
       if (typeof message.metadata._recovery_followup_id === 'string') current._recovery_followup_id = message.metadata._recovery_followup_id;
       if (options.resume) { current._hidden_history = { kind: 'internal_continuation' }; draft.metadata.pending_user_turn = true; }
-      if (early) {
-        await persistAgentMessages(draft, [options.automationHistory === undefined ? current : { ...current, content: options.automationHistory }], { dataDirectory });
+      if (early && !savedReport) {
+        const input = report ? { ...current, _subagent_summary_phase: 'prepared' }
+          : options.automationHistory === undefined ? current : { ...current, content: options.automationHistory };
+        await persistAgentMessages(draft, [input], { dataDirectory });
         if (options.automationHistory === undefined && !subagentResult) draft.metadata.pending_user_turn = true;
       }
       if (!options.resume) draft.metadata.request_origin = { message_id: typeof message.metadata.message_id === 'string' ? message.metadata.message_id : null, turn_id: turnId };
+      if (subagentResult) draft.providerState = null;
       await state.prepareInput(draft); signal.throwIfAborted();
       if (options.publishAcceptance !== false) await this.#publisher.userInputAccepted(message, key);
       await this.#publisher.sessionTurnStarted(message, key); await this.#publisher.turnRuntimeAdmitted(message, key, runtime, turnId); await this.#publisher.runStatusChanged(message, key, 'running', Date.now() / 1000);
@@ -383,6 +392,16 @@ export class AgentLoop {
         for (const id of preceding.consumedFollowupIds) { const entry = injectedEntries.get(id); if (entry) entry.durable = true; }
       };
       const retry = { ...this.#options.retry, events: runnerEvents }, model = runtime.model instanceof FallbackAgentModel ? runtime.model.withRetry({ ...retry, onFallbackSelected: async (model, signal) => { await runnerEvents.emit({ kind: 'turn_model_updated', model, modelPreset: runtime.modelPreset, fallback: true }, signal); } }) : new RetryingAgentModel(runtime.model, retry);
+      // The saved report alone proves admission to storage. Once dispatch is
+      // possible, another model attempt requires confirmation until settlement.
+      if (subagentResult) {
+        const stored = draft.messages.find(row => subagentReportId(row) === subagentResult);
+        if (!stored) throw new SessionConflictError('Subagent report was not prepared');
+        if (stored._subagent_summary_phase === 'prepared') {
+          stored._subagent_summary_phase = 'dispatching';
+          await state.prepareInput(draft);
+        }
+      }
       const result = await new AgentRunner().run({ initialMessages: transcript, model, modelName: runtime.modelName, tools, maxIterations: this.#options.maxIterations ?? 40, maxToolResultChars: this.#options.maxToolResultChars ?? 65536, maxTokens: runtime.maxTokens, temperature: runtime.temperature, reasoningEffort: runtime.reasoningEffort, contextWindowTokens: runtime.contextWindowTokens, sessionKey: key, providerStateEnabled: runtime.providerStateEnabled, providerState: draft.providerState, events: runnerEvents, onCheckpoint: options.automationHistory === undefined && !subagentResult ? checkpoint : undefined, injectionCallback: async () => [...await inject(), ...pendingResults()], acceptSubagentResults: acceptsResults,
         canInject: row => typeof row._recovery_followup_id !== 'string' || !injectedEntries.get(row._recovery_followup_id)?.signal?.aborted,
         onInjected: async (accepted, acceptedTranscript, iteration) => {
@@ -396,8 +415,13 @@ export class AgentLoop {
             resultInbox?.pending.delete(id);
           }
         }, acceptedHistoryBoundary: 1 + history.length, activeSummary: object(draft.metadata._last_summary) && typeof draft.metadata._last_summary.text === 'string' ? draft.metadata._last_summary.text : null, consolidateHistory: this.#options.consolidateHistory, buildSummaryTranscript: async summary => [{ role: 'system', content: await context.buildSystemPrompt(contextOptions, { text: summary, last_active: localTimestamp() }) }] }, signal);
-      const latency = Math.max(0, Math.trunc(performance.now() - started)), skip = options.resume ? transcript.length : transcript.length - (early ? 0 : 1);
+      const latency = Math.max(0, Math.trunc(performance.now() - started)), skip = options.resume || savedReport ? transcript.length : transcript.length - (early ? 0 : 1);
       const boundaries = await persistAgentMessages(draft, result.messages.slice(skip), { dataDirectory, latencyMs: latency, storeImages: !ephemeral });
+      const summaryCompleted = subagentResult && result.stop_reason === 'completed' && result.final_content?.trim();
+      if (summaryCompleted) {
+        const stored = draft.messages.find(row => subagentReportId(row) === subagentResult);
+        if (stored) delete stored._subagent_summary_phase;
+      }
       if (!ephemeral && result.usage) draft.metadata._last_usage = usageRecord(result.usage);
       if (!ephemeral) { if (result.stop_reason === 'max_iterations') draft.metadata._stopped_at_iteration_limit = true; else delete draft.metadata._stopped_at_iteration_limit; }
       if (!ephemeral) draft.providerState = result.providerState ?? null;
@@ -410,7 +434,7 @@ export class AgentLoop {
       this.#publisher.recordTurnLatency(key, latency, turnId); this.#publisher.recordTurnUsage(key, result.round_usages, turnId);
       if (!ephemeral) await this.#publisher.sessionTurnPersisted(message, key, turnId);
       const automation = options.automationHistory !== undefined;
-      const failed = result.stop_reason === 'error' || automation && (result.stop_reason === 'empty_final_response' ||
+      const failed = result.stop_reason === 'error' || Boolean(subagentResult && !summaryCompleted) || automation && (result.stop_reason === 'empty_final_response' ||
         result.stop_reason === 'max_iterations' && !result.finalizedAtIterationLimit);
       if (options.publishCompletion !== false) await this.#publisher.turnCompleted({ channel: message.channel, chatId: message.chatId, sessionKey: key, metadata: message.metadata, runId: turnId, outcome: failed ? 'failed' : 'completed', failureKind: failed ? 'model' : null });
       return { channel: message.channel, chatId: message.chatId, content: result.final_content ?? '',
