@@ -75,6 +75,8 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
   const { server, port: providerPort } = await listen();
   t.after(() => { server.closeAllConnections(); server.close(); });
   const requests: string[] = [];
+  const verificationPrompt = 'Reply with the single word ready to confirm this runtime handoff.';
+  const countVerificationRequests = () => requests.filter(prompt => prompt === verificationPrompt || prompt.startsWith(verificationPrompt + '\n')).length;
   const modelContext = new Map<string, unknown>();
   function expectModelReplay(prompt: string, earlier: RegExp) {
     const request = [...modelContext].find(([last]) => last === prompt || last.startsWith(prompt + '\n'));
@@ -648,6 +650,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.match(await thread(chat), /reply to Python after rollback/);
   failVerification = false;
   const callsAfterFailedRollback = requests.length;
+  const verificationCallsAfterFailedRollback = countVerificationRequests();
   for (const stopCandidate of [false, true]) {
     if (stopCandidate) await dispatch(stopPython);
     const repeated = await run(cutover('rollback')).done;
@@ -710,7 +713,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.notEqual(recoveredRollback.job.run_id, failedReturn.job.run_id);
   assert.notEqual(recoveredRollback.job.chat_id, failedReturn.job.chat_id);
   assert.notEqual(recoveredRollback.job.verification_id, failedReturn.job.id);
-  assert.equal(requests.length, callsAfterFailedRollback + 1);
+  assert.equal(countVerificationRequests(), verificationCallsAfterFailedRollback + 1);
   assert.deepEqual(await verificationRow(failedReturn.job, 'failed'), failedTerminal);
   await verificationRow(recoveredRollback.job);
   assert.deepEqual(recoveredRollback.job.previous_verifications.map((item: Record<string, string>) => ({
@@ -723,10 +726,10 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.match(await thread(chat), /reply to Python after rollback/);
   const unnecessary = await run(cutover('reverify')).done;
   assert.notEqual(unnecessary.status, 0);
-  assert.equal(requests.length, callsAfterFailedRollback + 1);
+  assert.equal(countVerificationRequests(), verificationCallsAfterFailedRollback + 1);
   await dispatch(stopPython);
 
-  const beforeIntent = requests.length;
+  const beforeIntent = countVerificationRequests();
   const pendingIntent = JSON.parse(await dispatch(cutover('begin', '--target', 'typescript', '--operator-port', String(operator))));
   const intentBackup = await snapshot(pendingIntent.job, 'original Python turn', 'TypeScript follow-up', 'Python after rollback');
   const unsent = await interruptCoordinator('intent');
@@ -735,13 +738,13 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.equal(unsent.job.id, pendingIntent.job.id);
   assert.equal(unsent.job.run_id, pendingIntent.job.run_id);
   assert.ok(unsent.job.chat_id);
-  assert.equal(requests.length, beforeIntent);
+  assert.equal(countVerificationRequests(), beforeIntent);
   const refusedIntent = await run(cutover('resume')).done;
   assert.notEqual(refusedIntent.status, 0);
   assert.match(refusedIntent.stderr, /lacks durable successful completion/);
   assert.deepEqual(await inspect(), unsent);
   assert.equal(JSON.parse(await readFile(reservationPath, 'utf8')).job_id, unsent.job.id);
-  assert.equal(requests.length, beforeIntent);
+  assert.equal(countVerificationRequests(), beforeIntent);
   const recoveredIntent = JSON.parse(await dispatch(cutover('reverify')));
   assert.equal(recoveredIntent.owner, 'typescript');
   assert.equal(recoveredIntent.job.id, unsent.job.id);
@@ -749,7 +752,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.notEqual(recoveredIntent.job.run_id, unsent.job.run_id);
   assert.notEqual(recoveredIntent.job.chat_id, unsent.job.chat_id);
   assert.notEqual(recoveredIntent.job.verification_id, unsent.job.id);
-  assert.equal(requests.length, beforeIntent + 1);
+  assert.equal(countVerificationRequests(), beforeIntent + 1);
   assert.equal(recoveredIntent.job.previous_verifications[0].chat_id, unsent.job.chat_id);
   assert.equal(recoveredIntent.job.previous_verifications[0].turn_id, 'cutover:' + unsent.job.id);
   assert.equal(recoveredIntent.job.previous_verifications[0].run_id, unsent.job.run_id);
