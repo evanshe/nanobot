@@ -253,22 +253,34 @@ class DataLease:
             raise ValueError("Staging a runtime owner requires an exclusive data reservation")
         self._save_runtime_owner(active, candidate)
 
+    def validate_runtime_scope(self, active: RuntimeEngine) -> None:
+        """Check enrollment against the registry while the same exclusive lease is held."""
+        if not self.exclusive or self.job_id is None:
+            raise ValueError("Runtime scope validation requires an exclusive handoff lease")
+        current, _ = self._runtime_scope()
+        if current is not None and (current.active != active or current.job_id not in (None, self.job_id)):
+            raise ValueError("The active runtime owner does not match this handoff")
+
     def commit_runtime_owner(self, verified: RuntimeEngine) -> None:
         """Publish a verified runtime while the coordinator still holds its reservation."""
         if self.exclusive or self.job_id is None:
             raise ValueError("Committing a runtime owner requires a shared maintenance handoff")
         self._save_runtime_owner(verified)
 
+    def _runtime_scope(self) -> tuple[RuntimeOwner | None, list[RuntimeOwner]]:
+        owners = _runtime_owners(self.reservation_path.with_name("runtime-owners.json"))
+        current = next((item for item in owners if item.roots == self.roots), None)
+        others = [item for item in owners if item != current]
+        if any(_overlaps(self.roots, item.roots) for item in others):
+            raise ValueError("The selected stores overlap a different managed runtime profile")
+        return current, others
+
     def _save_runtime_owner(self, active: RuntimeEngine, candidate: RuntimeEngine | None = None) -> None:
         reservation = _reservation(self.reservation_path)
         if reservation is None or (reservation.job_id, reservation.roots) != (self.job_id, self.roots):
             raise ValueError("Runtime owner changes require the exact handoff reservation")
         path = self.reservation_path.with_name("runtime-owners.json")
-        owners = _runtime_owners(path)
-        current = next((item for item in owners if item.roots == self.roots), None)
-        others = [item for item in owners if item != current]
-        if any(_overlaps(self.roots, item.roots) for item in others):
-            raise ValueError("The selected stores overlap a different managed runtime profile")
+        current, others = self._runtime_scope()
         if candidate is None:
             if current is None:
                 raise ValueError("The verified runtime does not match this handoff")

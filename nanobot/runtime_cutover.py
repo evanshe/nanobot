@@ -328,6 +328,7 @@ def _prepare(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
     from nanobot.cli.typescript_package import TypeScriptPackage
 
     with data_access(profile.roots, updating=True, job_id=job.id) as lease:
+        lease.validate_runtime_scope(job.source)
         if _digest(profile) != job.config_sha256:
             raise ValueError("Configuration changed since this runtime handoff was recorded")
         config = _config(profile, job.port)
@@ -502,7 +503,8 @@ def begin_cutover(home: Path, target: RuntimeEngine, port: int) -> dict[str, Any
         if source == target:
             raise ValueError(f"The profile is already selected for {target}")
         job_id = str(uuid4())
-        with data_access(profile.roots, updating=True, job_id=job_id):
+        with data_access(profile.roots, updating=True, job_id=job_id) as lease:
+            lease.validate_runtime_scope(source)
             _config(profile, port)
             _check_database(profile)
             job = profile.save(CutoverJob(
@@ -648,6 +650,7 @@ def rollback_cutover(home: Path) -> dict[str, Any]:
                     raise ValueError("The owner change was committed; resume to finish, then roll back")
                 _stop_candidate(profile, job)
                 with data_access(profile.roots, updating=True, job_id=job.id) as lease:
+                    lease.validate_runtime_scope(job.source)
                     _config(profile, job.port)
                     _check_database(profile)
                     lease.reserve()

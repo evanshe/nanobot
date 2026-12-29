@@ -151,6 +151,31 @@ def test_python_commands_and_sdk_refuse_reserved_data_before_initialization(priv
         assert not workspace.exists() and not (profile / "sessions").exists()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="shared cutover is currently Linux-only")
+def test_overlapping_cutover_never_records_a_reservation(private_home, tmp_path):
+    from nanobot.runtime_cutover import CutoverProfile, begin_cutover, inspect_cutover
+
+    parent = CutoverProfile.select(tmp_path / "parent")
+    child = parent.home / "nested"
+    job_id = str(uuid4())
+    with data_access(parent.roots, updating=True, job_id=job_id) as lease:
+        lease.reserve()
+        lease.stage_runtime_owner("python", "typescript")
+    with data_access(parent.roots, job_id=job_id) as lease:
+        grant = lease.grant_startup("1" * 64, parent.roots)
+        with process_access(tmp_path / "runtime", parent.roots, grant=grant, runtime="typescript"):
+            lease.commit_runtime_owner("typescript")
+            lease.release_reservation()
+
+    with pytest.raises(ValueError, match="overlap a different managed runtime profile"):
+        begin_cutover(child, "typescript", 18790)
+    assert inspect_cutover(child)["job"] is None
+    with process_access(tmp_path / "runtime", parent.roots, runtime="typescript"):
+        pass
+    with data_access([tmp_path / "separate"], updating=True):
+        pass
+
+
 @pytest.mark.parametrize("held_parent", [False, True])
 def test_overlapping_roots_block_but_siblings_remain_usable(private_home, tmp_path, held_parent):
     parent = tmp_path / "sessions"
