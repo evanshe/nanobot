@@ -6,7 +6,7 @@ import type { ConfigObject } from '../config/decoder.ts';
 import { stripPythonWhitespace } from '../python-text.ts';
 import type { AutomationTrigger } from './automation-models.ts';
 import type { AutomationStorage } from './automation-storage.ts';
-import { AutomationTurnFailure } from './cron.ts';
+import { AutomationExecutionSlots, AutomationTurnFailure } from './cron.ts';
 import type { SubmitAutomation } from './cron.ts';
 import { GatewayReadError, websocketSessionKey } from './reads.ts';
 
@@ -86,6 +86,7 @@ export class GatewayLocalTriggers {
   readonly #submit: SubmitAutomation;
   readonly #generation: Bind;
   readonly #active = new Map<string, Active>();
+  readonly #slots = new AutomationExecutionSlots();
   readonly #unpublished = new Map<string, { item: Delivery; result: Terminal }>();
   readonly #abort = new AbortController();
   #timer?: NodeJS.Timeout;
@@ -151,7 +152,6 @@ export class GatewayLocalTriggers {
         const paths = (await this.#files.files(join(this.#files.triggerRoot, 'inbox'))).sort();
         for (const path of paths) {
           this.#abort.signal.throwIfAborted();
-          if (this.#active.size >= 16) break;
           let item: Delivery | null;
           try { item = readDelivery(await this.#files.readObject(path, 512_000), path); }
           catch (error) {
@@ -198,11 +198,11 @@ export class GatewayLocalTriggers {
     let started = false, result: Terminal;
     try {
       if (await this.#generation(item.session_key) !== item.session_generation) throw new GatewayReadError(404, 'Bound session is unavailable.');
-      const response = await this.#submit({
+      const response = await this.#slots.submit(this.#submit, {
         key: item.session_key, generation: item.session_generation, id: 'trigger:' + item.id, kind: 'local_trigger', label: trigger.name,
         prompt: item.content, history: 'Local trigger received: ' + trigger.name + '\n\n' + item.content,
-        beforeSubmit: () => this.#files.triggerTransaction(async rows => {
-          signal.throwIfAborted();
+        beforeSubmit: readySignal => this.#files.triggerTransaction(async rows => {
+          readySignal.throwIfAborted();
           if (!matches(rows.find(row => row.id === item.trigger_id), item)) throw new GatewayReadError(404, 'Bound trigger is unavailable.');
           // Crossing this private receipt means the same input will never be submitted again.
           await this.#files.write(auditPath(this.#files, item), { ...makeAudit(item, trigger), status: 'processing' });

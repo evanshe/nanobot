@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { RuntimeAdmission } from '../bus/admission.ts';
+import { AsyncQueue } from '../bus/queue.ts';
 import { AgentLoopCancellation } from '../agent/loop.ts';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
@@ -16,7 +17,7 @@ import { GatewayReadError, websocketSessionKey } from './reads.ts';
 export type AutomationTurn = {
   key: string; generation: string; id: string; kind: 'cron' | 'local_trigger';
   label: string; prompt: string; history: string;
-  beforeSubmit?: () => Promise<void>;
+  beforeSubmit?: (signal: AbortSignal) => Promise<void>;
   destination?: ChannelAutomationRoute;
 };
 export class AutomationTurnFailure extends Error {
@@ -25,6 +26,25 @@ export class AutomationTurnFailure extends Error {
   }
 }
 export type SubmitAutomation = (turn: AutomationTurn, signal: AbortSignal) => Promise<string>;
+// The binding owns its wait; it receives an execution slot only on admission.
+export class AutomationExecutionSlots {
+  readonly #available = new AsyncQueue<void>();
+  constructor() {
+    for (let slot = 0; slot < 16; slot++) this.#available.putNowait(undefined);
+  }
+  async submit(submit: SubmitAutomation, turn: AutomationTurn, signal: AbortSignal): Promise<string> {
+    let acquired = false;
+    try {
+      return await submit({ ...turn, beforeSubmit: async readySignal => {
+        await this.#available.get(readySignal);
+        acquired = true;
+        await turn.beforeSubmit?.(readySignal);
+      } }, signal);
+    } finally {
+      if (acquired) this.#available.putNowait(undefined);
+    }
+  }
+}
 type Claim = { run_id: string; job_id: string; session_key: string; started_at_ms: number; due_at_ms: number | null; schedule: ConfigObject };
 type Audit = { status: 'ok' | 'error' | 'skipped'; completed_at_ms: number; response?: string; error?: string };
 type Outcome = { claim: Claim; base: ConfigObject; audit: Audit };
@@ -69,6 +89,7 @@ export class GatewayCron {
   readonly #now: () => number;
   readonly #external?: ChannelAvailability;
   readonly #active = new Map<string, Active>();
+  readonly #slots = new AutomationExecutionSlots();
   readonly #unpublished = new Map<string, Outcome>();
   readonly #abort = new AbortController();
   #timer?: NodeJS.Timeout;
@@ -159,7 +180,6 @@ export class GatewayCron {
             await save();
             continue;
           }
-          if (this.#active.size >= 16) continue;
           await this.#begin(job);
         }
       }));
@@ -171,7 +191,6 @@ export class GatewayCron {
     if (!job.enabled) throw new GatewayReadError(409, 'automation is disabled');
     if (!validTarget(job, this.#external) || await this.#generation(job.payload.session_key) !== job.payload.session_generation) throw new GatewayReadError(409, 'automation target is unavailable in this pilot');
     if (this.pending(job.id)) throw new GatewayReadError(409, 'automation is already running');
-    if (this.#active.size >= 16) throw new GatewayReadError(503, 'automation execution capacity exceeded');
     const runId = request ? digest('manual\0' + job.id + '\0' + request) : undefined;
     if (await this.#recover(job, jobs, save) && !jobs.includes(job)) return;
     if (runId && await this.#files.readObject(this.#auditPath(runId), maxAuditBytes)) return;
@@ -207,7 +226,7 @@ export class GatewayCron {
 
   async #execute(turn: AutomationTurn, claim: Claim, base: ConfigObject, signal: AbortSignal): Promise<void> {
     let audit: Audit;
-    try { const response = (await this.#submit(turn, signal)).slice(0, 64_000); audit = { status: 'ok', response, completed_at_ms: this.#now() }; }
+    try { const response = (await this.#slots.submit(this.#submit, turn, signal)).slice(0, 64_000); audit = { status: 'ok', response, completed_at_ms: this.#now() }; }
     catch (error) {
       const unavailable = error instanceof GatewayReadError && error.status === 404;
       audit = { status: unavailable ? 'skipped' : 'error', completed_at_ms: this.#now(),

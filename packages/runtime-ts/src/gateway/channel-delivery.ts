@@ -35,7 +35,7 @@ export class GatewayChannelDelivery {
       if (event.context.sessionKey === turn.key && event.context.metadata._channel_delivery === turn.id) outcome = event.outcome;
     });
     try {
-      await turn.beforeSubmit?.();
+      await turn.beforeSubmit?.(signal);
       const result = await this.#loop.processMessage(message, {
         signal, routeChannelEvents: false, publishAcceptance: false, publishCompletion: true, automationHistory: turn.history,
       });

@@ -36,7 +36,7 @@ test('private trigger queue retries a confirmed result publication and reconcile
   const queue = new GatewayLocalTriggers(storage, new RuntimeAdmission(), async (turn, signal) => {
     signal.throwIfAborted();
     calls++;
-    await turn.beforeSubmit?.();
+    await turn.beforeSubmit?.(signal);
     refusePublication = true;
     return 'known response';
   }, async () => 'generation');
@@ -205,5 +205,88 @@ test('a real authenticated trigger command and private offline queue deliver onc
     provider.closeAllConnections();
     await new Promise<void>(resolve => provider.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('sixteen recovery-blocked conversations leave Cron and local trigger capacity for a healthy conversation', { timeout: 35000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nanobot-automation-capacity-'));
+  const source = { configRoot: join(root, 'source-config'), stateRoot: join(root, 'source-state'), workspaceRoot: join(root, 'source-work') };
+  const target = { configRoot: join(root, 'config'), stateRoot: join(root, 'state'), workspaceRoot: join(root, 'work') };
+  const files = new AutomationStorage(target.configRoot, target.workspaceRoot, async () => {}, Date.now, true);
+  const sessions = await openSessionStore({ workspace: target.workspaceRoot, sessionsRoot: target.stateRoot });
+  const inputs: string[] = [];
+  const provider = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const { messages } = JSON.parse(Buffer.concat(chunks).toString()) as { messages: ConfigObject[] };
+    inputs.push(String(messages.at(-1)?.content));
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end('data: {"choices":[{"delta":{"content":"Synthetic automation result"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  assert.ok(address && typeof address === 'object');
+  let runtime: Awaited<ReturnType<typeof startIsolatedDevelopmentGateway>> | undefined;
+  try {
+    for (const path of Object.values(source)) await mkdir(path);
+    const keys = Array.from({ length: 17 }, (_, index) => 'websocket:automation-' + index);
+    const generations = new Map<string, string>();
+    for (const [index, key] of keys.entries()) {
+      const session = await sessions.state.get(key);
+      generations.set(key, session.generation);
+      if (index < 16) {
+        session.metadata.pending_user_turn = true;
+        session.metadata.runtime_checkpoint = { fixture: index };
+        await sessions.state.prepareInput(session);
+      }
+    }
+    const triggers = keys.map((key, index) => ({
+      id: 'trg_AAAAAAA' + 'ABCDEFGHJKLMNPQRS'[index],
+      name: 'Synthetic ' + index, enabled: true, channel: 'websocket',
+      chatId: key.slice(10), sessionKey: key, sessionGeneration: generations.get(key)!,
+    }));
+    await files.write(join(files.triggerRoot, 'triggers.json'), { version: 1, triggers });
+    const deliveries: { id: string }[] = [];
+    const start = Date.now();
+    for (const [index, trigger] of triggers.entries()) {
+      deliveries.push(await enqueueLocalTrigger(files, trigger.id, 'Trigger capacity ' + index,
+        async key => generations.get(key) ?? null, start + index));
+    }
+    runtime = await startIsolatedDevelopmentGateway({ enabled: true, cronFixture: true, localTriggerFixture: true,
+      source, target, secret: 'synthetic', providerBase: 'http://127.0.0.1:' + address.port + '/v1',
+      version: '0.4.2', model: 'synthetic' });
+    const deadline = Date.now() + 25;
+    await files.write(join(files.cronRoot, 'jobs.json'), { version: 1, jobs: keys.map((key, index) => ({
+      id: 'capacity-' + index, name: 'Synthetic ' + index, enabled: true,
+      schedule: { kind: 'at', atMs: deadline }, state: { nextRunAtMs: deadline },
+      payload: { kind: 'agent_turn', message: 'Cron capacity ' + index, sessionKey: key,
+        sessionGeneration: generations.get(key)!, originChannel: 'websocket', originChatId: key.slice(10) },
+    })) });
+    const audit = (index: number) => files.readObject(join(files.triggerRoot, 'runs', deliveries[index].id + '.json'));
+    const cronStatus = (index: number) => files.cronTransaction(async jobs => jobs[index].state.last_status);
+    await until(async () => (await audit(16))?.status === 'ok' && await cronStatus(16) === 'ok' ? true : undefined,
+      'healthy trigger and Cron should finish before the blocked sessions recover');
+    assert.equal(inputs.length, 2);
+    assert.ok(inputs.includes('Trigger capacity 16'));
+    assert.ok(inputs.some(text => text.includes('Cron capacity 16')));
+    for (let index = 0; index < 16; index++) {
+      assert.equal((await audit(index))?.status, 'queued');
+      assert.equal(await cronStatus(index), null);
+      assert.equal(((await sessions.state.readHeader(keys[index]))?.metadata.runtime_checkpoint as ConfigObject).fixture, index);
+    }
+    await sessions.state.finishTurn(await sessions.state.get(keys[0]));
+    await until(async () => (await audit(0))?.status === 'ok' && await cronStatus(0) === 'ok' ? true : undefined,
+      'both formerly blocked deliveries should run after that conversation settles');
+    assert.equal(inputs.length, 4);
+    assert.equal(inputs.filter(text => text === 'Trigger capacity 0').length, 1);
+    assert.equal(inputs.filter(text => text.includes('Cron capacity 0')).length, 1);
+  } finally {
+    await runtime?.close();
+    await sessions.close();
+    await files.close();
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
   }
 });

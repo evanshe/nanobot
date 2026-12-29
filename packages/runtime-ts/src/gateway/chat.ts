@@ -666,7 +666,7 @@ export class GatewayChat {
     if (!header || automationSessionGeneration(header) !== turn.generation) throw new GatewayReadError(404, 'bound session is unavailable');
     if (header.metadata.pending_user_turn || header.metadata.runtime_checkpoint) throw new GatewayReadError(409, 'bound session has unfinished input');
     signal.throwIfAborted();
-    await turn.beforeSubmit?.();
+    await turn.beforeSubmit?.(signal);
     signal.throwIfAborted();
     const id = turn.id, source: ConfigObject = { kind: turn.kind, label: turn.label };
     const inputId = `user:${id}`;

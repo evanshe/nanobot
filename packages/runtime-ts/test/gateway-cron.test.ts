@@ -13,7 +13,7 @@ import type { ConfigObject } from '../src/config/decoder.ts';
 import { GatewayAutomations } from '../src/gateway/automations.ts';
 import { openSessionStore } from '../src/session/open.ts';
 import { AutomationStorage } from '../src/gateway/automation-storage.ts';
-import { GatewayCron } from '../src/gateway/cron.ts';
+import { AutomationExecutionSlots, GatewayCron } from '../src/gateway/cron.ts';
 import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
 import { startInternalWebUIBridge } from './gateway-webui-bridge.ts';
 
@@ -32,6 +32,31 @@ const baseJob = (now: number): ConfigObject => ({ id: 'synthetic-cron', name: 'R
     sessionKey: key, sessionGeneration: 'generation', originChannel: 'websocket', originChatId: 'cron-fixture' }, state: { nextRunAtMs: now + 45_000 },
   createdAtMs: now, updatedAtMs: now });
 const auditRoot = (root: string) => join(root, 'config', 'cron');
+
+test('execution slots bound ready automation and release cancelled waiters without admitting them', async () => {
+  const slots = new AutomationExecutionSlots(), signal = new AbortController();
+  const executing = new Map<string, () => void>();
+  const start = (id: string, controller: AbortController) => slots.submit(async (turn, readySignal) => {
+    await turn.beforeSubmit?.(readySignal);
+    await new Promise<void>(resolve => { executing.set(turn.id, resolve); });
+    executing.delete(turn.id);
+    return turn.id;
+  }, { id, key, kind: 'cron', generation: 'synthetic', label: id, prompt: id, history: id }, controller.signal);
+  const active = Array.from({ length: 16 }, (_, index) => start(String(index), signal));
+  await until(() => executing.size === 16 ? true : undefined, 'executing automation did not fill the slots');
+  const cancelled = new AbortController();
+  const waiting = start('cancelled', cancelled);
+  const next = start('next', signal);
+  assert.equal(executing.has('next'), false);
+  cancelled.abort();
+  await assert.rejects(waiting, { name: 'AbortError' });
+  executing.get('0')!();
+  await until(() => executing.has('next') ? true : undefined, 'next automation did not reuse the released slot');
+  assert.equal(executing.has('cancelled'), false);
+  assert.equal(executing.size, 16);
+  for (const release of executing.values()) release();
+  await Promise.all([...active, next]);
+});
 
 test('private cron preserves timing and recovers ambiguous and completed receipts without repeating a turn', async () => {
   const root = await mkdtemp(join(tmpdir(), 'nanobot-cron-claim-'));
