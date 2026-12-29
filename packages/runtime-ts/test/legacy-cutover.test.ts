@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 
 const installed = process.env.NANOBOT_CUTOVER_PYTHON;
+const snapshotFixture = fileURLToPath(new URL('./legacy-cutover-snapshot.py', import.meta.url));
 
 test('installed Python and TypeScript share a fenced profile and retain new turns after rollback', {
   skip: !installed && 'provide NANOBOT_CUTOVER_PYTHON from a Linux TypeScript wheel',
@@ -73,6 +75,7 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
   const { server, port: providerPort } = await listen();
   t.after(() => { server.closeAllConnections(); server.close(); });
   const requests: string[] = [];
+  const modelContext = new Map<string, unknown>();
   let failVerification = false;
   server.on('request', (request, response) => {
     let body = '';
@@ -81,6 +84,7 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
       const parsed = JSON.parse(body);
       const prompt = String(parsed.messages?.at(-1)?.content ?? '');
       requests.push(prompt);
+      modelContext.set(prompt, parsed.messages);
       const verification = prompt.includes('confirm this runtime handoff');
       if (failVerification && verification) {
         response.writeHead(400, { 'Content-Type': 'application/json' });
@@ -250,6 +254,12 @@ runpy.run_module("nanobot", run_name="__main__")
   assert.match(blockedWhileRunning.stderr, /data is in use/);
   await dispatch(stopPython);
 
+  const workspaceId = (await readFile(join(workspace, '.nanobot', 'workspace-id'), 'utf8')).trim();
+  const database = join(configDir, 'sessions', workspaceId, 'sessions.sqlite3');
+  const sessionKey = 'websocket:' + chat;
+  await dispatch(['-I', snapshotFixture, 'seed-wal', database, sessionKey]);
+  assert.ok((await stat(database + '-wal')).size > 32);
+
   const { server: occupied } = await listen(appPort);
   t.after(() => occupied.close());
   const killed = run(cutover('begin', '--target', 'typescript', '--operator-port', String(operator)));
@@ -258,9 +268,17 @@ runpy.run_module("nanobot", run_name="__main__")
     return state.job?.phase === 'prepared' ? state : undefined;
   });
   const manifest = pending.profile_manifest;
+  const backupDirectory = (job: { id: string }) => join(manifest, '..', 'jobs', job.id, 'backup');
+  async function snapshot(job: { id: string }, ...inputs: string[]) {
+    const report = JSON.parse(await dispatch(['-I', snapshotFixture, 'verify', database, sessionKey, backupDirectory(job), ...inputs]));
+    t.diagnostic(`Verified backup ${job.id} ${report.entries} entries, WAL ${report.walBytes} bytes, SHA-256 ${report.sha256}`);
+    return report;
+  }
   const stopTS = [...cli, 'gateway', 'stop', '--pilot-profile', manifest];
   cleanup.unshift(stopTS);
-  const firstBackup = join(manifest, '..', 'jobs', pending.job.id, 'backup', 'receipt.json');
+  const originalBackupDir = backupDirectory(pending.job);
+  const firstBackup = join(originalBackupDir, 'receipt.json');
+  const originalArchivePath = join(originalBackupDir, 'data.zip');
   const originalSnapshot = await readFile(firstBackup, 'utf8');
   assert.equal(killed.child.kill('SIGKILL'), true);
   assert.equal((await killed.done).signal, 'SIGKILL');
@@ -292,8 +310,6 @@ runpy.run_module("nanobot", run_name="__main__")
   const jobPath = join(manifest, '..', 'jobs', pending.job.id, 'job.json');
   await writeFile(jobPath + '.fault', JSON.stringify({ ...parked.job, phase: 'prepared', run_id: null }), { mode: 0o600 });
   await rename(jobPath + '.fault', jobPath);
-  const workspaceId = (await readFile(join(workspace, '.nanobot', 'workspace-id'), 'utf8')).trim();
-  const database = join(configDir, 'sessions', workspaceId, 'sessions.sqlite3');
   type VerificationJob = { id: string; chat_id: string; candidate: string };
   const terminalFixture = `
 import json, sqlite3, sys
@@ -341,7 +357,6 @@ with sqlite3.connect(path, uri=True) as db:
     t.diagnostic(`Durable verification ${job.candidate} ${job.chat_id} ${turn} ${outcome}`);
     return row;
   }
-  const sessionKey = 'websocket:' + chat;
   const metadataMutation = `
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
@@ -378,29 +393,51 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.equal(JSON.parse(await editMetadata('read')).corrupt_startup, true);
   await editMetadata('restore', originalMetadata);
 
-  const originalBackupDir = join(firstBackup, '..');
+  const callsBeforeBackupRefusal = requests.length;
   await rename(originalBackupDir, originalBackupDir + '.unavailable');
   await writeFile(attachment, 'late startup data\n');
   const missing = await run(cutover('rollback')).done;
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /original cutover snapshot is missing/);
   await assert.rejects(readFile(firstBackup, 'utf8'), { code: 'ENOENT' });
+  assert.equal(await readFile(attachment, 'utf8'), 'late startup data\n');
   assert.equal((await inspect()).job.id, pending.job.id);
   const stillReserved = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
   assert.match(stillReserved.stderr, /reserved by an unfinished update/);
   await rename(originalBackupDir + '.unavailable', originalBackupDir);
   assert.equal(await readFile(firstBackup, 'utf8'), originalSnapshot);
+  const originalArchive = await readFile(originalArchivePath);
+  const changedArchive = Buffer.from(originalArchive);
+  changedArchive[0] ^= 1;
+  await writeFile(originalArchivePath, changedArchive);
+  try {
+    const changed = await run(cutover('rollback')).done;
+    assert.notEqual(changed.status, 0);
+    assert.match(changed.stderr, /original pre-update backup checksum changed/);
+    assert.deepEqual(await readFile(originalArchivePath), changedArchive);
+    assert.equal(await readFile(firstBackup, 'utf8'), originalSnapshot);
+    assert.equal(await readFile(attachment, 'utf8'), 'late startup data\n');
+    assert.deepEqual(await inspect(), reverified);
+    assert.equal(requests.length, callsBeforeBackupRefusal);
+    const deniedAfterBackupChange = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
+    assert.match(deniedAfterBackupChange.stderr, /reserved by an unfinished update/);
+  } finally {
+    await writeFile(originalArchivePath, originalArchive);
+  }
   await writeFile(attachment, 'legacy attachment\n');
   const rolledBack = JSON.parse(await dispatch(cutover('rollback')));
   assert.equal(rolledBack.owner, 'python');
   assert.equal(rolledBack.job.rollback, true);
   await verificationRow(rolledBack.job);
+  const originalReport = await snapshot(rolledBack.job, 'original Python turn');
+  assert.ok(originalReport.walBytes > 32);
   assert.equal(await readFile(firstBackup, 'utf8'), originalSnapshot);
   assert.match(await thread(chat), /reply to original Python turn/);
   await expectAttachment(legacyMediaChat, legacyMediaText);
   await dispatch(stopPython);
 
   const forward = JSON.parse(await dispatch(cutover('begin', '--target', 'typescript', '--operator-port', String(operator))));
+  const forwardReport = await snapshot(forward.job, 'original Python turn');
   const activation = join(manifest, '..', 'jobs', forward.job.id, 'activation.json');
   const callsBeforeActivation = requests.length;
   const beforePublication = await interruptCoordinator('before');
@@ -474,6 +511,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   await expectAttachment(legacyMediaChat, legacyMediaText);
   await turn(chat, 'TypeScript follow-up');
   assert.match(await thread(chat), /reply to TypeScript follow-up/);
+  assert.match(JSON.stringify(modelContext.get('TypeScript follow-up')), /original Python turn/);
   const alias = join(account, 'alternate-config.json');
   await symlink(configPath, alias);
   const sdk = await run(['-c', 'import sys; from nanobot import Nanobot; Nanobot.from_config(sys.argv[1])', alias]).done;
@@ -492,19 +530,25 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.equal(python.owner, 'python');
   assert.notEqual(python.job.id, ts.job.id);
   await verificationRow(python.job);
+  const reverseReport = await snapshot(python.job, 'original Python turn', 'TypeScript follow-up');
   const history = await thread(chat);
   assert.match(history, /reply to original Python turn/);
   assert.match(history, /reply to TypeScript follow-up/);
   await expectAttachment(legacyMediaChat, legacyMediaText);
   await turn(chat, 'Python after rollback');
   assert.match(await thread(chat), /reply to Python after rollback/);
+  assert.match(JSON.stringify(modelContext.get('Python after rollback')), /TypeScript follow-up/);
   assert.equal(await readFile(configPath, 'utf8'), config);
   assert.equal(await readFile(memory, 'utf8'), 'legacy memory\n');
   assert.equal(await readFile(attachment, 'utf8'), 'legacy attachment\n');
   assert.equal(requests.filter(prompt => prompt.startsWith('TypeScript follow-up')).length, 1);
   const archives = await readdir(join(manifest, '..', 'jobs'));
   assert.ok(archives.includes(ts.job.id) && archives.includes(python.job.id));
-  assert.ok((await readFile(join(manifest, '..', 'jobs', python.job.id, 'backup', 'receipt.json'))).length);
+  for (const [job, archived] of [[rolledBack.job, originalReport], [forward.job, forwardReport], [python.job, reverseReport]]) {
+    const directory = backupDirectory(job);
+    assert.equal(createHash('sha256').update(await readFile(join(directory, 'data.zip'))).digest('hex'), archived.sha256);
+    assert.equal(JSON.parse(await readFile(join(directory, 'receipt.json'), 'utf8')).archive_sha256, archived.sha256);
+  }
 
   await dispatch(stopPython);
   failVerification = true;
@@ -516,6 +560,8 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.equal(failedState.owner, 'python');
   assert.equal(failedState.job.phase, 'activating');
   await verificationRow(failedState.job, 'failed');
+  assert.match(await thread(chat), /reply to Python after rollback/);
+  await expectAttachment(legacyMediaChat, legacyMediaText);
   const callsAfterFailure = requests.length;
   for (const stopCandidate of [false, true]) {
     if (stopCandidate) await dispatch(stopTS);
