@@ -23,7 +23,7 @@ import { persistAgentMessages } from './persistence.ts';
 import { WorkspaceScopeResolver, buildWorkspaceScope, currentWorkspaceScope, withWorkspaceScope } from '../security/workspace.ts';
 import type { WorkspaceScope } from '../security/workspace.ts';
 export type AgentRuntime = Readonly<{ runtimeId: string; modelName: string; model: AgentModel; maxTokens: number; temperature: number; contextWindowTokens: number; reasoningEffort?: string; modelPreset?: string | null; providerStateEnabled?: boolean }>;
-export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; routeChannelEvents?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean; onInputAdmitted?: () => void; automationHistory?: string; subagentResultId?: string };
+export type DirectTurnOptions = { ephemeral?: boolean; projectWorkspace?: string; signal?: AbortSignal; policy?: SessionPolicy; enableStreaming?: boolean; routeChannelEvents?: boolean; publishCompletion?: boolean; publishAcceptance?: boolean; allowInjection?: boolean; onInputAdmitted?: () => void; automationHistory?: string; onAutomationReady?: (signal: AbortSignal) => Promise<void>; subagentResultId?: string };
 export type AgentLoopOptions = {
   bus: MessageBus<AgentRuntime>; state: SessionState; context: ContextBuilder; dataDirectory: string; tools: AgentTools;
   toolsForTurn?: (session: SessionRecord, message: InboundMessage, base: AgentTools, runtime: AgentRuntime, scope: WorkspaceScope) => AgentTools;
@@ -288,6 +288,8 @@ export class AgentLoop {
     let resultInbox: SubagentResultInbox | undefined;
     try {
       await referenceNonImageAttachments(message, path => this.#options.context.authorizeRead(path));
+      signal.throwIfAborted();
+      if (options.automationHistory !== undefined) await options.onAutomationReady?.(signal);
       signal.throwIfAborted();
       const recoveringReports = new Set<string>(), savedCheckpoint = draft.metadata.runtime_checkpoint;
       if (options.resume && object(savedCheckpoint)) {

@@ -35,9 +35,9 @@ export class GatewayChannelDelivery {
       if (event.context.sessionKey === turn.key && event.context.metadata._channel_delivery === turn.id) outcome = event.outcome;
     });
     try {
-      await turn.beforeSubmit?.(signal);
       const result = await this.#loop.processMessage(message, {
         signal, routeChannelEvents: false, publishAcceptance: false, publishCompletion: true, automationHistory: turn.history,
+        onAutomationReady: turn.beforeSubmit,
       });
       if (!result?.content.trim()) throw new AutomationTurnFailure('empty_final_response');
       if (result.metadata._automation_stop_reason === 'max_iterations') throw new AutomationTurnFailure('max_iterations');

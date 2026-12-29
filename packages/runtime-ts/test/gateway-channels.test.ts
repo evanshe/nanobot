@@ -10,10 +10,18 @@ import { test } from 'node:test';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { startIsolatedDevelopmentGateway } from '../src/gateway/development.ts';
 import { channelGrants } from '../src/gateway/channel-access.ts';
-import type { AgentLoop, AgentRuntime } from '../src/agent/loop.ts';
+import { AgentLoop } from '../src/agent/loop.ts';
+import type { AgentRuntime } from '../src/agent/loop.ts';
+import { ContextBuilder } from '../src/agent/context.ts';
 import { MessageBus } from '../src/bus/index.ts';
 import { GatewayChannels } from '../src/gateway/channels.ts';
 import type { GatewayChannelCommands } from '../src/gateway/channel-commands.ts';
+import { GatewayChannelDelivery } from '../src/gateway/channel-delivery.ts';
+import { GatewayChat } from '../src/gateway/chat.ts';
+import { GatewayCron } from '../src/gateway/cron.ts';
+import { AutomationStorage } from '../src/gateway/automation-storage.ts';
+import { openSessionStore } from '../src/session/open.ts';
+import type { ChatResponse } from '../src/provider/chat.ts';
 
 test('channel grants reject coerced Teams auth, nonlocal MoChat sockets and duplicate Feishu IDs', () => {
   for (const key of ['validateInboundAuth', 'validate_inbound_auth']) {
@@ -375,5 +383,95 @@ test('all bundled external channel SDK boundaries execute a TypeScript turn and 
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('sixteen Cron jobs queued behind one Signal turn leave execution capacity for ready WebSocket Cron', { timeout: 35000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nanobot-external-cron-capacity-'));
+  const workspace = join(root, 'workspace');
+  const sessions = await openSessionStore({ workspace, sessionsRoot: join(root, 'sessions') });
+  const files = new AutomationStorage(join(root, 'config'), workspace, async () => {});
+  const bus = new MessageBus<AgentRuntime>(), inputs: string[] = [], delivered: string[] = [];
+  const recipient = '+15550000001', externalKey = 'signal:' + recipient, webKey = 'websocket:ready-cron';
+  let start!: () => void, release!: () => void;
+  const blocking = new Promise<void>(resolve => { start = resolve; });
+  const released = new Promise<void>(resolve => { release = resolve; });
+  const server = createServer(async (request, response) => {
+    if (request.url === '/api/v1/check') { response.end('ok'); return; }
+    if (request.url === '/api/v1/events') {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.write(':\n\n');
+      return;
+    }
+    const chunks = [];
+    for await (const piece of request) chunks.push(piece);
+    const rpc = JSON.parse(Buffer.concat(chunks).toString());
+    if (rpc.method === 'send') delivered.push(rpc.params.message);
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { timestamp: Date.now() } }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const loop = new AgentLoop({ state: sessions.state, bus, context: new ContextBuilder(workspace), dataDirectory: join(root, 'data'),
+    tools: { definitions: [], validate: () => [], execute: async () => ({ status: 'error', content: 'Unexpected tool' }) },
+    runtimeForSession: async () => ({ runtimeId: 'fixture', modelName: 'fixture', maxTokens: 128, contextWindowTokens: 10_000,
+      temperature: 0, model: { chatStream: async request => {
+        const content = String(request.messages.at(-1)?.content);
+        inputs.push(content);
+        if (content === 'Block the Signal session') { start(); await released; }
+        const answer: ChatResponse = { content: 'Finished ' + content, tool_calls: [], reasoning_content: null, finish_reason: 'stop', usage: null };
+        return answer;
+      } } }),
+  });
+  const grants = channelGrants({ signal: { enabled: true, phoneNumber: '+15550000000', daemonHost: '127.0.0.1',
+    daemonPort: address.port, dm: { allowFrom: [recipient] } } }, true);
+  const channels = new GatewayChannels(grants, { python: fileURLToPath(new URL('../../../.venv/bin/python', import.meta.url)), directory: root,
+    workspace, connects: [], policy: { sendProgress: false, sendToolHints: false, showReasoning: false, showCompactionNotices: false },
+    toolHintMaxLength: 200, sendMaxRetries: 1, bus, loop,
+    commands: {} as GatewayChannelCommands, authorizeMedia: async () => {}, transcribe: async () => '' });
+  const external = new GatewayChannelDelivery(channels, sessions.state, loop, bus);
+  const chat = new GatewayChat(loop, sessions.state, bus);
+  const cron = new GatewayCron(files, bus.admission, (turn, signal) => turn.destination ?
+    external.submit(turn, signal) : chat.submitAutomation(turn, signal),
+  text => text, async key => (await sessions.state.readHeader(key))?.generation ?? null, Date.now, name => channels.hasActive(name));
+  try {
+    await until(() => channels.state('signal') === 'running' ? true : undefined);
+    const signalSession = await sessions.state.get(externalKey), webSession = await sessions.state.get(webKey);
+    const ordinary = loop.processDirect('Block the Signal session', { channel: 'signal', chatId: recipient, sessionKey: externalKey });
+    await blocking;
+    const job = (id: string, bound: typeof signalSession, channel: string, chatId: string) => ({
+      id, name: id, enabled: true, schedule: { kind: 'every', everyMs: 90_000 },
+      payload: { kind: 'agent_turn', message: id, sessionKey: bound.key, sessionGeneration: bound.generation,
+        originChannel: channel, originChatId: chatId, originMetadata: { _typescript_channel_delivery: channel === 'signal' } },
+    });
+    const signalJobs = Array.from({ length: 16 }, (_, index) => job('signal-cron-' + index, signalSession, 'signal', recipient));
+    const ready = job('web-cron-ready', webSession, 'websocket', 'ready-cron');
+    await files.write(join(files.cronRoot, 'jobs.json'), { version: 1, jobs: [...signalJobs, ready] });
+    await cron.start();
+    await files.cronTransaction(async (jobs, save) => {
+      for (const externalJob of jobs.slice(0, 16)) await cron.run(externalJob, jobs, save, externalJob.id);
+    });
+    await files.cronTransaction(async (jobs, save) => { await cron.run(jobs[16], jobs, save, ready.id); });
+    await until(() => files.cronTransaction(async jobs => jobs[16].state.last_status === 'ok' ? true : undefined));
+    assert.deepEqual(inputs, ['Block the Signal session', ready.id]);
+    assert.deepEqual(delivered, []);
+    release();
+    await ordinary;
+    await until(() => delivered.length === 16 ? true : undefined);
+    assert.deepEqual(delivered, signalJobs.map(job => 'Finished ' + job.id));
+    assert.equal(inputs.length, 18);
+  } finally {
+    release();
+    await cron.close();
+    await chat.close();
+    await channels.close();
+    await loop.close();
+    await files.close();
+    await sessions.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(root, { force: true, recursive: true });
   }
 });

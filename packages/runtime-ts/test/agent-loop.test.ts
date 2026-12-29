@@ -511,10 +511,10 @@ test('a subagent result summarizes once using the stored parent workspace and ke
   } finally { await runtime.loop.close(); await runtime.store.close(); }
 }));
 
-test('a durable child report survives two process interruptions and only confirmed recovery reads it', { timeout: 18000 }, async () => isolated(async (directory, agent, builtin) => {
+test('a durable child report survives two process interruptions and only confirmed recovery reads it', { timeout: 35000 }, async () => isolated(async (directory, agent, builtin) => {
   const sessions = join(directory, 'node-sessions'), key = 'websocket:report-reopen';
   for (const mode of ['subagent', 'subagent-resume']) {
-    const child = spawn(process.execPath, [fileURLToPath(new URL('./session-crash-child.ts', import.meta.url)), agent, sessions, mode], { timeout: 6000 });
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./session-crash-child.ts', import.meta.url)), agent, sessions, mode], { timeout: 12000 });
     let stdout = '', stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });

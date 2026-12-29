@@ -673,7 +673,9 @@ with sqlite3.connect(sys.argv[1]) as db:
     try {
       const refused = await run(cutover('reverify')).done;
       assert.notEqual(refused.status, 0);
-      assert.match(refused.stderr, /Reverify requires a settled failed or cancelled verification/);
+      assert.match(refused.stderr, fault === 'wrong-turn'
+        ? /Reverify found ambiguous verification input or terminal evidence/
+        : /Reverify requires a settled failed or cancelled verification/);
       assert.equal(await readFile(reservationPath, 'utf8'), failedReservation);
       assert.deepEqual(await inspect(), failedReturn);
       assert.equal(requests.length, callsAfterFailedRollback);
