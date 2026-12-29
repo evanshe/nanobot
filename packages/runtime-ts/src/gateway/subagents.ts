@@ -26,6 +26,7 @@ import { activeSubagentStates, isSubagentId, subagentKey, taskRow, taskSnapshot 
 import type { SubagentOwner, SubagentStatus } from './subagent-status.ts';
 
 const maxActive = 128, maxRetained = 128, maxMessages = 128, maxInbox = 16;
+const pendingNotice = '_subagent_notice_pending';
 const seconds = () => Date.now() / 1000;
 const reply = (value: string, maximum: number) => [...value].slice(0, maximum).join('');
 const unavailable = () => new GatewayReadError(404, 'task unavailable');
@@ -37,12 +38,13 @@ type Task = {
   partial: string; lastProgressAt: number; persistence: Promise<void>;
   execution?: Promise<void>; fileExclusions: FileExclusions;
 };
+type Notice = { key: string; childGeneration: string; controller: AbortController; task: Promise<void> };
 export type SubagentOptions = {
   sessions: SessionState; context: ContextBuilder; dataDirectory: string; admission: RuntimeAdmission;
   concurrency: number; maxIterations: number; maxResultChars: number;
   archive?: Pick<OrdinaryMemoryArchiver, 'archive'>;
   changed?: (owner: SubagentOwner, status: SubagentStatus) => Promise<void>;
-  announce?: (owner: SubagentOwner, status: SubagentStatus, signal: AbortSignal) => Promise<void>;
+  announce?: (owner: SubagentOwner, status: SubagentStatus, signal: AbortSignal) => Promise<boolean>;
 };
 type CreateSpec = {
   owner: SubagentOwner; text: string; label?: string; inline: boolean; temperature?: number;
@@ -55,7 +57,7 @@ export class GatewaySubagents {
   readonly #queue: Task[] = [];
   readonly #detach: () => void;
   readonly #admissions = new Set<Promise<SubagentStatus>>();
-  readonly #notices = new Map<Promise<void>, { key: string; controller: AbortController }>();
+  readonly #notices = new Map<string, Notice>();
   #running = 0;
   #closed = false;
   constructor(options: SubagentOptions) {
@@ -85,6 +87,26 @@ export class GatewaySubagents {
       status.revision++;
       for (const id of Object.keys(status.receipts)) if (status.receipts[id] === 'accepted') status.receipts[id] = 'undelivered';
       await this.#options.sessions.updateMetadata(row.key, { subagent_task: status });
+    }
+  }
+
+  async restoreNotices(): Promise<void> {
+    if (!this.#options.announce) return;
+    const rows = await this.#options.sessions.snapshot(snapshot => snapshot.all(
+      `SELECT child.key,child.generation,child.metadata FROM sessions child
+      WHERE json_extract(child.metadata,'$.session_type')='subagent'
+      AND json_type(child.metadata,'$._subagent_notice_pending')='true'
+      AND EXISTS (SELECT 1 FROM sessions parent
+        WHERE parent.key=json_extract(child.metadata,'$.parent_session_key')
+        AND parent.generation=json_extract(child.metadata,'$.parent_generation'))`,
+    ));
+    for (const row of rows) {
+      let value: ReturnType<typeof taskRow>;
+      try { value = taskRow(row); } catch { continue; }
+      if (!value || activeSubagentStates.has(value.status.state) || typeof row.generation !== 'string') continue;
+      const key = value.metadata.parent_session_key, generation = value.metadata.parent_generation;
+      if (typeof key !== 'string' || typeof generation !== 'string') continue;
+      this.#startNotice({ key, generation, durable: true, logContent: false, turnId: value.status.origin_turn_id }, value.status, row.generation);
     }
   }
 
@@ -157,7 +179,7 @@ export class GatewaySubagents {
     }
   }
 
-  async #observe(task: Task, transcript?: readonly ConfigObject[], delivered: readonly string[] = []): Promise<void> {
+  async #observe(task: Task, transcript?: readonly ConfigObject[], delivered: readonly string[] = [], announce = false): Promise<void> {
     if (task.status.state === 'running' && task.partial) {
       task.status.result = task.partial;
       task.status.partial = true;
@@ -172,6 +194,7 @@ export class GatewaySubagents {
         const draft = await this.#options.sessions.read(task.child.key);
         if (!draft || draft.generation !== task.child.generation) throw unavailable();
         draft.metadata.subagent_task = snapshot;
+        if (announce) draft.metadata[pendingNotice] = true;
         if (transcript) {
           draft.messages = [];
           const messages = transcript.filter(message => message.role !== 'system').map(({ _subagent_receipt: _receipt, ...message }) => message);
@@ -275,15 +298,40 @@ export class GatewaySubagents {
     if (result?.usage) status.usage = gatewayUsage(result.usage);
     for (const id of Object.keys(status.receipts)) if (status.receipts[id] === 'accepted') status.receipts[id] = 'undelivered';
     try {
-      await this.#observe(task, result?.messages);
-      if (!this.#closed && !task.suppressNotice && !task.inline && this.#options.announce) {
-        const controller = new AbortController();
-        const notice = this.#options.announce(task.owner, structuredClone(status), controller.signal);
-        this.#notices.set(notice, { key: task.owner.key, controller });
-        void notice.finally(() => this.#notices.delete(notice)).catch(() => {});
-      }
+      const announce = Boolean(task.child && !this.#closed && !task.suppressNotice && !task.inline && this.#options.announce);
+      // The terminal child row, transcript and pending parent delivery are one write.
+      await this.#observe(task, result?.messages, [], announce);
+      if (announce && !task.suppressNotice && task.child) this.#startNotice(task.owner, structuredClone(status), task.child.generation);
     } catch { /* A deleted child cannot publish or announce a result. */ }
     finally { this.#tasks.delete(status.task_id); task.release(); task.settled(); }
+  }
+
+  #startNotice(owner: SubagentOwner, status: SubagentStatus, childGeneration: string): void {
+    if (this.#closed || this.#notices.has(status.task_id)) return;
+    const controller = new AbortController();
+    const task = this.#deliverNotice(owner, status, childGeneration, controller.signal)
+      .finally(() => this.#notices.delete(status.task_id));
+    this.#notices.set(status.task_id, { key: owner.key, childGeneration, controller, task });
+    void task.catch(() => {});
+  }
+
+  async #deliverNotice(owner: SubagentOwner, status: SubagentStatus, generation: string, signal: AbortSignal): Promise<void> {
+    const key = subagentKey(status.task_id);
+    while (!signal.aborted) {
+      try {
+        await this.#options.admission.waitUntilOpen(signal);
+        const child = await this.#options.sessions.readHeader(key, signal);
+        if (child?.generation !== generation || child.metadata[pendingNotice] !== true ||
+            child.metadata.parent_session_key !== owner.key || child.metadata.parent_generation !== owner.generation) return;
+        if (await this.#options.announce!(owner, status, signal)) {
+          await this.#options.sessions.updateMetadata(key, {}, { remove: [pendingNotice], expectedGeneration: generation, signal });
+          return;
+        }
+      } catch {
+        if (signal.aborted) return;
+      }
+      await delay(250, undefined, { signal, ref: false });
+    }
   }
 
   #owned(id: string, owner: SubagentOwner): Task | undefined {
@@ -379,12 +427,17 @@ export class GatewaySubagents {
   async cancelParent(key: string): Promise<void> {
     const tasks = [...this.#tasks.values()].filter(task => task.owner.key === key);
     for (const task of tasks) { task.suppressNotice = true; this.#requestStop(task); }
-    const notices = [...this.#notices].flatMap(([notice, target]) => {
-      if (target.key !== key) return [];
-      target.controller.abort();
-      return [notice];
-    });
-    await Promise.allSettled([...tasks.map(task => task.execution ?? task.done), ...notices]);
+    const notices = [...this.#notices].filter(([, notice]) => notice.key === key);
+    for (const [, notice] of notices) notice.controller.abort();
+    await Promise.allSettled([...tasks.map(task => task.execution ?? task.done), ...notices.map(([, notice]) => notice.task)]);
+    const cancelled = new Map(notices.map(([id, notice]) => [subagentKey(id), notice.childGeneration]));
+    for (const { child } of tasks) if (child) cancelled.set(child.key, child.generation);
+    for (const [childKey, generation] of cancelled) {
+      const child = await this.#options.sessions.readHeader(childKey);
+      if (child?.generation === generation && child.metadata[pendingNotice] === true) {
+        await this.#options.sessions.updateMetadata(childKey, {}, { remove: [pendingNotice], expectedGeneration: generation });
+      }
+    }
   }
   async close(): Promise<void> {
     this.#closed = true;
@@ -392,7 +445,7 @@ export class GatewaySubagents {
     for (const task of tasks) { task.suppressNotice = true; this.#requestStop(task); }
     await Promise.allSettled([...tasks.map(task => task.execution ?? task.done), ...this.#admissions]);
     for (const notice of this.#notices.values()) notice.controller.abort();
-    await Promise.allSettled([...this.#notices.keys()]);
+    await Promise.allSettled([...this.#notices.values()].map(notice => notice.task));
     this.#detach();
   }
 }

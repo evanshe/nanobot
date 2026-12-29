@@ -10,7 +10,7 @@ import { canonicalDisplayFacts } from './history-backfill.ts';
 import type { GatewayLocalAttachments, AttachmentScopeGrant } from './local-attachments.ts';
 import type { SessionRecord } from '../session/records.ts';
 import { readSessionModelSelection, SessionModelSelectionError } from '../session/model-selection.ts';
-import { recoveryStateFromMetadata } from '../session/recovery.ts';
+import { recoveryStateFromMetadata, runtimeCheckpointIsWellFormed, subagentReportId } from '../session/recovery.ts';
 import type { GatewayRunningTurn } from './lifecycle-events.ts';
 import { goalState, retryStatusFrame } from './lifecycle-events.ts';
 import type { GatewaySessionCommands } from './session-commands.ts';
@@ -570,33 +570,39 @@ export class GatewayChat {
     this.#broadcast(chat, { event: 'subagent_task', task: status });
   }
 
-  async deliverSubagent(owner: SubagentOwner, status: SubagentStatus, signal: AbortSignal): Promise<void> {
-    if (!websocketSessionKey(owner.key)) return;
+  async deliverSubagent(owner: SubagentOwner, status: SubagentStatus, signal: AbortSignal): Promise<boolean> {
+    if (!websocketSessionKey(owner.key)) return true;
     const chat = owner.key.slice(10), id = 'subagent:' + status.task_id;
     const stateText = status.state === 'done' ? 'completed successfully' : status.state === 'cancelled' ? 'was cancelled'
       : status.state === 'incomplete' ? 'stopped before completing the task' : 'failed';
     const report = subagentAnnouncement({ label: status.label, status_text: stateText, task: status.task_description,
       result: status.result ?? '', stop_reason: status.stop_reason, error: status.error, partial_result: status.partial }) +
       (Object.keys(status.receipts).length ? '\nMessage receipts: ' + JSON.stringify(status.receipts) : '');
+    const accepted = (session: SessionRecord) => {
+      if (session.messages.some(row => subagentReportId(row) === status.task_id)) return true;
+      const checkpoint = session.metadata.runtime_checkpoint;
+      return object(checkpoint) && runtimeCheckpointIsWellFormed(checkpoint) && Array.isArray(checkpoint.preceding_messages) &&
+        checkpoint.preceding_messages.some(row => object(row) && subagentReportId(row) === status.task_id);
+    };
     for (;;) {
       signal.throwIfAborted();
-      if (this.#closed || this.#controls.has(chat)) return;
-      const header = await this.#state.readHeader(owner.key, signal);
-      if (automationSessionGeneration(header) !== owner.generation || this.#closed || this.#controls.has(chat)) return;
+      if (this.#closed || this.#controls.has(chat)) return false;
+      const parent = await this.#state.read(owner.key, signal);
+      if (this.#closed || this.#controls.has(chat)) return false;
+      if (!parent || automationSessionGeneration(parent) !== owner.generation || accepted(parent)) return true;
       const active = this.#active.get(chat);
       if (active) {
-        if (await this.#loop.offerSubagentResult(owner.key, owner.generation, status.task_id, report, signal)) return;
+        if (await this.#loop.offerSubagentResult(owner.key, owner.generation, status.task_id, report, signal)) return true;
         await this.#waitForPreceding(active, signal);
         continue;
       }
-      if (this.#inputs.has(chat) || this.#compacts.has(chat) || header?.metadata.pending_user_turn || header?.metadata.runtime_checkpoint) {
+      if (this.#inputs.has(chat) || this.#compacts.has(chat) || parent.metadata.pending_user_turn || parent.metadata.runtime_checkpoint) {
         await delay(50, undefined, { signal });
         continue;
       }
       await this.#runBoundTurn(chat, id, signal, async childSignal => {
         const session = await this.#state.read(owner.key, childSignal);
-        if (this.#closed || this.#controls.has(chat) || automationSessionGeneration(session) !== owner.generation ||
-            session?.messages.some(row => row.injected_event === 'subagent_result' && row.subagent_task_id === status.task_id)) return;
+        if (this.#closed || this.#controls.has(chat) || !session || automationSessionGeneration(session) !== owner.generation || accepted(session)) return;
         const stream: StreamTurn = { turn: id, generation: owner.generation, sequence: 0, answer: '', reasoning: '',
           answerStart: null, reasoningStart: null, ended: false, segment: 0, sources: new GatewayResponseSources(), inputIds: [] };
         this.#streams.set(chat, stream);
@@ -614,7 +620,8 @@ export class GatewayChat {
         finally { detach(); }
         await this.#finishStream(chat, owner.key, id, owner.generation, stream, answer, outcome);
       });
-      return;
+      const current = await this.#state.read(owner.key, signal);
+      return !current || automationSessionGeneration(current) !== owner.generation || accepted(current);
     }
   }
 

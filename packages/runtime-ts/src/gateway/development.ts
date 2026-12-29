@@ -164,7 +164,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
   let archiver: OrdinaryMemoryArchiver | undefined;
   const subagents = subagentsAllowed ? new GatewaySubagents({ sessions: store.state, admission: bus.admission, context, dataDirectory,
     concurrency: Math.min(128, config.data.agents.defaults.maxConcurrentSubagents), maxIterations: config.data.agents.defaults.maxToolIterations,
-    maxResultChars: config.data.agents.defaults.maxToolResultChars, archive: { archive: (spec, signal) => archiver!.archive(spec, signal) }, changed: async (owner, status) => { await chat?.notifySubagent(owner, status); }, announce: async (owner, status, signal) => { await chat?.deliverSubagent(owner, status, signal); } }) : undefined;
+    maxResultChars: config.data.agents.defaults.maxToolResultChars, archive: { archive: (spec, signal) => archiver!.archive(spec, signal) }, changed: async (owner, status) => { await chat?.notifySubagent(owner, status); }, announce: async (owner, status, signal) => await chat?.deliverSubagent(owner, status, signal) ?? false }) : undefined;
   const loop = new AgentLoop({ bus, state: store.state, context, dataDirectory, workspaceScopes: new WorkspaceScopeResolver(defaults), tools,
     toolsForTurn: (session, message, base, runtime, scope) => {
       if (message.metadata._automation_turn) return base;
@@ -254,7 +254,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
     const resumeStartup = options.protectedStartup ? bus.admission.pauseBeforeStart() : undefined;
     gateway = await startGatewayHttp({ admission: bus.admission, pilot: options.pilot, webui: options.pilot ? webui : undefined, localResources, localAssets: options.localAssets, marketplace, automations, subagents: subagentReads, transcription, maximumMessageBytes, secret: options.secret, version: options.version, port: options.port, commands: helpCommands, chat, attachments: uploads, media, localAttachments, skills, reads: new GatewayReads(store.state, defaults, media, (key, generation) => chat!.runningTurn(key, generation) ?? temporary.runningTurn(key, generation), options.pilot?.shared), sidebar, workspaces, settings, previews });
     if (options.pilot && !options.pilot.shared && object(config.data.channels.websocket)) { config.data.channels.websocket.port = Number(new URL(gateway.url).port); config.data.channels.websocket.host = '127.0.0.1'; await saveConfig(config); }
-    if (!options.protectedStartup) await automations.start();
+    if (!options.protectedStartup) { await automations.start(); await subagents?.restoreNotices(); }
     if (healthIdentity) health = await startGatewayHealthListener({ host: config.data.gateway.host, port: config.data.gateway.port, identity: healthIdentity, status: () => ({ ready: true, websocket: 'running', maintenance: bus.admission.paused }) });
     if (dream) dreamSchedule = await GatewayDreamSchedule.open({ path: join(roots.stateRoot, 'dream-schedule.json'), authorize: path => paths.storage(path), timezone: config.data.agents.defaults.timezone, config: config.data.agents.defaults.dream, owner: dream, admission: bus.admission });
     let closing: Promise<void> | undefined, activating: Promise<void> | undefined;
@@ -264,6 +264,7 @@ export async function startIsolatedDevelopmentGateway(options: DevelopmentGatewa
         await connectExtensions();
         channels?.start(channelConfig);
         await automations!.start();
+        await subagents?.restoreNotices();
         resumeStartup();
       })();
       await activating;

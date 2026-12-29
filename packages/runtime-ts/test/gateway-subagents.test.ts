@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -6,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { ContextBuilder } from '../src/agent/context.ts';
 import type { AgentModel } from '../src/agent/runner.ts';
@@ -307,5 +309,102 @@ test('queued children retain their captured file restrictions and parent cancell
     await manager.close();
     await store.close();
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a terminal child survives a gateway SIGKILL before parent admission, and only its original generation receives it', { timeout: 35000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nanobot-child-outbox-'));
+  const source = { configRoot: join(root, 'source-config'), stateRoot: join(root, 'source-state'), workspaceRoot: join(root, 'source-work') };
+  const target = { configRoot: join(root, 'config'), stateRoot: join(root, 'state'), workspaceRoot: join(root, 'work') };
+  const requests: ConfigObject[] = [];
+  const provider = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()) as ConfigObject);
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end('data: {"choices":[{"delta":{"content":"Public parent summary"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const address = provider.address();
+  assert.ok(address && typeof address === 'object');
+  const providerBase = 'http://127.0.0.1:' + address.port + '/v1';
+  const launch = () => startIsolatedDevelopmentGateway({ enabled: true, subagentFixture: true,
+    source, target, providerBase, secret: 'synthetic', version: '0.4.2', model: 'synthetic' });
+  let sessions: Awaited<ReturnType<typeof openSessionStore>> | undefined, runtime: Awaited<ReturnType<typeof launch>> | undefined;
+  let bridge: Awaited<ReturnType<typeof startInternalWebUIBridge>> | undefined;
+  try {
+    for (const path of Object.values(source)) await mkdir(path);
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./gateway-subagent-crash-child.ts', import.meta.url)), root, providerBase], { timeout: 15000 });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const [exit, signal] = await once(child, 'close');
+    assert.equal(exit, null, stderr);
+    assert.equal(signal, 'SIGKILL', stderr);
+    assert.equal(requests.length, 0);
+    const [current, retired, stopped] = JSON.parse(stdout) as { key: string; childKey: string; id: string; generation: string }[];
+    sessions = await openSessionStore({ workspace: target.workspaceRoot, sessionsRoot: target.stateRoot });
+    const state = sessions.state, initial = await state.get(current.key);
+    assert.equal(initial.lastArchived, 2);
+    assert.equal(initial.metadata.pending_user_turn, true);
+    assert.equal(initial.messages.some(row => row.subagent_task_id === current.id), false);
+    const childBefore = await state.get(current.childKey);
+    assert.equal((childBefore.metadata.subagent_task as ConfigObject).state, 'done');
+    assert.equal(childBefore.metadata._subagent_notice_pending, true);
+    await state.reset(retired.key);
+    const replacement = await state.get(retired.key);
+    assert.notEqual(replacement.generation, retired.generation);
+    runtime = await launch();
+    await delay(100);
+    assert.equal(requests.length, 0);
+    assert.equal((await state.readHeader(current.childKey))?.metadata._subagent_notice_pending, true);
+    await runtime.internal.subagents!.cancelParent(stopped.key);
+    assert.equal((await state.readHeader(stopped.childKey))?.metadata._subagent_notice_pending, undefined);
+    await state.finishTurn(await state.get(stopped.key));
+    await state.finishTurn(await state.get(current.key));
+    await until(async () => (await state.readHeader(current.childKey))?.metadata._subagent_notice_pending === undefined ? true : undefined,
+      'parent admission did not settle the durable delivery');
+    const recovered = await state.get(current.key);
+    assert.equal(recovered.lastArchived, initial.lastArchived);
+    assert.deepEqual(recovered.messages.slice(0, initial.lastArchived), initial.messages.slice(0, initial.lastArchived));
+    assert.equal(recovered.messages.filter(row => row.subagent_task_id === current.id).length, 1);
+    assert.match(JSON.stringify(recovered.messages), /Public parent summary/);
+    assert.equal(requests.length, 1);
+    assert.match(JSON.stringify(requests[0].messages), /Private child finding for report-restart/);
+    assert.doesNotMatch(JSON.stringify(requests[0].messages), /Prior archived parent reply|Private child finding for report-(retired|stopped)/);
+    assert.equal(requests[0].tools, undefined);
+    const childAfter = await state.get(current.childKey);
+    assert.deepEqual(childAfter.messages, childBefore.messages);
+    assert.deepEqual(childAfter.metadata.subagent_task, childBefore.metadata.subagent_task);
+    assert.deepEqual((await state.get(retired.key)).messages, replacement.messages);
+    bridge = await startInternalWebUIBridge(runtime);
+    const boot = await fetch(bridge.url + '/webui/bootstrap', { headers: { Authorization: 'Bearer synthetic' } }).then(response => response.json());
+    const thread = await fetch(runtime.gateway.url + '/api/sessions/' + encodeURIComponent(current.key) + '/webui-thread',
+      { headers: { Authorization: 'Bearer ' + boot.api_token } });
+    assert.equal(thread.status, 200);
+    const display = JSON.stringify(await thread.json());
+    assert.match(display, /Public parent summary/);
+    assert.doesNotMatch(display, /Private child finding|subagent_notice_pending/);
+    await bridge.close();
+    bridge = undefined;
+    await runtime.close();
+    runtime = undefined;
+
+    // Reproduce the durable state if the first gateway had died after writing
+    // the parent's report and before clearing the terminal child's receipt.
+    await state.updateMetadata(current.childKey, { _subagent_notice_pending: true });
+    runtime = await launch();
+    await until(async () => (await state.readHeader(current.childKey))?.metadata._subagent_notice_pending === undefined ? true : undefined,
+      'already admitted report did not settle the surviving receipt');
+    assert.equal(requests.length, 1);
+    assert.equal((await state.get(current.key)).messages.filter(row => row.subagent_task_id === current.id).length, 1);
+  } finally {
+    await bridge?.close();
+    await runtime?.close();
+    await sessions?.close();
+    provider.closeAllConnections();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
   }
 });
