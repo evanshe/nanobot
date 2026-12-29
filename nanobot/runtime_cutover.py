@@ -284,14 +284,18 @@ def _history_digest(profile: CutoverProfile) -> str:
     with closing(sqlite3.connect(profile.session_database.as_uri() + "?mode=ro",
                                  uri=True, timeout=2)) as db:
         db.execute("BEGIN")
+        # These are the complete persisted rows of the checked session schema.
+        # Replay offsets, history revisions and previews affect protected reads.
         for statement in (
-            "SELECT key, generation, metadata, provider_state FROM sessions ORDER BY key",
-            "SELECT session_key, position, record FROM messages ORDER BY session_key, position",
-            "SELECT session_key, ordinal, record_count, byte_count, user_count, completed FROM history_turns "
-            "ORDER BY session_key, ordinal",
-            "SELECT session_key, turn_ordinal, position, kind, record FROM history_entries "
-            "ORDER BY session_key, turn_ordinal, position",
-            "SELECT key, archived_at FROM session_archives ORDER BY key",
+            "SELECT * FROM storage_meta ORDER BY key",
+            "SELECT * FROM sessions ORDER BY key",
+            "SELECT * FROM messages ORDER BY session_key, position",
+            "SELECT * FROM checkpoints ORDER BY session_key",
+            "SELECT * FROM pending_inputs ORDER BY session_key, kind, position",
+            "SELECT * FROM history_heads ORDER BY session_key",
+            "SELECT * FROM history_turns ORDER BY session_key, ordinal",
+            "SELECT * FROM history_entries ORDER BY session_key, turn_ordinal, position",
+            "SELECT * FROM session_archives ORDER BY key",
         ):
             digest.update(statement.encode())
             for row in db.execute(statement):
@@ -509,7 +513,7 @@ def _matching_job(profile: CutoverProfile) -> CutoverJob:
     return job
 
 
-def begin_cutover(home: Path, target: RuntimeEngine, port: int) -> dict[str, Any]:
+def begin_cutover(home: Path, target: RuntimeEngine, port: int, *, rollback: bool = False) -> dict[str, Any]:
     profile = CutoverProfile.select(home)
     profile.control.mkdir(parents=True, mode=0o700, exist_ok=True)
     with file_access(profile.control / "coordinator.lock", exclusive=True):
@@ -528,6 +532,7 @@ def begin_cutover(home: Path, target: RuntimeEngine, port: int) -> dict[str, Any
             job = profile.save(CutoverJob(
                 id=job_id, source=source, candidate=target, phase="reserving", port=port,
                 config_sha256=_digest(profile), environment=str(Path(sys.prefix).resolve()), version=nanobot.__version__,
+                rollback=rollback,
             ))
         _park(profile, job)
         return _inspect(profile)
@@ -721,6 +726,11 @@ def rollback_cutover(home: Path) -> dict[str, Any]:
     profile = CutoverProfile.select(home)
     with file_access(profile.control / "coordinator.lock", exclusive=True):
         job = _matching_job(profile)
+        if job.rollback:
+            # Keep the selected direction and verification identity on retry.
+            if job.phase != "complete":
+                _activate(profile, job)
+            return _inspect(profile)
         if job.phase != "complete":
             if job.phase == "verified":
                 _activate(profile, job)
@@ -753,7 +763,7 @@ def rollback_cutover(home: Path) -> dict[str, Any]:
     if owner is None or owner.active == job.source:
         return _inspect(profile)
     # A completed handoff starts a new reverse job and snapshots current data.
-    begin_cutover(home, job.source, job.port)
+    begin_cutover(home, job.source, job.port, rollback=True)
     return resume_cutover(home)
 
 

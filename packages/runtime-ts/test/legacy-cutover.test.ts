@@ -16,7 +16,7 @@ const snapshotFixture = fileURLToPath(new URL('./legacy-cutover-snapshot.py', im
 
 test('installed Python and TypeScript share a fenced profile and retain new turns after rollback', {
   skip: !installed && 'provide NANOBOT_CUTOVER_PYTHON from a Linux TypeScript wheel',
-  timeout: 360_000,
+  timeout: 480_000,
 }, async t => {
   assert.ok(installed);
   const account = await mkdtemp(join(tmpdir(), 'nanobot-legacy-cutover-'));
@@ -362,20 +362,31 @@ with sqlite3.connect(path, uri=True) as db:
     t.diagnostic(`Durable verification ${job.candidate} ${job.chat_id} ${turn} ${outcome}`);
     return row;
   }
-  const metadataMutation = `
-import sqlite3, sys
+  const historyMutation = `
+import json, sqlite3, sys
+
+field, action, key = sys.argv[2:5]
+table, key_column, change = {
+    "metadata": ("sessions", "key", "json_set(metadata, '$.corrupt_startup', json('true'))"),
+    "last_archived": ("sessions", "key", "last_archived + 1"),
+    "user_preview": ("history_heads", "session_key", "'fixture changed display preview'"),
+}[field]
 with sqlite3.connect(sys.argv[1]) as db:
-    action, key = sys.argv[2:4]
     if action in ("read", "change"):
-        print(db.execute("SELECT metadata FROM sessions WHERE key=?", (key,)).fetchone()[0])
+        value = db.execute(f"SELECT {field} FROM {table} WHERE {key_column}=?", (key,)).fetchone()[0]
+        print(json.dumps(value))
     if action == "change":
-        db.execute("UPDATE sessions SET metadata=json_set(metadata, '$.corrupt_startup', json('true')) WHERE key=?", (key,))
+        db.execute(f"UPDATE {table} SET {field}={change} WHERE {key_column}=?", (key,))
     elif action == "restore":
-        db.execute("UPDATE sessions SET metadata=? WHERE key=?", (sys.argv[4], key))
+        db.execute(f"UPDATE {table} SET {field}=? WHERE {key_column}=?", (json.loads(sys.argv[5]), key))
 `;
-  const editMetadata = (action: 'read' | 'change' | 'restore', value?: string) =>
-    dispatch(['-c', metadataMutation, database, action, sessionKey, ...(value === undefined ? [] : [value])]);
-  const originalMetadata = (await editMetadata('change')).trim();
+  type HistoryField = 'metadata' | 'last_archived' | 'user_preview';
+  async function editHistory(field: HistoryField, action: 'read' | 'change' | 'restore', value?: string | number) {
+    const result = await dispatch(['-c', historyMutation, database, field, action, sessionKey,
+      ...(value === undefined ? [] : [JSON.stringify(value)])]);
+    return action === 'restore' ? undefined : JSON.parse(result);
+  }
+  const originalMetadata = await editHistory('metadata', 'change');
   for (let attempt = 0; attempt < 2; attempt++) {
     const refused = await run(cutover('resume')).done;
     assert.notEqual(refused.status, 0);
@@ -383,11 +394,34 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert.equal((await inspect()).job.phase, 'prepared');
     assert.equal((await fetch(base + '/health')).status, 503);
   }
-  await editMetadata('restore', originalMetadata);
+  await editHistory('metadata', 'restore', originalMetadata);
   const reverified = JSON.parse(await dispatch(cutover('resume', '--park')));
   assert.equal(reverified.job.run_id, parked.job.run_id);
 
-  await editMetadata('change');
+  async function expectHistoryRefusal(action: 'resume' | 'rollback') {
+    const calls = requests.length;
+    for (const field of ['last_archived', 'user_preview'] as const) {
+      const prior = await editHistory(field, 'change');
+      const changed = await editHistory(field, 'read');
+      assert.notEqual(prior, changed);
+      try {
+        const failed = await run(cutover(action)).done;
+        assert.notEqual(failed.status, 0, `${action}: ${field}`);
+        assert.match(failed.stderr, /changed committed session history/);
+        assert.deepEqual(await inspect(), reverified);
+        assert.equal(await editHistory(field, 'read'), changed);
+        assert.equal(await readFile(firstBackup, 'utf8'), originalSnapshot);
+        assert.equal(requests.length, calls);
+        if (action === 'resume') assert.equal((await fetch(base + '/health')).status, 503);
+      } finally {
+        await editHistory(field, 'restore', prior);
+      }
+    }
+  }
+  await expectHistoryRefusal('resume');
+  assert.deepEqual(JSON.parse(await dispatch(cutover('resume', '--park'))), reverified);
+
+  await editHistory('metadata', 'change');
   const historyRefusal = await run(cutover('rollback')).done;
   assert.notEqual(historyRefusal.status, 0);
   assert.match(historyRefusal.stderr, /changed committed session history/);
@@ -395,8 +429,9 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.equal(await readFile(firstBackup, 'utf8'), originalSnapshot);
   const deniedAfterHistory = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
   assert.match(deniedAfterHistory.stderr, /reserved by an unfinished update/);
-  assert.equal(JSON.parse(await editMetadata('read')).corrupt_startup, true);
-  await editMetadata('restore', originalMetadata);
+  assert.equal(JSON.parse(await editHistory('metadata', 'read')).corrupt_startup, true);
+  await editHistory('metadata', 'restore', originalMetadata);
+  await expectHistoryRefusal('rollback');
 
   const callsBeforeBackupRefusal = requests.length;
   await rename(originalBackupDir, originalBackupDir + '.unavailable');
@@ -432,6 +467,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   await writeFile(attachment, 'legacy attachment\n');
   const rolledBack = JSON.parse(await dispatch(cutover('rollback')));
   assert.equal(rolledBack.owner, 'python');
+  assert.equal(rolledBack.job.id, pending.job.id);
   assert.equal(rolledBack.job.rollback, true);
   await verificationRow(rolledBack.job);
   const originalReport = await snapshot(rolledBack.job, 'original Python turn');
@@ -534,6 +570,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   const python = JSON.parse(await dispatch(cutover('rollback')));
   assert.equal(python.owner, 'python');
   assert.notEqual(python.job.id, ts.job.id);
+  assert.equal(python.job.rollback, true);
   await verificationRow(python.job);
   const reverseReport = await snapshot(python.job, 'original Python turn', 'TypeScript follow-up');
   const history = await thread(chat);
@@ -556,6 +593,9 @@ with sqlite3.connect(sys.argv[1]) as db:
   }
 
   await dispatch(stopPython);
+  const callsBeforeRepeatedRollback = requests.length;
+  assert.deepEqual(JSON.parse(await dispatch(cutover('rollback'))), python);
+  assert.equal(requests.length, callsBeforeRepeatedRollback);
   failVerification = true;
   await dispatch(cutover('begin', '--target', 'typescript', '--operator-port', String(operator)));
   const failedSmoke = await run(cutover('resume')).done;
@@ -578,4 +618,32 @@ with sqlite3.connect(sys.argv[1]) as db:
   }
   const deniedAfterFailedVerification = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
   assert.match(deniedAfterFailedVerification.stderr, /reserved by an unfinished update/);
+
+  const failedReceipt = join(backupDirectory(failedState.job), 'receipt.json');
+  const receiptBeforeRollback = await readFile(failedReceipt, 'utf8');
+  const failedRollback = await run(cutover('rollback')).done;
+  assert.notEqual(failedRollback.status, 0);
+  assert.match(failedRollback.stderr, /verification turn ended without success/);
+  const failedReturn = await inspect();
+  assert.equal(failedReturn.owner, 'python');
+  assert.equal(failedReturn.job.id, failedState.job.id);
+  assert.equal(failedReturn.job.candidate, 'python');
+  assert.equal(failedReturn.job.phase, 'activating');
+  assert.equal(failedReturn.job.rollback, true);
+  assert.notEqual(failedReturn.job.chat_id, failedState.job.chat_id);
+  await verificationRow(failedReturn.job, 'failed');
+  assert.match(await thread(chat), /reply to Python after rollback/);
+  failVerification = false;
+  const callsAfterFailedRollback = requests.length;
+  for (const stopCandidate of [false, true]) {
+    if (stopCandidate) await dispatch(stopPython);
+    const repeated = await run(cutover('rollback')).done;
+    assert.notEqual(repeated.status, 0);
+    assert.match(repeated.stderr, /lacks durable successful completion/);
+    assert.deepEqual(await inspect(), failedReturn);
+    assert.equal(await readFile(failedReceipt, 'utf8'), receiptBeforeRollback);
+    assert.equal(requests.length, callsAfterFailedRollback);
+  }
+  const deniedAfterFailedRollback = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
+  assert.match(deniedAfterFailedRollback.stderr, /reserved by an unfinished update/);
 });
