@@ -176,6 +176,49 @@ def test_overlapping_cutover_never_records_a_reservation(private_home, tmp_path)
         pass
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="shared cutover is currently Linux-only")
+@pytest.mark.parametrize("display", [False, True])
+def test_shared_cutover_refuses_unsafe_json_before_reserving(private_home, tmp_path, display):
+    import sqlite3
+    from contextlib import closing
+
+    from nanobot.runtime_cutover import CutoverProfile, begin_cutover, inspect_cutover
+    from nanobot.session.display_history import HistoryFact, HistoryKind
+    from nanobot.session.manager import SessionManager
+
+    profile = CutoverProfile.select(tmp_path / "instance")
+    for path in (profile.home, profile.config.parent, profile.workspace, profile.sessions):
+        path.mkdir(mode=0o700)
+    profile.config.write_text(json.dumps({
+        "agents": {"defaults": {"workspace": str(profile.workspace), "model": "fixture-model", "provider": "openai",
+                                "dream": {"enabled": False}, "langfuseEnabled": False, "sessionTtlMinutes": 0}},
+        "gateway": {"host": "127.0.0.1", "heartbeat": {"enabled": False}},
+        "providers": {"openai": {"apiBase": "http://127.0.0.1:18801/v1", "apiKey": "fixture-key"}},
+        "channels": {"websocket": {"enabled": True, "host": "127.0.0.1", "port": 18802, "path": "/ws",
+                                   "tokenIssueSecret": "fixture-secret", "websocketRequiresToken": True}},
+        "tools": {"cliApps": {"enable": False}},
+        "transcription": {"enabled": False},
+    }))
+    profile.config.chmod(0o600)
+    manager = SessionManager(profile.workspace, sessions_root=profile.sessions)
+    session = manager.get_or_create("websocket:large")
+    value = 12_345_678_901_234_567_891
+    session.add_message("user", "synthetic current data", fixture=value if not display else 12)
+    manager.save(session)
+    if display:
+        manager.append_history(session.key, [HistoryFact(HistoryKind.INPUT, {"text": "synthetic", "fixture": value})])
+
+    with pytest.raises(ValueError, match="number outside the TypeScript safe range"):
+        begin_cutover(profile.home, "typescript", 18803)
+    assert inspect_cutover(profile.home)["job"] is None
+    with data_access(profile.roots):
+        if display:
+            with closing(sqlite3.connect(profile.session_database.as_uri() + "?mode=ro", uri=True)) as db:
+                assert json.loads(db.execute("SELECT record FROM history_entries").fetchone()[0])["content"]["fixture"] == value
+        else:
+            assert manager.get_or_create(session.key).messages[-1]["fixture"] == value
+
+
 @pytest.mark.parametrize("held_parent", [False, True])
 def test_overlapping_roots_block_but_siblings_remain_usable(private_home, tmp_path, held_parent):
     parent = tmp_path / "sessions"

@@ -251,9 +251,10 @@ def _require_empty_automations(root: Path, name: str, key: str, directories: tup
         raise ValueError("Scheduled jobs and local triggers must be resolved before shared cutover")
 
 
-def _check_database(profile: CutoverProfile) -> None:
+def _check_database(profile: CutoverProfile, *, target: RuntimeEngine | None = None) -> None:
     from nanobot.llm_usage.store import SCHEMA_VERSION
     from nanobot.session.sqlite_store import _SCHEMA_MIGRATIONS  # pyright: ignore[reportPrivateUsage]
+    from nanobot.session.typescript_eligibility import validate_session_database_numbers
 
     session_db = profile.session_database
     usage_db = profile.config.parent / "llm_usage.sqlite3"
@@ -276,6 +277,8 @@ def _check_database(profile: CutoverProfile) -> None:
                 ).fetchone()
             ):
                 raise ValueError("Resolve pending turns and recovery checkpoints before runtime handoff")
+            if path == session_db and target == "typescript":
+                validate_session_database_numbers(db)
 
 
 def _history_digest(profile: CutoverProfile) -> str:
@@ -345,7 +348,7 @@ def _prepare(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
         config = _config(profile, job.port)
         if job.candidate == "typescript":
             TypeScriptPackage.installed()
-        _check_database(profile)
+        _check_database(profile, target=job.candidate)
         lease.reserve()
         lease.stage_runtime_owner(job.source, job.candidate)
         ensure_backup(profile.directory(job.id), profile.sources, _request_digest(profile, job), mutated=False)
@@ -528,7 +531,7 @@ def begin_cutover(home: Path, target: RuntimeEngine, port: int, *, rollback: boo
         with data_access(profile.roots, updating=True, job_id=job_id) as lease:
             lease.validate_runtime_scope(source)
             _config(profile, port)
-            _check_database(profile)
+            _check_database(profile, target=target)
             job = profile.save(CutoverJob(
                 id=job_id, source=source, candidate=target, phase="reserving", port=port,
                 config_sha256=_digest(profile), environment=str(Path(sys.prefix).resolve()), version=nanobot.__version__,
@@ -744,7 +747,7 @@ def rollback_cutover(home: Path) -> dict[str, Any]:
                     if _digest(profile) != job.config_sha256:
                         raise ValueError("Configuration changed since this runtime handoff was recorded")
                     _config(profile, job.port)
-                    _check_database(profile)
+                    _check_database(profile, target=job.source)
                     if job.phase == "reserving":
                         lease.reserve()
                         ensure_backup(profile.directory(job.id), profile.sources, _request_digest(profile, job),

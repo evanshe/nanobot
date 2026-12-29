@@ -521,6 +521,30 @@ def _verify_snapshot(records: dict[str, tuple[int, int, int, int, str]]) -> None
             raise ValueError("Source changed during the explicit quiescent snapshot")
 
 
+def _validate_copied_session_numbers(staging: Path) -> None:
+    from nanobot.session.typescript_eligibility import (
+        validate_session_database_numbers,
+        validate_session_json_numbers,
+    )
+
+    for root in (staging / "state", staging / "config/sessions", staging / "workspace/sessions"):
+        for directory, children, names in os.walk(root):
+            if "jsonl-backup" in children:
+                children.remove("jsonl-backup")
+            for name in names:
+                path = Path(directory) / name
+                if name == "sessions.sqlite3":
+                    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as database:
+                        validate_session_database_numbers(database)
+                elif name.endswith(".jsonl"):
+                    with path.open(encoding="utf-8") as source:
+                        for line in source:
+                            if line.strip():
+                                validate_session_json_numbers(line)
+                elif name.endswith(".checkpoint.json"):
+                    validate_session_json_numbers(path.read_text(encoding="utf-8"))
+
+
 def _rewrite_copied_data(root: Path, mapping: list[tuple[Path, Path]]) -> None:
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
@@ -713,6 +737,7 @@ def create_private_pilot(*, source: dict[str, str], destination: Path, services_
                 _snapshot(original[name], temporary[name], records, budget)
             _verify_snapshot(records)
         (staging / "source-config.json").unlink()
+        _validate_copied_session_numbers(staging)
         mapping = sorted([(original[name], target[name]) for name in _ROOT_NAMES], key=lambda pair: -len(str(pair[0])))
         _rewrite_copied_data(staging, mapping)
         # Preserve user policy and ordinary preferences; executable integrations

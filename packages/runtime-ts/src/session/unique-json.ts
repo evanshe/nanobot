@@ -34,7 +34,9 @@ export function parseUniqueJson(source: string): Json {
     const token = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(source.slice(position));
     if (!token) throw new SyntaxError('Expected JSON value'); position += token[0].length;
     const parsed: Json = JSON.parse(token[0]);
-    if (/^-?\d+$/.test(token[0]) && !Number.isSafeInteger(parsed)) throw new RangeError('Session JSON integer exceeds the supported safe integer range');
+    if (typeof parsed === 'number' && (!Number.isFinite(parsed) || Number.isInteger(parsed) && !Number.isSafeInteger(parsed))) {
+      throw new RangeError('Session JSON number exceeds the supported finite and safe integer range');
+    }
     return parsed;
   };
   const result = value(); whitespace(); if (position !== source.length) throw new SyntaxError('Trailing JSON data'); return result;

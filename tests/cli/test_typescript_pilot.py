@@ -71,6 +71,43 @@ def test_private_copy_uses_wal_and_remaps_without_source_credentials(tmp_path: P
         database.close()
 
 
+@pytest.mark.parametrize("format", ["wal", "jsonl"])
+def test_copy_refuses_unsafe_session_numbers_with_original_available(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, format: str) -> None:
+    from contextlib import closing
+
+    from nanobot.session.manager import SessionManager
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    source, services = fixture(tmp_path)
+    state, workspace = Path(source["stateRoot"]), Path(source["workspaceRoot"])
+    value = -12_345_678_901_234_567_891
+    if format == "jsonl":
+        path = state / "old.jsonl"
+        raw = json.dumps({"_type": "metadata", "key": "websocket:old", "metadata": {"fixture": value}}) + "\n"
+        path.write_text(raw)
+        with pytest.raises(ValueError, match="number outside the TypeScript safe range"):
+            create(tmp_path, source, services)
+        assert path.read_text() == raw
+        assert json.loads(path.read_text())["metadata"]["fixture"] == value
+    else:
+        manager = SessionManager(workspace, sessions_root=state)
+        session = manager.get_or_create("websocket:large")
+        session.add_message("user", "original")
+        manager.save(session)
+        database = manager.sessions_dir / "sessions.sqlite3"
+        with closing(sqlite3.connect(database)) as live:
+            live.execute("PRAGMA wal_autocheckpoint=0")
+            live.execute("UPDATE messages SET record=?", (json.dumps({"role": "user", "content": "original", "fixture": value}),))
+            live.commit()
+            assert database.with_name(database.name + "-wal").stat().st_size > 32
+            with pytest.raises(ValueError, match="number outside the TypeScript safe range"):
+                create(tmp_path, source, services)
+            with closing(sqlite3.connect(tmp_path / "source-export.sqlite3")) as exported:
+                live.backup(exported)
+                assert json.loads(exported.execute("SELECT record FROM messages").fetchone()[0])["fixture"] == value
+    assert not (tmp_path / "pilot").exists()
+
+
 @pytest.mark.parametrize("borrowed", ["stateRoot", "workspaceRoot"])
 def test_source_ancestor_cannot_copy_config_and_auth(tmp_path: Path, borrowed: str) -> None:
     source, services = fixture(tmp_path)

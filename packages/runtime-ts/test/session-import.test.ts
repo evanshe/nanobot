@@ -76,15 +76,15 @@ test('older checkpoint is preserved in backup without overriding current state; 
   await assert.rejects(openSessionStore({ workspace: other, sessionsRoot: root }), /migration failed/); assert.equal(await readFile(external, 'utf8'), legacy());
 }));
 
-test('unsafe legacy integers roll back migration and preserve exact authoritative originals', async () => isolated(async (_directory, workspace, root) => {
+test('unsafe legacy numbers roll back migration and preserve exact authoritative originals', async () => isolated(async (_directory, workspace, root) => {
   const path = join(workspace, 'sessions/old.jsonl');
-  for (const integer of ['1234567890123456789', '9007199254740992', '-9007199254740992']) {
-    const original = legacy().replace('"metadata":{}', `"metadata":{"integer":${integer}}`);
+  for (const number of ['1234567890123456789', '9007199254740992', '-9007199254740992', '9.007199254740992e15', '1e309']) {
+    const original = legacy().replace('"metadata":{}', `"metadata":{"integer":${number}}`);
     await writeFile(path, original);
     await assert.rejects(openSessionStore({ workspace, sessionsRoot: root }), /migration failed/);
     assert.equal(await readFile(path, 'utf8'), original);
-    const oracle = spawnSync(python, ['-c', 'import json,sys;print(str(json.loads(open(sys.argv[1]).readline())["metadata"]["integer"]))', path], { encoding: 'utf8' });
-    assert.equal(oracle.status, 0, oracle.stderr); assert.equal(oracle.stdout.trim(), integer);
+    const oracle = spawnSync(python, ['-c', 'import json,sys;print(json.loads(open(sys.argv[1]).readline(), parse_int=str, parse_float=str)["metadata"]["integer"])', path], { encoding: 'utf8' });
+    assert.equal(oracle.status, 0, oracle.stderr); assert.equal(oracle.stdout.trim(), number);
     const location = await SessionLocation.open(workspace, root), driver = await SqliteDriver.open(join(location.sessionsDirectory, 'sessions.sqlite3'));
     try { assert.equal((await driver.read(snapshot => snapshot.all("SELECT name FROM sqlite_master WHERE type='table'"))).length, 0); }
     finally { await driver.close(); }
