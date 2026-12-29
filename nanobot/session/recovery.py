@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any, Protocol, TypedDict, cast
@@ -225,6 +226,7 @@ def _checkpoint_prefix_is_complete(value: object) -> bool:
     if not isinstance(value, list):
         return False
     pending: set[str] = set()
+    reports: set[str] = set()
     for value_row in cast(list[object], value):
         if not isinstance(value_row, dict):
             return False
@@ -244,7 +246,22 @@ def _checkpoint_prefix_is_complete(value: object) -> bool:
                     return False
                 pending.update(ids)
         else:
-            return False
+            task_id = cast(object, row.get("subagent_task_id"))
+            content = cast(object, row.get("content"))
+            marker_value = cast(object, row.get("_hidden_history"))
+            if not isinstance(marker_value, dict):
+                return False
+            marker = cast(dict[str, Any], marker_value)
+            if (
+                pending or role != "system" or row.get("injected_event") != "subagent_result"
+                or marker.get("kind") != "subagent_result"
+                or not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id)
+                or marker.get("subagent_task_id", task_id) != task_id or task_id in reports
+                or not isinstance(content, str) or not content.strip()
+                or row.get("tool_calls") is not None or row.get("tool_call_id") is not None
+            ):
+                return False
+            reports.add(task_id)
     return not pending
 
 

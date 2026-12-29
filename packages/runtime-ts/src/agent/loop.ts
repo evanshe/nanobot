@@ -8,7 +8,7 @@ import type { ConfigObject } from '../config/decoder.ts';
 import { newSession, SessionConflictError, localTimestamp } from '../session/records.ts';
 import type { SessionRecord, SessionPolicy } from '../session/records.ts';
 import { SessionState } from '../session/state.ts';
-import { cloneRecoveryInbound, restoreRuntimeCheckpoint, restorePendingInterruption, discardRuntimeCheckpoint, runtimeCheckpointIsWellFormed, pendingFollowups } from '../session/recovery.ts';
+import { cloneRecoveryInbound, restoreRuntimeCheckpoint, restorePendingInterruption, discardRuntimeCheckpoint, runtimeCheckpointIsWellFormed, pendingFollowups, subagentReportId } from '../session/recovery.ts';
 import { normalizeSessionMentionsMetadata } from '../session/mentions.ts';
 import { ContextBuilder } from './context.ts';
 import { referenceNonImageAttachments } from './media.ts';
@@ -64,7 +64,8 @@ type TurnOptions = DirectTurnOptions & { resume?: boolean; workspaceScope?: Work
 type InboxEntry = { options: TurnOptions; message: InboundMessage; ready: Promise<void>; started: boolean; injected: boolean; durable: boolean; injectable: boolean; rejectedScope: boolean; duplicate: boolean; identity?: { id: string; generation: string } };
 type SubagentResultInbox = {
   generation: string;
-  pending: Map<string, { row: ConfigObject; settle: (accepted: boolean) => void }>;
+  pending: Map<string, { row: ConfigObject; receipt: Promise<boolean>; settle: (accepted: boolean) => void }>;
+  accepted: Set<string>;
 };
 function subagentResultRow(taskId: string, content: string): ConfigObject {
   return { role: 'system', content, injected_event: 'subagent_result', subagent_task_id: taskId, _hidden_history: { kind: 'subagent_result' } };
@@ -242,19 +243,24 @@ export class AgentLoop {
   }
   offerSubagentResult(key: string, generation: string, taskId: string, content: string, signal: AbortSignal): Promise<boolean> {
     const inbox = this.#subagentResults.get(key);
-    if (!inbox || inbox.generation !== generation || inbox.pending.size >= 128 || signal.aborted) return Promise.resolve(false);
-    if (inbox.pending.has(taskId)) return Promise.resolve(true);
-    return new Promise(resolve => {
-      const abort = () => {
-        inbox.pending.delete(taskId);
-        resolve(false);
-      };
-      signal.addEventListener('abort', abort, { once: true });
-      inbox.pending.set(taskId, { row: subagentResultRow(taskId, content), settle: accepted => {
-        signal.removeEventListener('abort', abort);
-        resolve(accepted);
-      } });
-    });
+    const row = subagentResultRow(taskId, content);
+    if (!inbox || inbox.generation !== generation || signal.aborted || !subagentReportId(row)) return Promise.resolve(false);
+    if (inbox.accepted.has(taskId)) return Promise.resolve(true);
+    const pending = inbox.pending.get(taskId);
+    if (pending) return pending.receipt;
+    if (inbox.pending.size >= 128) return Promise.resolve(false);
+    let resolve!: (accepted: boolean) => void;
+    const receipt = new Promise<boolean>(complete => { resolve = complete; });
+    const abort = () => {
+      inbox.pending.delete(taskId);
+      resolve(false);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    inbox.pending.set(taskId, { row, receipt, settle: accepted => {
+      signal.removeEventListener('abort', abort);
+      resolve(accepted);
+    } });
+    return receipt;
   }
   async #scopeFor(message: InboundMessage, session: SessionRecord, options: TurnOptions): Promise<WorkspaceScope> {
     const base = message.channel === 'websocket' && Object.hasOwn(message.metadata, 'workspace_scope') ? await this.#workspaceScopes.forTurn(message.channel, message.metadata, session.metadata) : options.workspaceScope ?? await this.#workspaceScopes.forTurn(message.channel, message.metadata, session.metadata);
@@ -282,7 +288,27 @@ export class AgentLoop {
     try {
       await referenceNonImageAttachments(message, path => this.#options.context.authorizeRead(path));
       signal.throwIfAborted();
-      if (restoreRuntimeCheckpoint(draft) || (!options.resume && restorePendingInterruption(draft))) await state.restoreInterruption(draft);
+      const recoveringReports = new Set<string>(), savedCheckpoint = draft.metadata.runtime_checkpoint;
+      if (options.resume && object(savedCheckpoint)) {
+        if (Array.isArray(savedCheckpoint.preceding_messages)) for (const row of savedCheckpoint.preceding_messages) {
+          const id = object(row) ? subagentReportId(row) : null;
+          if (id) recoveringReports.add(id);
+        }
+        if (Array.isArray(savedCheckpoint.recovered_subagent_result_ids)) for (const id of savedCheckpoint.recovered_subagent_result_ids) {
+          if (typeof id === 'string' && draft.messages.some(row => subagentReportId(row) === id)) recoveringReports.add(id);
+        }
+      }
+      if (restoreRuntimeCheckpoint(draft) || (!options.resume && restorePendingInterruption(draft))) {
+        // Publish the restored rows and their continuation checkpoint together.
+        // A second interruption can recover the same report from canonical history.
+        if (recoveringReports.size) {
+          draft.metadata.pending_user_turn = true;
+          draft.metadata.runtime_checkpoint = { phase: 'model_input', iteration: 0, assistant_message: null,
+            completed_tool_results: [], pending_tool_calls: [], preceding_messages: [],
+            provider_state_checkpoint_version: 'v1', recovered_subagent_result_ids: [...recoveringReports] };
+        }
+        await state.restoreInterruption(draft);
+      }
       const scope = await this.#scopeFor(message, draft, options);
       if (message.isUserInput) this.#workspaceScopes.persistMessageScope(draft, message);
       const runTurn = () => withWorkspaceScope(scope, async () => {
@@ -291,7 +317,7 @@ export class AgentLoop {
       const tools: AgentTools = { definitions: structuredClone(baseTools.definitions.filter(item => !subagentResult && object(item.function) && !disabled.has(String(item.function.name)))), validate: baseTools.validate.bind(baseTools), execute: (name, args, toolSignal, activity) => baseTools.execute(name, args, toolSignal, ephemeral ? undefined : activity), concurrencySafe: baseTools.concurrencySafe?.bind(baseTools) };
       const project = scope.projectPath;
       const contextOptions: ContextOptions = { projectWorkspace: project, channel: message.channel, includeMemory: !ephemeral, hasCron: tools.definitions.some(item => object(item.function) && item.function.name === 'cron') };
-      const history = await sessionModelHistory(draft, { dataDirectory, signal }), previousCount = draft.messages.length;
+      const history = await sessionModelHistory(draft, { dataDirectory, signal, recoverySubagentReports: recoveringReports }), previousCount = draft.messages.length;
       const blocks = await this.#options.runtimeContext?.(message, structuredClone(draft)) ?? [];
       const transcript = await context.buildTranscript({ history, currentMessage: message.content, currentRole: message.isUserInput ? 'user' : 'system', media: message.media, runtimeContextBlocks: blocks, inputMetadata: options.resume ? undefined : inputMetadata(message), sessionSummary: object(draft.metadata._last_summary) && typeof draft.metadata._last_summary.text === 'string' ? { text: draft.metadata._last_summary.text, last_active: typeof draft.metadata._last_summary.last_active === 'string' ? draft.metadata._last_summary.last_active : draft.updatedAt } : null }, contextOptions);
       signal.throwIfAborted();
@@ -310,7 +336,7 @@ export class AgentLoop {
       const events = new EventSink(async (event, eventSignal) => { eventSignal?.throwIfAborted(); if (options.routeChannelEvents !== false && routable(event, message, options.enableStreaming === true)) await bus.publishEvent(event, message.channel, message.chatId, message.metadata); });
       const injectedEntries = new Map<string, InboxEntry>();
       const inject = async (): Promise<ConfigObject[]> => {
-        if (options.ephemeral || options.automationHistory !== undefined || message.content.trimStart().startsWith('/')) return [];
+        if (options.ephemeral || subagentResult || options.automationHistory !== undefined || message.content.trimStart().startsWith('/')) return [];
         const snapshot = (this.#inboxes.get(key) ?? []).filter(entry => !entry.started && !entry.injected);
         const rows: { entry: InboxEntry; id: string; row: ConfigObject }[] = [];
         for (const entry of snapshot) {
@@ -338,7 +364,7 @@ export class AgentLoop {
       const acceptsResults = !ephemeral && !subagentResult && !options.resume && options.automationHistory === undefined &&
         message.isUserInput && !message.content.trimStart().startsWith('/');
       if (acceptsResults) {
-        resultInbox = { generation: draft.generation, pending: new Map() };
+        resultInbox = { generation: draft.generation, pending: new Map(), accepted: new Set() };
         this.#subagentResults.set(key, resultInbox);
       }
       const pendingResults = (): ConfigObject[] => [...resultInbox?.pending.values() ?? []].map(item => item.row);
@@ -347,19 +373,20 @@ export class AgentLoop {
         const preceding = newSession('checkpoint'); preceding.policy = draft.policy; preceding.generation = draft.generation;
         await persistAgentMessages(preceding, payload.preceding_messages.filter(row => !(object(row._hidden_history) && row._hidden_history.kind === 'internal_continuation')), { dataDirectory, storeImages: !ephemeral });
         const record: ConfigObject = { phase: payload.phase, iteration: payload.iteration, model: payload.model, assistant_message: payload.assistant_message, completed_tool_results: payload.completed_tool_results, pending_tool_calls: payload.pending_tool_calls, preceding_messages: preceding.messages, consumed_followup_ids: [...preceding.consumedFollowupIds] };
+        if (recoveringReports.size) record.recovered_subagent_result_ids = [...recoveringReports];
         if (Object.hasOwn(payload, 'provider_state')) { record.provider_state_checkpoint_version = 'v1'; draft.providerState = null; }
         await state.checkpointView(draft, record);
         for (const id of preceding.consumedFollowupIds) { const entry = injectedEntries.get(id); if (entry) entry.durable = true; }
       };
       const retry = { ...this.#options.retry, events: runnerEvents }, model = runtime.model instanceof FallbackAgentModel ? runtime.model.withRetry({ ...retry, onFallbackSelected: async (model, signal) => { await runnerEvents.emit({ kind: 'turn_model_updated', model, modelPreset: runtime.modelPreset, fallback: true }, signal); } }) : new RetryingAgentModel(runtime.model, retry);
       const result = await new AgentRunner().run({ initialMessages: transcript, model, modelName: runtime.modelName, tools, maxIterations: this.#options.maxIterations ?? 40, maxToolResultChars: this.#options.maxToolResultChars ?? 65536, maxTokens: runtime.maxTokens, temperature: runtime.temperature, reasoningEffort: runtime.reasoningEffort, contextWindowTokens: runtime.contextWindowTokens, sessionKey: key, providerStateEnabled: runtime.providerStateEnabled, providerState: draft.providerState, events: runnerEvents, onCheckpoint: options.automationHistory === undefined && !subagentResult ? checkpoint : undefined, injectionCallback: async () => [...await inject(), ...pendingResults()], acceptSubagentResults: acceptsResults,
-        onInjected: async (accepted, acceptedTranscript) => {
-          const ids = accepted.flatMap(row => row.injected_event === 'subagent_result' && typeof row.subagent_task_id === 'string'
-            ? [row.subagent_task_id] : []);
+        onInjected: async (accepted, acceptedTranscript, iteration) => {
+          const ids = accepted.map(subagentReportId).filter((id): id is string => id !== null);
           if (!ids.length) return;
-          await checkpoint({ phase: 'model_input', iteration: 0, model: runtime.modelName, assistant_message: null,
-            completed_tool_results: [], pending_tool_calls: [], preceding_messages: acceptedTranscript.slice(transcript.length) });
+          await checkpoint({ phase: 'model_input', iteration, model: runtime.modelName, assistant_message: null,
+            completed_tool_results: [], pending_tool_calls: [], preceding_messages: acceptedTranscript.slice(transcript.length), provider_state: null });
           for (const id of ids) {
+            resultInbox?.accepted.add(id);
             resultInbox?.pending.get(id)?.settle(true);
             resultInbox?.pending.delete(id);
           }

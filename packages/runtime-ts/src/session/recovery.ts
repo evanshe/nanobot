@@ -5,6 +5,7 @@ import { object } from '../config/decoder.ts';
 import type { ConfigObject, Json } from '../config/decoder.ts';
 import { SessionConflictError, encodeJson, equal, localTimestamp } from './records.ts';
 import type { SessionRecord } from './records.ts';
+import { stripPythonWhitespace } from '../python-text.ts';
 export const UNCERTAIN_TOOL_PHASES: ReadonlySet<string> = new Set(['awaiting_tools']);
 export const KNOWN_CHECKPOINT_PHASES: ReadonlySet<string> = new Set(['model_input', 'final_response', 'tools_completed', 'awaiting_tools', 'error']);
 const receivedTimes = new WeakMap<InboundMessage, { epoch: number; iso: string }>();
@@ -78,15 +79,29 @@ function toolIds(value: Json | undefined, results = false): string[] | null {
   }
   return new Set(ids).size === ids.length ? ids : null;
 }
+export function subagentReportId(row: ConfigObject): string | null {
+  const id = row.subagent_task_id, marker = row._hidden_history;
+  return row.role === 'system' && row.injected_event === 'subagent_result' &&
+    object(marker) && marker.kind === 'subagent_result' &&
+    typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/u.test(id) &&
+    (marker.subagent_task_id === undefined || marker.subagent_task_id === id) &&
+    typeof row.content === 'string' && !!stripPythonWhitespace(row.content) &&
+    row.tool_calls == null && row.tool_call_id == null ? id : null;
+}
 function completePrefix(value: Json): boolean {
-  if (!Array.isArray(value)) return false; const pending = new Set<string>();
+  if (!Array.isArray(value)) return false;
+  const pending = new Set<string>(), reports = new Set<string>();
   for (const row of value) {
     if (!object(row)) return false;
     if (row.role === 'tool') { if (typeof row.tool_call_id !== 'string' || !pending.delete(row.tool_call_id)) return false; }
     else if (row.role === 'user' || row.role === 'assistant') {
       if (pending.size) return false;
       if (row.role === 'assistant' && row.tool_calls != null) { const ids = toolIds(row.tool_calls); if (!ids) return false; for (const id of ids) pending.add(id); }
-    } else return false;
+    } else {
+      const report = subagentReportId(row);
+      if (pending.size || !report || reports.has(report)) return false;
+      reports.add(report);
+    }
   }
   return pending.size === 0;
 }

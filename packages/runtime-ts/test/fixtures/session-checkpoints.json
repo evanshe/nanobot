@@ -191,5 +191,84 @@
         }
       ]
     }
+  },
+  {
+    "name": "hidden child report has a valid synchronized checkpoint",
+    "valid": true,
+    "checkpoint": {
+      "phase": "model_input",
+      "provider_state_checkpoint_version": "v1",
+      "assistant_message": null,
+      "completed_tool_results": [],
+      "pending_tool_calls": [],
+      "preceding_messages": [
+        {
+          "role": "system",
+          "injected_event": "subagent_result",
+          "subagent_task_id": "synthetic-child",
+          "content": "Private report",
+          "_hidden_history": {
+            "kind": "subagent_result"
+          },
+          "timestamp": "2026-01-01T00:00:01"
+        }
+      ]
+    }
+  },
+  {
+    "name": "plain system content cannot extend a valid checkpoint",
+    "valid": false,
+    "checkpoint": {
+      "phase": "model_input",
+      "provider_state_checkpoint_version": "v1",
+      "assistant_message": null,
+      "completed_tool_results": [],
+      "pending_tool_calls": [],
+      "preceding_messages": [
+        {
+          "role": "system",
+          "content": "Not a child report"
+        }
+      ]
+    }
+  },
+  {
+    "name": "a child report cannot interrupt an unsettled tool call",
+    "valid": false,
+    "checkpoint": {
+      "phase": "model_input",
+      "provider_state_checkpoint_version": "v1",
+      "assistant_message": null,
+      "completed_tool_results": [],
+      "pending_tool_calls": [],
+      "preceding_messages": [
+        {
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "id": "tool-id",
+              "function": {
+                "name": "fixture"
+              }
+            }
+          ]
+        },
+        {
+          "role": "system",
+          "injected_event": "subagent_result",
+          "subagent_task_id": "synthetic-child",
+          "content": "Private report",
+          "_hidden_history": {
+            "kind": "subagent_result"
+          },
+          "timestamp": "2026-01-01T00:00:01"
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "tool-id",
+          "content": "Tool result"
+        }
+      ]
+    }
   }
 ]

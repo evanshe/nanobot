@@ -10,7 +10,7 @@ import { InboundMessage, HistoryFact, openSessionStore, newSession, addSessionMe
 import type { ConfigObject } from '@nanobot/runtime';
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const python = process.env.NANOBOT_TEST_PYTHON ?? join(repository, '.venv/bin/python');
-const cases: { name: string; checkpoint: ConfigObject }[] = JSON.parse(await readFile(new URL('./fixtures/session-checkpoints.json', import.meta.url), 'utf8'));
+const cases: { name: string; valid?: boolean; checkpoint: ConfigObject }[] = JSON.parse(await readFile(new URL('./fixtures/session-checkpoints.json', import.meta.url), 'utf8'));
 const provider = () => ({ kind: 'openai_responses', provider: 'openai', model: 'model', version: 1, payload: { cursor: 'synthetic' }, pending_messages: [] });
 async function isolated(run: (workspace: string, root: string) => Promise<void>) {
   const directory = await mkdtemp(join(tmpdir(), 'nanobot-ts-recovery-'));
@@ -21,6 +21,7 @@ for (const scenario of cases) test(`checkpoint Python parity: ${scenario.name}`,
   assert.equal(expected.status, 0, expected.stderr);
   const session = newSession('chat:parity'); session.messages = [{ role: 'user', content: 'work', input_id: 'first', timestamp: '2026-01-01T00:00:00' }]; session.providerState = provider(); session.metadata = { pending_user_turn: true, runtime_checkpoint: structuredClone(scenario.checkpoint) };
   const valid = runtimeCheckpointIsWellFormed(scenario.checkpoint), restored = restoreRuntimeCheckpoint(session);
+  if (scenario.valid !== undefined) assert.equal(valid, scenario.valid);
   for (const message of session.messages) if (!['2026-01-01T00:00:00', '2026-01-01T00:00:01', '2026-01-01T00:00:02'].includes(String(message.timestamp))) message.timestamp = '<generated>';
   assert.deepEqual({ valid, restored, second_restore: restoreRuntimeCheckpoint(session), messages: session.messages, metadata: session.metadata, provider_state: session.providerState, consumed_ids: [...session.consumedFollowupIds].sort() }, JSON.parse(expected.stdout));
 });

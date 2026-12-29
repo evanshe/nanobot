@@ -510,3 +510,88 @@ test('a subagent result summarizes once using the stored parent workspace and ke
     assert.ok(!requests[1].messages.some(row => row.content === 'Synthetic private report'));
   } finally { await runtime.loop.close(); await runtime.store.close(); }
 }));
+
+test('a durable child report survives two process interruptions and only confirmed recovery reads it', { timeout: 18000 }, async () => isolated(async (directory, agent, builtin) => {
+  const sessions = join(directory, 'node-sessions'), key = 'websocket:report-reopen';
+  for (const mode of ['subagent', 'subagent-resume']) {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./session-crash-child.ts', import.meta.url)), agent, sessions, mode], { timeout: 6000 });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const [exit, signal] = await once(child, 'close');
+    assert.equal(exit, null, stderr);
+    assert.equal(signal, 'SIGKILL', stderr);
+    const request = JSON.parse(stdout) as ChatRequest;
+    assert.equal(request.providerState, undefined);
+    assert.equal(request.messages.filter(row => row.content === 'A private child report').length, 1);
+    assert.ok(request.messages.some(row => row.role === 'tool' && String(row.content).includes('Synthetic tool result')));
+    const opened = await openSessionStore({ workspace: agent, sessionsRoot: sessions });
+    try {
+      const session = await opened.state.get(key);
+      const checkpoint = session.metadata.runtime_checkpoint as ConfigObject;
+      assert.equal(checkpoint.phase, 'model_input');
+      assert.equal(checkpoint.provider_state_checkpoint_version, 'v1');
+      assert.equal(session.providerState, null);
+      assert.equal(session.messages.filter(row => row.subagent_task_id === 'synthetic-child').length, mode === 'subagent' ? 0 : 1);
+    } finally { await opened.close(); }
+  }
+  const requests: ChatRequest[] = [], runtime = await create(directory, agent, builtin,
+    { chatStream: async request => { requests.push(request); return frame('Synthetic reply'); } });
+  try {
+    const [candidate] = await runtime.loop.scanRecovery('websocket:');
+    assert.equal(candidate.canContinue, true);
+    assert.equal(candidate.requiresConfirmation, true);
+    const options = { recoveryId: candidate.recoveryId, expectedGeneration: candidate.generation, channel: 'websocket', chatId: 'report-reopen' };
+    await assert.rejects(runtime.loop.resumeSession(key, { ...options, confirmed: false }), /explicit confirmation/);
+    assert.equal(requests.length, 0);
+    assert.equal((await runtime.loop.resumeSession(key, { ...options, confirmed: true }))?.content, 'Synthetic reply');
+    assert.equal(requests[0].messages.filter(row => row.content === 'A private child report').length, 1);
+    assert.equal(await readFile(join(agent, 'report-tool.txt'), 'utf8'), 'executed\n');
+    await runtime.loop.processDirect('A separate turn', { sessionKey: key });
+    assert.equal(requests[1].messages.some(row => row.content === 'A private child report'), false);
+    const session = await runtime.store.state.get(key);
+    assert.equal(session.messages.filter(row => row.subagent_task_id === 'synthetic-child').length, 1);
+    assert.equal(session.metadata.runtime_checkpoint, undefined);
+  } finally { await runtime.loop.close(); await runtime.store.close(); }
+}));
+
+test('a tool-free child summary leaves an accepted ordinary input for the next turn', async () => isolated(async (directory, agent, builtin) => {
+  let start!: () => void, release!: () => void, accept!: () => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const released = new Promise<void>(resolve => { release = resolve; });
+  const accepted = new Promise<void>(resolve => { accept = resolve; });
+  const tools = registry(), requests: ChatRequest[] = [];
+  tools.execute = async () => {
+    await appendFile(join(directory, 'ordinary-tool.txt'), 'executed\n');
+    return { status: 'ok', content: 'Ordinary tool result' };
+  };
+  const runtime = await create(directory, agent, builtin, { chatStream: async request => {
+    requests.push(request);
+    if (requests.length === 1) { start(); await released; return frame('Child summary'); }
+    return requests.length === 2 ? frame(null, [toolCall]) : frame('Ordinary reply');
+  } }, tools);
+  try {
+    const parent = await runtime.store.state.get('websocket:report-followup');
+    const summary = runtime.loop.processMessage(new InboundMessage({ channel: 'websocket', chatId: 'report-followup',
+      senderId: 'subagent', inputRole: 'system', content: 'Synthetic child details', sessionGeneration: parent.generation,
+      requireExistingSession: true }), { subagentResultId: 'synthetic-child' });
+    await started;
+    const ordinary = runtime.loop.processDirect('Please run an ordinary tool', {
+      channel: 'websocket', chatId: 'report-followup', sessionKey: parent.key, allowInjection: true,
+      metadata: { _recovery_followup_id: 'ordinary-after-child' }, onInputAdmitted: accept,
+    });
+    await accepted;
+    const pending = (await runtime.store.state.readHeader(parent.key))?.metadata.pending_user_followups as ConfigObject[];
+    assert.deepEqual(pending.map(row => row.content), ['Please run an ordinary tool']);
+    release();
+    assert.equal((await summary)?.content, 'Child summary');
+    assert.equal((await ordinary)?.content, 'Ordinary reply');
+    assert.equal(requests[0].tools, undefined);
+    assert.ok(requests[1].tools?.length);
+    assert.equal(requests[1].messages.some(row => row.content === 'Synthetic child details'), false);
+    assert.equal(await readFile(join(directory, 'ordinary-tool.txt'), 'utf8'), 'executed\n');
+    const stored = await runtime.store.state.get(parent.key);
+    assert.equal(stored.messages.filter(row => row.content === 'Please run an ordinary tool').length, 1);
+    assert.equal(stored.metadata.pending_user_followups, undefined);
+  } finally { release(); await runtime.loop.close(); await runtime.store.close(); }
+}));

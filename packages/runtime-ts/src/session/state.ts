@@ -224,7 +224,7 @@ export class SessionState {
     return this.acceptFollowup(key, message, signal).then(accepted => accepted.id);
   }
   acceptFollowup(key: string, message: InboundMessage, signal?: AbortSignal): Promise<FollowupAcceptance> {
-    if (message.channel !== 'websocket' && !isSessionMessageInput(message)) return Promise.resolve({ id: null, generation: null, alreadyOwned: false });
+    if (!message.isUserInput || message.channel !== 'websocket' && !isSessionMessageInput(message)) return Promise.resolve({ id: null, generation: null, alreadyOwned: false });
     const payload = cloneRecoveryInbound(message);
     return this.#submit([key], async () => {
       const committed = await this.#repository.driver.write(async transaction => {

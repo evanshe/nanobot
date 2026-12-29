@@ -46,7 +46,7 @@ export type AgentRunSpec = {
   onCheckpoint?: (checkpoint: AgentCheckpoint) => Promise<void>;
   injectionCallback?: (signal: AbortSignal) => Promise<readonly ConfigObject[]>;
   acceptSubagentResults?: boolean;
-  onInjected?: (accepted: readonly ConfigObject[], transcript: readonly ConfigObject[]) => Promise<void>;
+  onInjected?: (accepted: readonly ConfigObject[], transcript: readonly ConfigObject[], iteration: number) => Promise<void>;
   terminalInjectionCallback?: (signal: AbortSignal) => Promise<readonly ConfigObject[]>;
   prepareRequest?: (messages: readonly ConfigObject[], tools: readonly ConfigObject[], signal: AbortSignal) => Promise<ConfigObject[]>;
   governor?: AgentContextGovernor;
@@ -92,18 +92,19 @@ export class AgentRunner {
     const messages = structuredClone([...spec.initialMessages]), start = messages.length, events = spec.events ?? NO_EVENTS;
     const result: AgentRunResult = { final_content: null, messages, tools_used: [], usage: null, round_usages: [], stop_reason: 'completed', error: null, tool_events: [], had_injections: false, summary_checkpoint: null };
     const governor = spec.governor ?? new AgentContextGovernor(messages, { ...spec, events });
-    const drainInjections = async (terminal = false): Promise<boolean> => {
+    let providerState = spec.providerStateEnabled ? spec.providerState ?? null : null;
+    const drainInjections = async (iteration: number, terminal = false): Promise<boolean> => {
       const callback = terminal ? spec.terminalInjectionCallback : spec.injectionCallback; if (!callback) return false;
       let snapshot: readonly ConfigObject[];
       try { snapshot = await callback(signal); } catch (error) { if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error; return false; }
       signal.throwIfAborted();
       const accepted = snapshot.filter(row => (row.role === 'user' || spec.acceptSubagentResults && row.role === 'system' && row.injected_event === 'subagent_result') && row.content !== null && row.content !== undefined && (typeof row.content === 'string' ? Boolean(stripPythonWhitespace(row.content)) : Array.isArray(row.content) ? row.content.length > 0 : true));
       if (!accepted.length) return false;
+      if (accepted.some(row => row.role === 'system' && row.injected_event === 'subagent_result')) providerState = null;
       messages.push(...structuredClone(accepted));
-      await spec.onInjected?.(accepted, messages);
+      await spec.onInjected?.(accepted, messages, iteration);
       result.had_injections = true; return true;
     };
-    let providerState = spec.providerStateEnabled ? spec.providerState ?? null : null;
     const runId = randomUUID(), lengths: string[] = []; let sequence = 0, empty = 0, lastStreamedContent = '';
     const checkpoint = async (phase: AgentCheckpoint['phase'], iteration: number, message: ConfigObject | null, completed: ConfigObject[] = [], pending: ConfigObject[] = []) => {
       const batchSize = phase === 'model_input' ? 0 : 1 + completed.length;
@@ -147,7 +148,7 @@ export class AgentRunner {
       else messages.push(value);
     };
     for (let iteration = 0; iteration < spec.maxIterations; iteration++) {
-      signal.throwIfAborted(); await drainInjections();
+      signal.throwIfAborted(); await drainInjections(iteration);
       const roundIndex = result.round_usages.length, repairPrompts: ConfigObject[] = []; let response: ChatResponse;
       for (let attempt = 0; ; attempt++) {
         response = await invoke(messages, attempt === 2 ? [] : spec.tools.definitions, attempt ? roundIndex : undefined, attempt !== 2, repairPrompts);
@@ -232,7 +233,7 @@ export class AgentRunner {
         if (messages.at(-1)?.role !== 'assistant' || messages.at(-1)?.tool_calls) messages.push({ role: 'assistant', content: '[Assistant reply unavailable due to model error.]' });
       } else if (!clean?.trim()) { result.final_content = prompts.EMPTY_FINAL_RESPONSE_MESSAGE; result.stop_reason = 'empty_final_response'; result.error = result.final_content; appendFinal(result.final_content, response); }
       else { result.final_content = lengths.length ? [...lengths, clean].join('').trim() : clean; messages.push(assistant(clean, response, inputIds(messages))); await checkpoint('final_response', iteration, messages.at(-1)!); }
-      const resuming = iteration + 1 < spec.maxIterations && (await drainInjections() || (response.finish_reason !== 'error' && await drainInjections(true)));
+      const resuming = iteration + 1 < spec.maxIterations && (await drainInjections(iteration + 1) || (response.finish_reason !== 'error' && await drainInjections(iteration + 1, true)));
       await events.emit({ kind: 'stream_end', content: result.final_content || '', ...(resuming ? { resuming: true } : {}) }, signal);
       if (resuming) { lengths.length = 0; result.error = null; result.stop_reason = 'completed'; continue; }
       if (providerState && result.stop_reason === 'completed') result.providerState = providerState;
