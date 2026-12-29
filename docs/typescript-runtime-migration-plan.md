@@ -17,7 +17,7 @@ Implement in this order **0 → 1 → 2A → 2B → 3 → 4 → 5 → 6**. Batch
 
 ## Continuation
 
-The [Stage 7–10 roadmap](./typescript-runtime-roadmap.md) records the planned follow-up batches and their authorization and acceptance gates. The [issue register](./typescript-runtime-issues.md) records postponed findings and evidence gaps from Stages 0–6. Python remains the default.
+The continuation covers planned work, postponed findings and the current evidence for Python and both TypeScript profile modes. Python remains the default. [Stage 7–10 roadmap](./typescript-runtime-roadmap.md) · [Issue register](./typescript-runtime-issues.md) · [Parity matrix](./typescript-runtime-parity.md)
 
 ## Batch 0 · Establish the behavioral baseline
 
