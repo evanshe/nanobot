@@ -46,6 +46,7 @@ export type AgentRunSpec = {
   onCheckpoint?: (checkpoint: AgentCheckpoint) => Promise<void>;
   injectionCallback?: (signal: AbortSignal) => Promise<readonly ConfigObject[]>;
   acceptSubagentResults?: boolean;
+  canInject?: (row: ConfigObject) => boolean;
   onInjected?: (accepted: readonly ConfigObject[], transcript: readonly ConfigObject[], iteration: number) => Promise<void>;
   terminalInjectionCallback?: (signal: AbortSignal) => Promise<readonly ConfigObject[]>;
   prepareRequest?: (messages: readonly ConfigObject[], tools: readonly ConfigObject[], signal: AbortSignal) => Promise<ConfigObject[]>;
@@ -98,7 +99,7 @@ export class AgentRunner {
       let snapshot: readonly ConfigObject[];
       try { snapshot = await callback(signal); } catch (error) { if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error; return false; }
       signal.throwIfAborted();
-      const accepted = snapshot.filter(row => (row.role === 'user' || spec.acceptSubagentResults && row.role === 'system' && row.injected_event === 'subagent_result') && row.content !== null && row.content !== undefined && (typeof row.content === 'string' ? Boolean(stripPythonWhitespace(row.content)) : Array.isArray(row.content) ? row.content.length > 0 : true));
+      const accepted = snapshot.filter(row => (row.role === 'user' || spec.acceptSubagentResults && row.role === 'system' && row.injected_event === 'subagent_result') && row.content !== null && row.content !== undefined && (typeof row.content === 'string' ? Boolean(stripPythonWhitespace(row.content)) : Array.isArray(row.content) ? row.content.length > 0 : true) && (spec.canInject?.(row) ?? true));
       if (!accepted.length) return false;
       if (accepted.some(row => row.role === 'system' && row.injected_event === 'subagent_result')) providerState = null;
       messages.push(...structuredClone(accepted));

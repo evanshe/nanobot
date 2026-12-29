@@ -61,7 +61,7 @@ const CONTINUATION = 'Continue the interrupted request from the saved conversati
 function recoveryFingerprint(session: SessionRecord): string { return createHash('sha256').update(JSON.stringify({ generation: session.generation, messages: session.messages, metadata: session.metadata })).digest('hex'); }
 export type AgentRecoveryCandidate = { recoveryId: string; canContinue: boolean; key: string; generation: string; phase: string | null; checkpointValid: boolean; pendingInput: boolean; pendingFollowups: number; unfinishedDisplayTurn: boolean; requiresConfirmation: boolean };
 type TurnOptions = DirectTurnOptions & { resume?: boolean; workspaceScope?: WorkspaceScope | null };
-type InboxEntry = { options: TurnOptions; message: InboundMessage; ready: Promise<void>; started: boolean; injected: boolean; durable: boolean; injectable: boolean; rejectedScope: boolean; duplicate: boolean; identity?: { id: string; generation: string } };
+type InboxEntry = { options: TurnOptions; message: InboundMessage; ready: Promise<void>; started: boolean; injected: boolean; durable: boolean; injectable: boolean; rejectedScope: boolean; duplicate: boolean; signal?: AbortSignal; identity?: { id: string; generation: string } };
 type SubagentResultInbox = {
   generation: string;
   pending: Map<string, { row: ConfigObject; receipt: Promise<boolean>; settle: (accepted: boolean) => void }>;
@@ -214,6 +214,7 @@ export class AgentLoop {
     if (options.automationHistory === undefined && message.isUserInput && message.content.trim() === '/stop') return this.stopSession(key, { expectedGeneration: message.sessionGeneration ?? undefined }).then(() => ({ channel: message.channel, chatId: message.chatId, content: '', metadata: { ...message.metadata }, event: { kind: 'command_result' as const, command: '/stop', parts: [{ key: 'stop.done', values: {} }], outcome: 'stopped' as const } }));
     const entry: InboxEntry = { options: captured, message, ready: Promise.resolve(), started: false, injected: false, durable: false, rejectedScope: false, duplicate: false, injectable: options.allowInjection === true && !options.ephemeral && message.isUserInput && !message.content.trimStart().startsWith('/') };
     const task = this.#serial(key, controller => { entry.started = true; return entry.duplicate || entry.rejectedScope || entry.injected && entry.durable ? Promise.resolve(null) : this.#turn(message, { ...captured, signal: controller.signal }); }, options.signal, async controller => {
+      entry.signal = controller.signal;
       const inbox = this.#inboxes.get(key) ?? []; inbox.push(entry); this.#inboxes.set(key, inbox);
       entry.ready = (async () => {
         if (options.ephemeral || options.automationHistory !== undefined) return;
@@ -342,7 +343,7 @@ export class AgentLoop {
         for (const entry of snapshot) {
           try { await entry.ready; } catch { continue; } // Its own turn reports failed admission.
           signal.throwIfAborted();
-          if (entry.duplicate || entry.rejectedScope) continue;
+          if (entry.duplicate || entry.rejectedScope || entry.signal?.aborted) continue;
           if (!entry.injectable) break;
           const input = cloneRecoveryInbound(entry.message);
           await referenceNonImageAttachments(input, path => this.#options.context.authorizeRead(path));
@@ -358,8 +359,9 @@ export class AgentLoop {
         signal.throwIfAborted();
         // Conversion owns a finite snapshot. Nothing is removed/marked until
         // the entire conversion succeeds, so failures preserve FIFO ownership.
-        for (const { entry, id } of rows) { entry.injected = true; injectedEntries.set(id, entry); }
-        return rows.map(item => item.row);
+        const live = rows.filter(({ entry }) => !entry.signal?.aborted);
+        for (const { entry, id } of live) { entry.injected = true; injectedEntries.set(id, entry); }
+        return live.map(item => item.row);
       };
       const acceptsResults = !ephemeral && !subagentResult && !options.resume && options.automationHistory === undefined &&
         message.isUserInput && !message.content.trimStart().startsWith('/');
@@ -380,6 +382,7 @@ export class AgentLoop {
       };
       const retry = { ...this.#options.retry, events: runnerEvents }, model = runtime.model instanceof FallbackAgentModel ? runtime.model.withRetry({ ...retry, onFallbackSelected: async (model, signal) => { await runnerEvents.emit({ kind: 'turn_model_updated', model, modelPreset: runtime.modelPreset, fallback: true }, signal); } }) : new RetryingAgentModel(runtime.model, retry);
       const result = await new AgentRunner().run({ initialMessages: transcript, model, modelName: runtime.modelName, tools, maxIterations: this.#options.maxIterations ?? 40, maxToolResultChars: this.#options.maxToolResultChars ?? 65536, maxTokens: runtime.maxTokens, temperature: runtime.temperature, reasoningEffort: runtime.reasoningEffort, contextWindowTokens: runtime.contextWindowTokens, sessionKey: key, providerStateEnabled: runtime.providerStateEnabled, providerState: draft.providerState, events: runnerEvents, onCheckpoint: options.automationHistory === undefined && !subagentResult ? checkpoint : undefined, injectionCallback: async () => [...await inject(), ...pendingResults()], acceptSubagentResults: acceptsResults,
+        canInject: row => typeof row._recovery_followup_id !== 'string' || !injectedEntries.get(row._recovery_followup_id)?.signal?.aborted,
         onInjected: async (accepted, acceptedTranscript, iteration) => {
           const ids = accepted.map(subagentReportId).filter((id): id is string => id !== null);
           if (!ids.length) return;

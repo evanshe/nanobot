@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { AgentLoop, ContextBuilder, MessageBus, RuntimeBusyError, SqliteDriver, openSessionStore, InboundMessage } from '@nanobot/runtime';
+import { AgentLoop, ContextBuilder, MessageBus, RuntimeBusyError, SqliteDriver, openSessionStore, InboundMessage, pendingFollowups } from '@nanobot/runtime';
 import { WorkspaceScope, withWorkspaceScope } from '../src/security/workspace.ts';
 import type { AgentLoopOptions, AgentRuntime, AgentModel, AgentTools, ChatRequest, ChatResponse, ChatToolCall, ConfigObject } from '@nanobot/runtime';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -594,4 +594,91 @@ test('a tool-free child summary leaves an accepted ordinary input for the next t
     assert.equal(stored.messages.filter(row => row.content === 'Please run an ordinary tool').length, 1);
     assert.equal(stored.metadata.pending_user_followups, undefined);
   } finally { release(); await runtime.loop.close(); await runtime.store.close(); }
+}));
+
+test('invalid journal metadata cannot claim or acknowledge another accepted follow-up', async () => isolated(async (directory, agent, builtin) => {
+  const requests: ChatRequest[] = [];
+  const runtime = await create(directory, agent, builtin, { chatStream: async request => { requests.push(request); return frame('Accepted original'); } });
+  const key = 'websocket:strict-followup', chatId = 'strict-followup', id = 'accepted-receipt';
+  try {
+    const original = await runtime.store.state.get(key);
+    await runtime.store.state.queueFollowup(key, new InboundMessage({ channel: 'websocket', chatId,
+      senderId: 'user', content: 'Accepted original input', sessionGeneration: original.generation,
+      metadata: { _recovery_followup_id: id } }));
+    const failures = await Promise.allSettled(['Conflicting copy A', 'Conflicting copy B'].map(content =>
+      runtime.loop.processDirect(content, { channel: 'websocket', chatId, sessionKey: key,
+        metadata: { _recovery_followup_id: id, invalid: 9_007_199_254_740_992 } })));
+    assert.deepEqual(failures.map(result => result.status), ['rejected', 'rejected']);
+    assert.equal(requests.length, 0);
+    const saved = await runtime.store.state.get(key);
+    assert.deepEqual(saved.messages, []);
+    const [pending] = pendingFollowups(saved);
+    assert.equal(pending.content, 'Accepted original input');
+    assert.equal(pending.metadata._recovery_followup_id, id);
+    assert.equal((await runtime.loop.processMessage(pending))?.content, 'Accepted original');
+    assert.equal(requests.length, 1);
+    assert.equal((await runtime.store.state.get(key)).metadata.pending_user_followups, undefined);
+  } finally { await runtime.loop.close(); await runtime.store.close(); }
+}));
+
+for (const replace of ['reset', 'delete'] as const) test(`a restored follow-up cannot cross a session ${replace} and recreation`, async () => isolated(async (directory, agent, builtin) => {
+  let calls = 0;
+  const runtime = await create(directory, agent, builtin, { chatStream: async () => { calls++; return frame('Unexpected model call'); } });
+  const key = 'websocket:stale-followup';
+  try {
+    const old = await runtime.store.state.get(key);
+    await runtime.store.state.queueFollowup(key, new InboundMessage({ channel: 'websocket', chatId: 'stale-followup',
+      senderId: 'user', content: 'Original queued input', sessionGeneration: old.generation }));
+    const [restored] = pendingFollowups(await runtime.store.state.get(key));
+    await runtime.store.state[replace](key);
+    const current = await runtime.store.state.get(key);
+    assert.notEqual(current.generation, old.generation);
+    await assert.rejects(runtime.loop.processMessage(restored), /follow-up belongs to a replaced session/);
+    assert.equal(restored.sessionGeneration, old.generation);
+    const unchanged = await runtime.store.state.get(key);
+    assert.equal(unchanged.generation, current.generation);
+    assert.deepEqual(unchanged.messages, []);
+    assert.equal(unchanged.metadata.pending_user_followups, undefined);
+    assert.equal(calls, 0);
+  } finally { await runtime.loop.close(); await runtime.store.close(); }
+}));
+
+for (const timing of ['before conversion', 'during conversion']) test(`caller cancellation ${timing} prevents a queued follow-up from injecting`, async () => isolated(async (directory, agent, builtin) => {
+  const controller = new AbortController(), requests: ChatRequest[] = [], key = 'websocket:cancel-injection';
+  let start!: () => void, release!: () => void, accept!: () => void, convert!: () => void, finishConversion!: () => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const blockedModel = new Promise<void>(resolve => { release = resolve; });
+  const accepted = new Promise<void>(resolve => { accept = resolve; });
+  const converting = new Promise<void>(resolve => { convert = resolve; });
+  const blockedConversion = new Promise<void>(resolve => { finishConversion = resolve; });
+  const runtime = await create(directory, agent, builtin, { chatStream: async request => {
+    requests.push(request);
+    if (requests.length === 1) { start(); await blockedModel; }
+    return frame('Parent reply');
+  } }, registry(), { runtimeContext: async message => {
+    if (message.content === 'Cancelled follow-up' && timing === 'during conversion') {
+      convert();
+      await blockedConversion;
+    }
+    return [];
+  } });
+  try {
+    const first = runtime.loop.processDirect('Parent user input', { channel: 'websocket', chatId: 'cancel-injection', sessionKey: key });
+    await started;
+    const second = runtime.loop.processDirect('Cancelled follow-up', {
+      channel: 'websocket', chatId: 'cancel-injection', sessionKey: key, signal: controller.signal, allowInjection: true,
+      metadata: { _recovery_followup_id: 'cancelled-injection' }, onInputAdmitted: accept,
+    });
+    const cancelled = assert.rejects(second, { name: 'AbortError' });
+    await accepted;
+    if (timing === 'during conversion') { release(); await converting; }
+    controller.abort();
+    finishConversion();
+    release();
+    await Promise.all([first, cancelled]);
+    assert.equal(requests.length, 1);
+    const session = await runtime.store.state.get(key);
+    assert.deepEqual(session.messages.map(row => row.content), ['Parent user input', 'Parent reply']);
+    assert.deepEqual(pendingFollowups(session).map(input => input.content), ['Cancelled follow-up']);
+  } finally { controller.abort(); finishConversion(); release(); await runtime.loop.close(); await runtime.store.close(); }
 }));

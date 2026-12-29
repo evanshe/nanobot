@@ -33,8 +33,8 @@ function followups(session: Pick<SessionRecord, 'metadata'>): ConfigObject[] {
 }
 export function recordPendingFollowup(session: SessionRecord, message: InboundMessage): string | null {
   if (message.channel !== 'websocket' && !isSessionMessageInput(message)) return null;
-  let metadata: ConfigObject;
-  try { const raw: unknown = JSON.parse(encodeJson(message.metadata)); if (!object(raw)) return null; metadata = raw; } catch { return null; }
+  const metadata: unknown = JSON.parse(encodeJson(message.metadata));
+  if (!object(metadata)) throw new TypeError('Follow-up metadata must be a JSON object');
   const existing = metadata._recovery_followup_id; delete metadata._recovery_followup_id;
   const id = typeof existing === 'string' && existing ? existing : randomUUID().replaceAll('-', '');
   const records = followups(session), saved = records.find(record => record.id === id);
@@ -56,7 +56,9 @@ export function pendingFollowups(session: SessionRecord): InboundMessage[] {
     const time = typeof record.timestamp === 'string' ? new Date(record.timestamp) : new Date(); if (!Number.isFinite(time.getTime())) throw new Error('Invalid persisted follow-up timestamp');
     const isInput = envelope(metadata)?.target_session_key === session.key;
     const message = new InboundMessage({ channel: isInput ? 'system' : 'websocket', inputRole: isInput ? 'user' : null, senderId: sender_id, chatId: chat_id, content, timestamp: time,
-      media: Array.isArray(record.media) ? record.media.filter((value): value is string => typeof value === 'string') : [], metadata: { ...metadata, _recovery_followup_id: id }, sessionKeyOverride: session.key, requireExistingSession: true });
+      media: Array.isArray(record.media) ? record.media.filter((value): value is string => typeof value === 'string') : [],
+      metadata: { ...metadata, _recovery_followup_id: id }, sessionKeyOverride: session.key,
+      sessionGeneration: session.generation, requireExistingSession: true });
     if (typeof record.timestamp === 'string') receivedTimes.set(message, { epoch: time.getTime(), iso: record.timestamp }); messages.push(message);
   }
   return messages;
