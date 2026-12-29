@@ -76,6 +76,11 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
   t.after(() => { server.closeAllConnections(); server.close(); });
   const requests: string[] = [];
   const modelContext = new Map<string, unknown>();
+  function expectModelReplay(prompt: string, earlier: RegExp) {
+    const request = [...modelContext].find(([last]) => last === prompt || last.startsWith(prompt + '\n'));
+    assert.ok(request, `model request did not carry the new input ${prompt}`);
+    assert.match(JSON.stringify(request[1]), earlier);
+  }
   let failVerification = false;
   server.on('request', (request, response) => {
     let body = '';
@@ -511,7 +516,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   await expectAttachment(legacyMediaChat, legacyMediaText);
   await turn(chat, 'TypeScript follow-up');
   assert.match(await thread(chat), /reply to TypeScript follow-up/);
-  assert.match(JSON.stringify(modelContext.get('TypeScript follow-up')), /original Python turn/);
+  expectModelReplay('TypeScript follow-up', /original Python turn/);
   const alias = join(account, 'alternate-config.json');
   await symlink(configPath, alias);
   const sdk = await run(['-c', 'import sys; from nanobot import Nanobot; Nanobot.from_config(sys.argv[1])', alias]).done;
@@ -537,7 +542,7 @@ with sqlite3.connect(sys.argv[1]) as db:
   await expectAttachment(legacyMediaChat, legacyMediaText);
   await turn(chat, 'Python after rollback');
   assert.match(await thread(chat), /reply to Python after rollback/);
-  assert.match(JSON.stringify(modelContext.get('Python after rollback')), /TypeScript follow-up/);
+  expectModelReplay('Python after rollback', /TypeScript follow-up/);
   assert.equal(await readFile(configPath, 'utf8'), config);
   assert.equal(await readFile(memory, 'utf8'), 'legacy memory\n');
   assert.equal(await readFile(attachment, 'utf8'), 'legacy attachment\n');
