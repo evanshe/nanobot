@@ -371,6 +371,17 @@ def _await_receipt(profile: CutoverProfile, job: CutoverJob, *, maintenance: boo
     raise ValueError("The reviewed gateway did not confirm readiness; inspect its saved log and resume the handoff")
 
 
+def _verify_parked(profile: CutoverProfile, job: CutoverJob, parked: ProfileReceipt) -> None:
+    _check_database(profile)
+    if _digest(profile) != job.config_sha256:
+        raise ValueError("The candidate changed the original configuration during startup")
+    if job.history_sha256 is None or _history_digest(profile) != job.history_sha256:
+        raise ValueError("The candidate changed committed session history during protected startup")
+    current = _receipt(profile, job, maintenance=True)
+    if current is None or current.health_identity != parked.health_identity:
+        raise ValueError("The parked candidate changed during startup verification")
+
+
 def _spawn(profile: CutoverProfile, job: CutoverJob, grant: DataStartupGrant) -> None:
     instance, options = profile.instance(job.candidate, job.port)
 
@@ -401,11 +412,7 @@ def _park(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
                                                         config=profile.config, workspace=profile.workspace)
                 _spawn(profile, job, grant)
             parked = _await_receipt(profile, job, maintenance=True)
-        _check_database(profile)
-        if _digest(profile) != job.config_sha256:
-            raise ValueError("The candidate changed the original configuration during startup")
-        if job.phase in ("prepared", "parked") and _history_digest(profile) != job.history_sha256:
-            raise ValueError("The candidate changed committed session history during protected startup")
+        _verify_parked(profile, job, parked)
         return profile.save(job, phase="parked", run_id=parked.run_id)
 
 
@@ -571,6 +578,28 @@ async def _smoke_turn(profile: CutoverProfile, job: CutoverJob) -> None:
     raise ValueError("The candidate closed before finishing the cutover verification turn")
 
 
+def _prepare_replacement(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
+    """Capture the current committed state after a previously activated run stops."""
+    with data_access(profile.roots, updating=True, job_id=job.id):
+        verify_backup(profile.directory(job.id), profile.sources, _request_digest(profile, job))
+        if _digest(profile) != job.config_sha256:
+            raise ValueError("Configuration changed since this runtime handoff was recorded")
+        _check_database(profile)
+        approval = profile.directory(job.id) / "activation.json"
+        try:
+            decision = _read(approval)
+        except FileNotFoundError:
+            decision = {}
+        # A saved phase alone cannot authorize changes to pre-activation data.
+        # Only a published approval for the prior run can explain new writes.
+        instance, _ = profile.instance(job.candidate, job.port)
+        approved = job.run_id is not None and decision == asdict(GatewayHealthIdentity(
+            _profile_id(str(instance.paths.state_path.resolve())), job.run_id, job.version,
+        ))
+        baseline = _history_digest(profile) if approved else job.history_sha256
+        return profile.save(job, phase="prepared", run_id=None, chat_id=None, history_sha256=baseline)
+
+
 def _activate(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
     if job.phase == "verified":
         finish_data_handoff(profile.roots, job_id=job.id)
@@ -580,15 +609,20 @@ def _activate(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
     active = _receipt(profile, job, maintenance=False)
     parked = _receipt(profile, job, maintenance=True)
     if active is None and parked is None:
+        if job.phase == "activating":
+            job = _prepare_replacement(profile, job)
         job = _park(profile, job)
         parked = _await_receipt(profile, job, maintenance=True)
     with data_access(profile.roots, job_id=job.id) as lease:
-        verify_backup(profile.directory(job.id), profile.sources, _request_digest(profile, job))
+        directory = profile.directory(job.id)
+        verify_backup(directory, profile.sources, _request_digest(profile, job))
         if active is None and parked is not None:
+            _verify_parked(profile, job, parked)
             job = profile.save(job, phase="activating", run_id=parked.run_id, chat_id=job.chat_id or str(uuid4()))
-            _write(profile.directory(job.id) / "activation.json", asdict(parked.health_identity))
+            _write(directory / "activation.json", asdict(parked.health_identity))
             active = _await_receipt(profile, job, maintenance=False)
-        if active is None or active.run_id != job.run_id or job.chat_id is None:
+        if (active is None or active.run_id != job.run_id or job.chat_id is None
+                or job.phase != "activating" or _read(directory / "activation.json") != asdict(active.health_identity)):
             raise ValueError("Activation did not confirm the same protected process")
         if not _smoke_complete(profile, job):
             asyncio.run(_smoke_turn(profile, job))

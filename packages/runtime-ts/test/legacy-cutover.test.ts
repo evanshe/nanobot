@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -239,6 +239,34 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
   assert.equal(parked.job.id, pending.job.id);
   assert.equal(parked.job.phase, 'parked');
   assert.equal((await fetch(base + '/health')).status, 503);
+  // Recreate a coordinator interrupted after launch but before recording verification.
+  const jobPath = join(manifest, '..', 'jobs', pending.job.id, 'job.json');
+  await writeFile(jobPath + '.fault', JSON.stringify({ ...parked.job, phase: 'prepared', run_id: null }), { mode: 0o600 });
+  await rename(jobPath + '.fault', jobPath);
+  const workspaceId = (await readFile(join(workspace, '.nanobot', 'workspace-id'), 'utf8')).trim();
+  const database = join(configDir, 'sessions', workspaceId, 'sessions.sqlite3');
+  const sessionKey = 'websocket:' + chat;
+  const metadataMutation = `
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    key = sys.argv[2]
+    if len(sys.argv) == 3:
+        print(db.execute("SELECT metadata FROM sessions WHERE key=?", (key,)).fetchone()[0])
+        db.execute("UPDATE sessions SET metadata=json_set(metadata, '$.corrupt_startup', true) WHERE key=?", (key,))
+    else:
+        db.execute("UPDATE sessions SET metadata=? WHERE key=?", (sys.argv[3], key))
+`;
+  const originalMetadata = (await dispatch(['-c', metadataMutation, database, sessionKey])).trim();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const refused = await run(cutover('resume')).done;
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /changed committed session history/);
+    assert.equal((await inspect()).job.phase, 'prepared');
+    assert.equal((await fetch(base + '/health')).status, 503);
+  }
+  await dispatch(['-c', metadataMutation, database, sessionKey, originalMetadata]);
+  const reverified = JSON.parse(await dispatch(cutover('resume', '--park')));
+  assert.equal(reverified.job.run_id, parked.job.run_id);
   const rolledBack = JSON.parse(await dispatch(cutover('rollback')));
   assert.equal(rolledBack.owner, 'python');
   assert.equal(rolledBack.job.rollback, true);
