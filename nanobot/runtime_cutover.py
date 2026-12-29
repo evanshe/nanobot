@@ -48,6 +48,18 @@ _TOKEN = "NANOBOT_CUTOVER_STARTUP_TOKEN"
 _TIMEOUT = 90
 _SMOKE_PROMPT = "Reply with the single word ready to confirm this runtime handoff."
 _Phase = Literal["reserving", "prepared", "parked", "activating", "verified", "complete"]
+_RetryOutcome = Literal["failed", "cancelled", "not_admitted"]
+
+
+class VerificationAttempt(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    chat_id: str
+    turn_id: str
+    run_id: str
+    candidate: RuntimeEngine
+    outcome: _RetryOutcome
+    history_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class CutoverJob(BaseModel):
@@ -65,6 +77,12 @@ class CutoverJob(BaseModel):
     run_id: str | None = None
     chat_id: str | None = None
     history_sha256: str | None = None
+    verification_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
+    previous_verifications: list[VerificationAttempt] = Field(default_factory=list)
+
+    @property
+    def verification_turn(self) -> str:
+        return f"cutover:{self.verification_id or self.id}"
 
 
 @dataclass(frozen=True)
@@ -281,7 +299,7 @@ def _check_database(profile: CutoverProfile, *, target: RuntimeEngine | None = N
                 validate_session_database_numbers(db)
 
 
-def _history_digest(profile: CutoverProfile) -> str:
+def _history_digest(profile: CutoverProfile, *, excluded_chat: str | None = None) -> str:
     """Compare committed canonical and display data independent of WAL layout."""
     digest = hashlib.sha256()
     with closing(sqlite3.connect(profile.session_database.as_uri() + "?mode=ro",
@@ -289,19 +307,25 @@ def _history_digest(profile: CutoverProfile) -> str:
         db.execute("BEGIN")
         # These are the complete persisted rows of the checked session schema.
         # Replay offsets, history revisions and previews affect protected reads.
-        for statement in (
-            "SELECT * FROM storage_meta ORDER BY key",
-            "SELECT * FROM sessions ORDER BY key",
-            "SELECT * FROM messages ORDER BY session_key, position",
-            "SELECT * FROM checkpoints ORDER BY session_key",
-            "SELECT * FROM pending_inputs ORDER BY session_key, kind, position",
-            "SELECT * FROM history_heads ORDER BY session_key",
-            "SELECT * FROM history_turns ORDER BY session_key, ordinal",
-            "SELECT * FROM history_entries ORDER BY session_key, turn_ordinal, position",
-            "SELECT * FROM session_archives ORDER BY key",
+        for table, order, scope in (
+            ("storage_meta", "key", None),
+            ("sessions", "key", "key"),
+            ("messages", "session_key, position", "session_key"),
+            ("checkpoints", "session_key", "session_key"),
+            ("pending_inputs", "session_key, kind, position", "session_key"),
+            ("history_heads", "session_key", "session_key"),
+            ("history_turns", "session_key, ordinal", "session_key"),
+            ("history_entries", "session_key, turn_ordinal, position", "session_key"),
+            ("session_archives", "key", None),
         ):
+            statement = f"SELECT * FROM {table} ORDER BY {order}"
             digest.update(statement.encode())
-            for row in db.execute(statement):
+            rows = (
+                db.execute(f"SELECT * FROM {table} WHERE {scope}!=? ORDER BY {order}",
+                           (f"websocket:{excluded_chat}",))
+                if scope is not None and excluded_chat is not None else db.execute(statement)
+            )
+            for row in rows:
                 digest.update(json.dumps(row, ensure_ascii=False).encode())
                 digest.update(b"\n")
     return digest.hexdigest()
@@ -541,9 +565,10 @@ def begin_cutover(home: Path, target: RuntimeEngine, port: int, *, rollback: boo
         return _inspect(profile)
 
 
-def _require_smoke_success(profile: CutoverProfile, job: CutoverJob) -> None:
+def _smoke_records(
+    profile: CutoverProfile, job: CutoverJob, *, exact_attempt: bool = False,
+) -> tuple[list[tuple[object, object]], list[tuple[object, object, object, object]]]:
     key = f"websocket:{job.chat_id}"
-    turn_id = f"cutover:{job.id}"
     with closing(sqlite3.connect(profile.session_database.as_uri() + "?mode=ro",
                                  uri=True, timeout=2)) as db:
         db.execute("BEGIN")
@@ -566,13 +591,33 @@ def _require_smoke_success(profile: CutoverProfile, job: CutoverJob) -> None:
                      AND json_extract(input.record, '$.content.text')=?
                  )
                LIMIT 2""",
-            (key, turn_id, _SMOKE_PROMPT),
+            (key, job.verification_turn, _SMOKE_PROMPT),
         ).fetchall()
-    if (not records or records[0][0] != "user" or not isinstance(records[0][1], str)
-            or (records[0][1] != _SMOKE_PROMPT and not records[0][1].startswith(_SMOKE_PROMPT + "\n"))
+        if exact_attempt and terminal:
+            entries = db.execute(
+                "SELECT kind, json_extract(record, '$.turn_id') FROM history_entries "
+                "WHERE session_key=? AND kind IN ('input', 'completion') "
+                "ORDER BY turn_ordinal, position LIMIT 3", (key,),
+            ).fetchall()
+            if entries != [("input", job.verification_turn), ("completion", job.verification_turn)]:
+                raise ValueError("Reverify found ambiguous verification input or terminal evidence")
+    return records, terminal
+
+
+def _accepted_smoke_input(records: list[tuple[object, object]]) -> bool:
+    if not records:
+        return False
+    role, text = records[0]
+    return (role == "user" and isinstance(text, str)
+            and (text == _SMOKE_PROMPT or text.startswith(_SMOKE_PROMPT + "\n")))
+
+
+def _require_smoke_success(profile: CutoverProfile, job: CutoverJob) -> None:
+    records, terminal = _smoke_records(profile, job)
+    if (not _accepted_smoke_input(records)
             or not any(role == "assistant" and isinstance(content, str) and content.strip()
                        for role, content in records[1:])
-            or terminal != [(turn_id, "complete", "completed", None)]):
+            or terminal != [(job.verification_turn, "complete", "completed", None)]):
         raise ValueError("The recorded cutover verification turn lacks durable successful completion; inspect it before retrying")
 
 
@@ -599,7 +644,7 @@ async def _smoke_turn(profile: CutoverProfile, job: CutoverJob) -> None:
         f"ws://127.0.0.1:{websocket.port}{websocket_path}?token={token}",
         proxy=None,
     ) as socket:
-        turn_id = f"cutover:{job.id}"
+        turn_id = job.verification_turn
         await socket.send(json.dumps({
             "type": "message", "chat_id": job.chat_id, "turn_id": turn_id,
             "webui": True, "content": _SMOKE_PROMPT,
@@ -706,7 +751,7 @@ def resume_cutover(home: Path, *, park: bool = False) -> dict[str, Any]:
         return _inspect(profile)
 
 
-def _stop_candidate(profile: CutoverProfile, job: CutoverJob) -> None:
+def _stop_candidate(profile: CutoverProfile, job: CutoverJob, *, exact_run: bool = False) -> None:
     if job.phase in ("reserving", "prepared"):
         # Before the first candidate starts there is no process to stop. A
         # prepared job can have died just after launching, so inspect it too.
@@ -719,10 +764,64 @@ def _stop_candidate(profile: CutoverProfile, job: CutoverJob) -> None:
     participant = _profile_id(str(instance.paths.state_path.resolve()))
     current = next((item for item in inspect_profiles(job.environment) if item.receipt.id == participant), None)
     if (current is None or current.state != "running" or current.receipt.update_job_id != job.id
-            or current.receipt.config != str(profile.config)):
+            or current.receipt.config != str(profile.config)
+            or exact_run and current.receipt.run_id != job.run_id):
         raise ValueError("The running process does not match the cutover job; stop its owner before retrying")
     if not runtime.stop().ok:
         raise ValueError("The cutover candidate did not stop gracefully")
+
+
+def _reverification_evidence(profile: CutoverProfile, job: CutoverJob) -> VerificationAttempt:
+    owner = runtime_owner(profile.roots)
+    if (owner is None or (owner.job_id, owner.active, owner.candidate) != (job.id, job.source, job.candidate)
+            or job.run_id is None or job.chat_id is None or not _published_activation(profile, job)):
+        raise ValueError("Reverify requires the same active cutover reservation and recorded verification")
+    _verify_snapshot(profile, job)
+    if _digest(profile) != job.config_sha256:
+        raise ValueError("Configuration changed since this runtime handoff was recorded")
+    _check_database(profile, target=job.candidate)
+    records, terminal = _smoke_records(profile, job, exact_attempt=True)
+    outcome: _RetryOutcome
+    if not records and not terminal:
+        outcome = "not_admitted"
+    elif (_accepted_smoke_input(records) and all(role == "assistant" for role, _ in records[1:])
+          and terminal in ([(job.verification_turn, "complete", "failed", None)],
+                           [(job.verification_turn, "complete", "cancelled", None)])):
+        outcome = "failed" if terminal[0][2] == "failed" else "cancelled"
+    else:
+        raise ValueError("Reverify requires a settled failed or cancelled verification, or unchanged history after unsent intent")
+    # The verification chat is the only session allowed to change. The
+    # empty-intent path requires the entire database to match the baseline.
+    excluded_chat = None if outcome == "not_admitted" else job.chat_id
+    if _history_digest(profile, excluded_chat=excluded_chat) != job.history_sha256:
+        raise ValueError("Reverify refused changes to committed history outside the settled verification")
+    return VerificationAttempt(
+        chat_id=job.chat_id, turn_id=job.verification_turn, run_id=job.run_id, candidate=job.candidate,
+        outcome=outcome, history_sha256=_history_digest(profile),
+    )
+
+
+def reverify_cutover(home: Path) -> dict[str, Any]:
+    """Approve a fresh verification while retaining the original handoff fence."""
+    profile = CutoverProfile.select(home)
+    with file_access(profile.control / "coordinator.lock", exclusive=True):
+        job = _matching_job(profile)
+        if job.phase != "activating" or job.chat_id is None:
+            raise ValueError("Reverify requires an unfinished handoff with a recorded verification intent")
+        with data_access(profile.roots, job_id=job.id):
+            original = _reverification_evidence(profile, job)
+        _stop_candidate(profile, job, exact_run=True)
+        with data_access(profile.roots, updating=True, job_id=job.id) as lease:
+            lease.validate_reservation()
+            attempt = _reverification_evidence(profile, job)
+            if attempt != original:
+                raise ValueError("Verification evidence changed while the candidate was stopping; inspect the saved handoff")
+            job = profile.save(
+                job, phase="prepared", run_id=None, chat_id=None, history_sha256=attempt.history_sha256,
+                verification_id=str(uuid4()), previous_verifications=[*job.previous_verifications, attempt],
+            )
+        _activate(profile, job)
+        return _inspect(profile)
 
 
 def rollback_cutover(home: Path) -> dict[str, Any]:
@@ -759,7 +858,8 @@ def rollback_cutover(home: Path) -> dict[str, Any]:
                         lease.reserve()
                     lease.stage_runtime_owner(job.source, job.source)
                     job = profile.save(job, candidate=job.source, rollback=True, phase="prepared",
-                                       run_id=None, chat_id=None, history_sha256=_history_digest(profile))
+                                       run_id=None, chat_id=None, verification_id=None,
+                                       history_sha256=_history_digest(profile))
                 _activate(profile, job)
                 return _inspect(profile)
     owner = runtime_owner(profile.roots)

@@ -16,7 +16,7 @@ const snapshotFixture = fileURLToPath(new URL('./legacy-cutover-snapshot.py', im
 
 test('installed Python and TypeScript share a fenced profile and retain new turns after rollback', {
   skip: !installed && 'provide NANOBOT_CUTOVER_PYTHON from a Linux TypeScript wheel',
-  timeout: 480_000,
+  timeout: 600_000,
 }, async t => {
   assert.ok(installed);
   const account = await mkdtemp(join(tmpdir(), 'nanobot-legacy-cutover-'));
@@ -139,7 +139,7 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
     }
     assert.fail('local gateway did not reach its expected state');
   };
-  async function interruptCoordinator(point: 'before' | 'after' | 'smoke') {
+  async function interruptCoordinator(point: 'before' | 'after' | 'smoke' | 'intent') {
     const marker = join(account, 'interrupted-' + point);
     // Stop only the coordinator at the activation write. The public CLI and
     // detached installed gateways perform the rest of the handoff unchanged.
@@ -164,8 +164,13 @@ runtime_cutover._write = boundary
 async def after_smoke(profile, job):
     await smoke(profile, job)
     halt()
+async def before_dispatch(profile, job):
+    assert job.chat_id is not None
+    halt()
 if point == "smoke":
     runtime_cutover._smoke_turn = after_smoke
+if point == "intent":
+    runtime_cutover._smoke_turn = before_dispatch
 sys.argv = ["nanobot", *sys.argv[3:]]
 runpy.run_module("nanobot", run_name="__main__")
 `;
@@ -315,16 +320,19 @@ runpy.run_module("nanobot", run_name="__main__")
   const jobPath = join(manifest, '..', 'jobs', pending.job.id, 'job.json');
   await writeFile(jobPath + '.fault', JSON.stringify({ ...parked.job, phase: 'prepared', run_id: null }), { mode: 0o600 });
   await rename(jobPath + '.fault', jobPath);
-  type VerificationJob = { id: string; chat_id: string; candidate: string };
+  type VerificationJob = { id: string; chat_id: string; candidate: string; verification_id?: string | null };
   const terminalFixture = `
 import json, sqlite3, sys
 from pathlib import Path
 
 database, chat, turn, action = sys.argv[1:5]
 key = "websocket:" + chat
-path = Path(database).as_uri() + ("?mode=ro" if action == "read" else "?mode=rw")
+path = Path(database).as_uri() + ("?mode=ro" if action in ("read", "absent") else "?mode=rw")
 with sqlite3.connect(path, uri=True) as db:
-    if action == "read":
+    if action == "absent":
+        for table, column in (("sessions", "key"), ("messages", "session_key"), ("history_entries", "session_key")):
+            assert not db.execute(f"SELECT 1 FROM {table} WHERE {column}=? LIMIT 1", (key,)).fetchone(), table
+    elif action == "read":
         rows = db.execute(
             "SELECT * FROM history_entries WHERE session_key=? AND kind='completion' "
             "AND json_extract(record, '$.turn_id')=?", (key, turn),
@@ -350,7 +358,7 @@ with sqlite3.connect(path, uri=True) as db:
             db.execute("INSERT INTO history_entries VALUES (?, ?, ?, ?, ?)", row)
 `;
   async function verificationRow(job: VerificationJob, outcome = 'completed') {
-    const turn = 'cutover:' + job.id;
+    const turn = 'cutover:' + (job.verification_id ?? job.id);
     assert.ok(job.chat_id);
     const row = JSON.parse(await dispatch(['-c', terminalFixture, database, job.chat_id, turn, 'read']));
     const record = JSON.parse(row[4]);
@@ -540,6 +548,11 @@ with sqlite3.connect(sys.argv[1]) as db:
   }
   const deniedAfterTerminalFault = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
   assert.match(deniedAfterTerminalFault.stderr, /reserved by an unfinished update/);
+  const alreadySuccessful = await run(cutover('reverify')).done;
+  assert.notEqual(alreadySuccessful.status, 0);
+  assert.match(alreadySuccessful.stderr, /Reverify requires a settled failed or cancelled verification/);
+  assert.deepEqual(await inspect(), interruptedSmoke);
+  assert.equal(requests.length, verificationCalls);
   const ts = JSON.parse(await dispatch(cutover('resume')));
   assert.equal(ts.owner, 'typescript');
   assert.equal(ts.job.phase, 'complete');
@@ -646,4 +659,107 @@ with sqlite3.connect(sys.argv[1]) as db:
   }
   const deniedAfterFailedRollback = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
   assert.match(deniedAfterFailedRollback.stderr, /reserved by an unfinished update/);
+  const reservationPath = join(account, '.nanobot', 'updates', 'data-locks', 'maintenance.json');
+  const failedReservation = await readFile(reservationPath, 'utf8');
+  assert.equal(JSON.parse(failedReservation).job_id, failedReturn.job.id);
+  const failedTerminal = await verificationRow(failedReturn.job, 'failed');
+  const editFailedTerminal = (action: string) => dispatch(['-c', terminalFixture, database, failedReturn.job.chat_id,
+    'cutover:' + failedReturn.job.id, action, JSON.stringify(failedTerminal)]);
+  for (const fault of ['wrong-chat', 'wrong-turn', 'partial-answer', 'incomplete']) {
+    await editFailedTerminal(fault);
+    try {
+      const refused = await run(cutover('reverify')).done;
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /Reverify requires a settled failed or cancelled verification/);
+      assert.equal(await readFile(reservationPath, 'utf8'), failedReservation);
+      assert.deepEqual(await inspect(), failedReturn);
+      assert.equal(requests.length, callsAfterFailedRollback);
+    } finally {
+      await editFailedTerminal('restore');
+    }
+  }
+  const unrelatedPreview = await editHistory('user_preview', 'change');
+  try {
+    const refused = await run(cutover('reverify')).done;
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /changes to committed history outside the settled verification/);
+    assert.equal(await readFile(reservationPath, 'utf8'), failedReservation);
+    assert.deepEqual(await inspect(), failedReturn);
+    assert.equal(requests.length, callsAfterFailedRollback);
+  } finally {
+    await editHistory('user_preview', 'restore', unrelatedPreview);
+  }
+  const failedArchive = join(backupDirectory(failedReturn.job), 'data.zip');
+  const failedArchiveSha = createHash('sha256').update(await readFile(failedArchive)).digest('hex');
+  await rename(failedArchive, failedArchive + '.fixture');
+  try {
+    const refused = await run(cutover('reverify')).done;
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /original cutover snapshot is missing/);
+    assert.equal(await readFile(reservationPath, 'utf8'), failedReservation);
+    assert.deepEqual(await inspect(), failedReturn);
+    assert.equal(requests.length, callsAfterFailedRollback);
+  } finally {
+    await rename(failedArchive + '.fixture', failedArchive);
+  }
+  const recoveredRollback = JSON.parse(await dispatch(cutover('reverify')));
+  assert.equal(recoveredRollback.owner, 'python');
+  assert.equal(recoveredRollback.job.id, failedReturn.job.id);
+  assert.equal(recoveredRollback.job.phase, 'complete');
+  assert.equal(recoveredRollback.job.rollback, true);
+  assert.notEqual(recoveredRollback.job.run_id, failedReturn.job.run_id);
+  assert.notEqual(recoveredRollback.job.chat_id, failedReturn.job.chat_id);
+  assert.notEqual(recoveredRollback.job.verification_id, failedReturn.job.id);
+  assert.equal(requests.length, callsAfterFailedRollback + 1);
+  assert.deepEqual(await verificationRow(failedReturn.job, 'failed'), failedTerminal);
+  await verificationRow(recoveredRollback.job);
+  assert.deepEqual(recoveredRollback.job.previous_verifications.map((item: Record<string, string>) => ({
+    ...item, history_sha256: item.history_sha256.replace(/^[a-f0-9]{64}$/, 'verified'),
+  })), [{ candidate: 'python', run_id: failedReturn.job.run_id, chat_id: failedReturn.job.chat_id,
+    turn_id: 'cutover:' + failedReturn.job.id, outcome: 'failed', history_sha256: 'verified' }]);
+  assert.equal(await readFile(failedReceipt, 'utf8'), receiptBeforeRollback);
+  assert.equal(createHash('sha256').update(await readFile(failedArchive)).digest('hex'), failedArchiveSha);
+  assert.equal(JSON.parse(await readFile(reservationPath, 'utf8')), null);
+  assert.match(await thread(chat), /reply to Python after rollback/);
+  const unnecessary = await run(cutover('reverify')).done;
+  assert.notEqual(unnecessary.status, 0);
+  assert.equal(requests.length, callsAfterFailedRollback + 1);
+  await dispatch(stopPython);
+
+  const beforeIntent = requests.length;
+  const pendingIntent = JSON.parse(await dispatch(cutover('begin', '--target', 'typescript', '--operator-port', String(operator))));
+  const intentBackup = await snapshot(pendingIntent.job, 'original Python turn', 'TypeScript follow-up', 'Python after rollback');
+  const unsent = await interruptCoordinator('intent');
+  assert.equal(unsent.owner, 'python');
+  assert.equal(unsent.job.phase, 'activating');
+  assert.equal(unsent.job.id, pendingIntent.job.id);
+  assert.equal(unsent.job.run_id, pendingIntent.job.run_id);
+  assert.ok(unsent.job.chat_id);
+  assert.equal(requests.length, beforeIntent);
+  const refusedIntent = await run(cutover('resume')).done;
+  assert.notEqual(refusedIntent.status, 0);
+  assert.match(refusedIntent.stderr, /lacks durable successful completion/);
+  assert.deepEqual(await inspect(), unsent);
+  assert.equal(JSON.parse(await readFile(reservationPath, 'utf8')).job_id, unsent.job.id);
+  assert.equal(requests.length, beforeIntent);
+  const recoveredIntent = JSON.parse(await dispatch(cutover('reverify')));
+  assert.equal(recoveredIntent.owner, 'typescript');
+  assert.equal(recoveredIntent.job.id, unsent.job.id);
+  assert.equal(recoveredIntent.job.phase, 'complete');
+  assert.notEqual(recoveredIntent.job.run_id, unsent.job.run_id);
+  assert.notEqual(recoveredIntent.job.chat_id, unsent.job.chat_id);
+  assert.notEqual(recoveredIntent.job.verification_id, unsent.job.id);
+  assert.equal(requests.length, beforeIntent + 1);
+  assert.equal(recoveredIntent.job.previous_verifications[0].chat_id, unsent.job.chat_id);
+  assert.equal(recoveredIntent.job.previous_verifications[0].turn_id, 'cutover:' + unsent.job.id);
+  assert.equal(recoveredIntent.job.previous_verifications[0].run_id, unsent.job.run_id);
+  assert.equal(recoveredIntent.job.previous_verifications[0].outcome, 'not_admitted');
+  await verificationRow(recoveredIntent.job);
+  await dispatch(['-c', terminalFixture, database, unsent.job.chat_id, 'cutover:' + unsent.job.id, 'absent']);
+  const intentArchive = join(backupDirectory(recoveredIntent.job), 'data.zip');
+  assert.equal(createHash('sha256').update(await readFile(intentArchive)).digest('hex'), intentBackup.sha256);
+  assert.equal(JSON.parse(await readFile(reservationPath, 'utf8')), null);
+  assert.match(await thread(chat), /reply to Python after rollback/);
+  assert.match(await thread(chat), /reply to TypeScript follow-up/);
+  await expectAttachment(legacyMediaChat, legacyMediaText);
 });

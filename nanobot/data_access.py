@@ -261,6 +261,12 @@ class DataLease:
         if current is not None and (current.active != active or current.job_id not in (None, self.job_id)):
             raise ValueError("The active runtime owner does not match this handoff")
 
+    def validate_reservation(self) -> None:
+        """Require the original job and scope under the maintenance lease."""
+        current = _reservation(self.reservation_path)
+        if current is None or (current.job_id, current.roots) != (self.job_id, self.roots):
+            raise ValueError("Runtime owner changes require the exact handoff reservation")
+
     def commit_runtime_owner(self, verified: RuntimeEngine) -> None:
         """Publish a verified runtime while the coordinator still holds its reservation."""
         if self.exclusive or self.job_id is None:
@@ -276,9 +282,7 @@ class DataLease:
         return current, others
 
     def _save_runtime_owner(self, active: RuntimeEngine, candidate: RuntimeEngine | None = None) -> None:
-        reservation = _reservation(self.reservation_path)
-        if reservation is None or (reservation.job_id, reservation.roots) != (self.job_id, self.roots):
-            raise ValueError("Runtime owner changes require the exact handoff reservation")
+        self.validate_reservation()
         path = self.reservation_path.with_name("runtime-owners.json")
         current, others = self._runtime_scope()
         if candidate is None:

@@ -64,7 +64,7 @@ def create_gateway_app(
 
     @gateway_app.command("cutover")
     def cutover(  # pyright: ignore[reportUnusedFunction]
-        action: Literal["inspect", "begin", "resume", "rollback"] = typer.Argument(...),
+        action: Literal["inspect", "begin", "resume", "rollback", "reverify"] = typer.Argument(...),
         profile_home: Path = typer.Option(..., "--profile-home", help="Dedicated, canonical profile home"),
         target: Literal["python", "typescript"] | None = typer.Option(None, "--target"),
         operator_port: int | None = typer.Option(None, "--operator-port", min=1, max=65535),
@@ -75,6 +75,7 @@ def create_gateway_app(
             begin_cutover,
             inspect_cutover,
             resume_cutover,
+            reverify_cutover,
             rollback_cutover,
         )
 
@@ -91,6 +92,8 @@ def create_gateway_app(
                 result = resume_cutover(profile_home, park=park)
             elif action == "rollback":
                 result = rollback_cutover(profile_home)
+            elif action == "reverify":
+                result = reverify_cutover(profile_home)
             else:
                 result = inspect_cutover(profile_home)
         except (ValueError, OSError) as exc:
