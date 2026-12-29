@@ -15,6 +15,10 @@ Implement in this order **0 → 1 → 2A → 2B → 3 → 4 → 5 → 6**. Batch
 | 5 | Gateway identity and HTTP reads → WebSocket turns, mutations and media → installed WebUI and TUI pilot |
 | 6 | Provider and background feature parity → channels, SDK and plugins → ownership handoff and rollback → installed release checks |
 
+## Continuation
+
+The [Stage 7–10 roadmap](./typescript-runtime-roadmap.md) records the planned follow-up batches and their authorization and acceptance gates. Python remains the default.
+
 ## Batch 0 · Establish the behavioral baseline
 
 - Capture representative config, HTTP, WebSocket, and runtime-event inputs and outputs using synthetic data. Reuse [shared client event fixtures](../packages/client-events/fixtures.json) where they cover the case. Add deterministic model responses, tool results and usable database samples for the later batches.
