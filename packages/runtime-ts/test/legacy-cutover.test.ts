@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -123,6 +123,39 @@ test('installed Python and TypeScript share a fenced profile and retain new turn
     }
     assert.fail('local gateway did not reach its expected state');
   };
+  async function killActivationCoordinator(point: 'before' | 'after') {
+    const marker = join(account, 'interrupted-' + point);
+    // Stop only the coordinator at the activation write. The public CLI and
+    // detached installed gateways perform the rest of the handoff unchanged.
+    const interrupt = `
+import os, runpy, signal, sys
+from pathlib import Path
+from nanobot import runtime_cutover
+
+point, marker = sys.argv[1:3]
+write = runtime_cutover._write
+def halt():
+    Path(marker).touch()
+    os.kill(os.getpid(), signal.SIGSTOP)
+def boundary(path, value):
+    if path.name == "activation.json" and point == "before":
+        halt()
+    write(path, value)
+    if path.name == "activation.json" and point == "after":
+        halt()
+runtime_cutover._write = boundary
+sys.argv = ["nanobot", *sys.argv[3:]]
+runpy.run_module("nanobot", run_name="__main__")
+`;
+    const coordinator = run(['-c', interrupt, point, marker, ...cutover('resume').slice(cli.length)]);
+    await timeout(async () => {
+      if (coordinator.child.exitCode !== null) assert.fail((await coordinator.done).stderr || 'coordinator exited before its checkpoint');
+      return access(marker).then(() => true, () => undefined);
+    });
+    assert.equal(coordinator.child.kill('SIGKILL'), true);
+    assert.equal((await coordinator.done).signal, 'SIGKILL');
+    return inspect();
+  }
   async function active() {
     await timeout(async () => {
       try {
@@ -303,10 +336,50 @@ with sqlite3.connect(sys.argv[1]) as db:
   await expectAttachment(legacyMediaChat, legacyMediaText);
   await dispatch(stopPython);
 
-  await dispatch(cutover('begin', '--target', 'typescript', '--operator-port', String(operator)));
+  const forward = JSON.parse(await dispatch(cutover('begin', '--target', 'typescript', '--operator-port', String(operator))));
+  const activation = join(manifest, '..', 'jobs', forward.job.id, 'activation.json');
+  const callsBeforeActivation = requests.length;
+  const beforePublication = await killActivationCoordinator('before');
+  assert.equal(beforePublication.owner, 'python');
+  assert.equal(beforePublication.job.phase, 'activating');
+  assert.equal(beforePublication.job.run_id, forward.job.run_id);
+  await assert.rejects(access(activation), { code: 'ENOENT' });
+  const reparking = JSON.parse(await dispatch(cutover('resume', '--park')));
+  assert.equal(reparking.owner, 'python');
+  assert.equal(reparking.job.phase, 'parked');
+  assert.equal(reparking.job.run_id, forward.job.run_id);
+  assert.equal((await fetch(base + '/health')).status, 503);
+  await dispatch(stopTS);
+  const replacement = JSON.parse(await dispatch(cutover('resume', '--park')));
+  assert.equal(replacement.owner, 'python');
+  assert.equal(replacement.job.id, forward.job.id);
+  assert.equal(replacement.job.phase, 'parked');
+  assert.notEqual(replacement.job.run_id, forward.job.run_id);
+  assert.equal((await fetch(base + '/health')).status, 503);
+  await assert.rejects(access(activation), { code: 'ENOENT' });
+  assert.equal(requests.length, callsBeforeActivation);
+
+  const afterPublication = await killActivationCoordinator('after');
+  assert.equal(afterPublication.owner, 'python');
+  assert.equal(afterPublication.job.phase, 'activating');
+  assert.equal(afterPublication.job.run_id, replacement.job.run_id);
+  assert.equal(JSON.parse(await readFile(activation, 'utf8')).run_id, replacement.job.run_id);
+  await active();
+  for (const stopCandidate of [false, true]) {
+    if (stopCandidate) await dispatch(stopTS);
+    const refused = await run(cutover('resume', '--park')).done;
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /Activation has already been approved/);
+    assert.deepEqual(await inspect(), afterPublication);
+    assert.equal(requests.length, callsBeforeActivation);
+  }
+  const deniedAfterPublication = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
+  assert.match(deniedAfterPublication.stderr, /reserved by an unfinished update/);
+
   const ts = JSON.parse(await dispatch(cutover('resume')));
   assert.equal(ts.owner, 'typescript');
   assert.equal(ts.job.phase, 'complete');
+  assert.notEqual(ts.job.run_id, replacement.job.run_id);
   assert.deepEqual((await bootstrap()).terminal.webui.capabilities, ['webui.runtime-cutover.v1']);
   assert.equal((await fetch(base + '/api/attachments', { method: 'POST' })).status, 501);
   assert.match(await thread(chat), /reply to original Python turn/);

@@ -661,7 +661,10 @@ def resume_cutover(home: Path, *, park: bool = False) -> dict[str, Any]:
     with file_access(profile.control / "coordinator.lock", exclusive=True):
         job = _matching_job(profile)
         if job.phase != "complete":
-            if park and job.phase in ("reserving", "prepared", "parked"):
+            if park:
+                if (job.phase == "verified" or _published_activation(profile, job)
+                        or (job.phase == "activating" and _receipt(profile, job, maintenance=False) is not None)):
+                    raise ValueError("Activation has already been approved; inspect the job or resume without --park")
                 _park(profile, job)
             else:
                 _activate(profile, job)
