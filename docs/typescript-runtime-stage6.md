@@ -287,7 +287,7 @@ nanobot gateway cutover resume --profile-home /absolute/private-instance
 nanobot gateway cutover rollback --profile-home /absolute/private-instance
 ```
 
-`begin` captures the named profile stores, including SQLite WAL sidecars, then starts a candidate with task intake closed. Inspection reports the recorded owner, job, candidate and phase. A coordinator interruption leaves the same job and its reservation available to `resume`. Activation checks the same process, sends one verification turn to the configured provider and checks that it is committed before publishing the new owner. The verified turn appears in the shared chat history. An interrupted verification checks its saved chat before starting another turn.
+`begin` captures the named profile stores, including SQLite WAL sidecars, then starts a candidate with task intake closed. Inspection reports the recorded owner, job, candidate and phase. A coordinator interruption leaves the same job and its reservation available to `resume`. Activation checks the same process, sends a verification turn to the configured provider and checks for its input and a stored assistant reply before publishing the new owner. An interrupted verification checks its saved chat before starting another turn.
 
 An in-flight rollback restarts the original engine under the same reservation after checking the live profile. To roll back after a completed handoff, first drain and stop TypeScript with the exact manifest shown by inspection, then run `rollback`. This creates a reverse job and archives the current stores, including writes made during TypeScript ownership. The original data directories are reused in both directions. The retained archive represents the state at its own handoff and is independent of the live reverse handoff.
 
@@ -304,6 +304,12 @@ cd packages/runtime-ts
 NANOBOT_CUTOVER_PYTHON=/absolute/installed-venv/bin/python node --test test/legacy-cutover.test.ts
 ```
 
+### 6.9 second review follow-ups
+
+- **P1** Before activation, `resume` refuses committed history that differs from the saved baseline. An immediate `rollback` can adopt that changed history as the baseline for the original runtime. Keep the writer fenced, compare the live stores with the original snapshot, and resolve any unauthorized changes before invoking `rollback`. [Parked verification and rollback](../nanobot/runtime_cutover.py#L381)
+- **P1** Use `resume --park` only while inspection reports `reserving`, `prepared` or `parked`. Once the recorded phase is `activating`, `resume --park` can release task intake, run the provider check and commit the owner, including after an interruption before activation approval was published or after starting a replacement process. Treat a resume in that phase as permission to continue activation. [Activation and resume dispatch](../nanobot/runtime_cutover.py#L619)
+- **P2** The verification accepts `turn_end` without checking its outcome. On retry, a stored assistant message can satisfy the check without a successful terminal record. For acceptance evidence, confirm the terminal success outcome for the saved `chat_id` and the verification `turn_id` before treating the turn as passed. [Verification turn and retry](../nanobot/runtime_cutover.py#L532)
+
 ### Default runtime decision
 
-Python remains the default. The shared profile exercises a restricted compatibility surface. Full persisted-format rollback, installed service and updater behavior on the release matrix, and outstanding 6.8 native macOS verification are required before default cutover can be considered.
+Python remains the default. The shared profile exercises a restricted compatibility surface. The open review findings, full persisted-format rollback, installed service and updater behavior on the release matrix, and outstanding 6.8 native macOS verification are required before default cutover can be considered.
