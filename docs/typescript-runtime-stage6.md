@@ -328,6 +328,8 @@ This evidence qualifies the documented private Linux x64 layout, persistent text
 
 The second 7.2 review retained two findings. A failed rollback verification or an interruption after saving dispatch intent but before sending the turn can leave a fenced job without a supported CLI action to repair or explicitly reverify it. Keep the reservation and diagnostics for recovery. Snapshot refusal was exercised before verification. Review identified a possible gap if an archive disappears while verification is pending and the successful turn then returns. Commit-time verification and an installed fault test remain due. [Issues TS-697 and TS-698](./typescript-runtime-issues.md#stage-6--native-distribution-and-shared-profile-handoff)
 
+Stage 7.3 subsequently verified explicit re-verification with the original reservation and snapshot held. [Installed 7.3 evidence](./typescript-runtime-stage7.md#installed-linux-x64-handoff-and-verification-recovery)
+
 ### Default runtime decision
 
 Python remains the default. Wider persisted-format rollback, installed service and updater behavior on the release matrix, and outstanding 6.8 native macOS verification are required before default cutover can be considered. [Roadmap release gates](./typescript-runtime-roadmap.md#evidence-and-release-gates)

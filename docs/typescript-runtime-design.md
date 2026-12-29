@@ -58,6 +58,8 @@ Keep the Python SDK and its in-process hooks available. For the first default sw
 
 ## Pilot, cutover and rollback
 
+The restricted Linux shared-profile operator can explicitly reverify a saved failed, cancelled or undispatched verification. Recovery retains the original reservation and snapshot and records the earlier attempt before preparing a fresh verification identity. [Installed 7.3 evidence](./typescript-runtime-stage7.md#installed-linux-x64-handoff-and-verification-recovery)
+
 Use a separate instance profile and a consistent copy of its data for the opt-in pilot. Resolve and verify the pilot's config, state, and workspace paths so writable roots are disjoint from the source instance. Keep schedules, local triggers and external delivery disabled on copied data unless the pilot explicitly uses isolated destinations. [Profile store inventory](../nanobot/data_access.py)
 
 Enforce a single writer for migrated profiles across Python and TypeScript. Use a durable handoff reservation and an exclusive runtime claim that both engines honor for the same canonical store roots, including roots that overlap through aliases or parent and child paths. Verify both gateways, automatic and service launches, and write-capable CLI and SDK entry points against that ownership before they open writable stores. Existing shared runtime leases coordinate maintenance and provide the starting point for this design. Keep any entry point that cannot honor the claim on disjoint data roots. [Data leases](../nanobot/data_access.py) · [Profile ownership tests](../tests/test_update_profiles.py)
