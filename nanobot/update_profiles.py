@@ -227,7 +227,7 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
             raise ValueError("The supplied data lease does not own this copied profile")
         profile_access = nullcontext()
     elif options.pilot_profile is not None:
-        profile_access = data_access(receipt.data_paths, grant=grant)
+        profile_access = data_access(receipt.data_paths, grant=grant, runtime="typescript")
     else:
         profile_access = profile_data_access(home=Path(receipt.home), data_dir=Path(receipt.data_dir),
                                              config=Path(receipt.config), workspace=Path(receipt.workspace), grant=grant)

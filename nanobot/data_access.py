@@ -17,7 +17,7 @@ from collections.abc import Generator, Iterable
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from uuid import UUID
 
 from nanobot.installation_lock import FileLease, InstallationBusyError, file_access
@@ -33,6 +33,7 @@ _WORKSPACE_STORES = (
     "AGENTS.md", "TOOLS.md", "SOUL.md", "USER.md", "HEARTBEAT.md",
 )
 _MAX_RESERVATION_BYTES = 16 * 1024 * 1024
+RuntimeEngine = Literal["python", "typescript"]
 
 
 def _stored_roots(raw: object) -> tuple[str, ...]:
@@ -50,6 +51,83 @@ def _stored_roots(raw: object) -> tuple[str, ...]:
 def _covered(requested: tuple[str, ...], reserved: tuple[str, ...]) -> bool:
     allowed = set(map(Path, reserved))
     return all(any(parent in allowed for parent in (path, *path.parents)) for path in map(Path, requested))
+
+
+def _overlaps(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
+    left_paths, right_paths = set(map(Path, left)), set(map(Path, right))
+    return bool(left_paths.intersection(right_paths)) or any(
+        parent in right_paths for path in left_paths for parent in path.parents
+    ) or any(parent in left_paths for path in right_paths for parent in path.parents)
+
+
+def _engine(value: object) -> RuntimeEngine:
+    if value == "python":
+        return "python"
+    if value == "typescript":
+        return "typescript"
+    raise ValueError("Invalid profile runtime owner")
+
+
+@dataclass(frozen=True)
+class RuntimeOwner:
+    roots: tuple[str, ...]
+    active: RuntimeEngine
+    candidate: RuntimeEngine | None = None
+    job_id: str | None = None
+
+    @property
+    def claim_name(self) -> str:
+        digest = hashlib.sha256(os.fsencode("\0".join(self.roots))).hexdigest()
+        return f"runtime-owner-{digest}.lock"
+
+
+def _runtime_owners(path: Path) -> list[RuntimeOwner]:
+    if path.is_symlink():
+        raise ValueError("Invalid profile runtime registry")
+    try:
+        encoded = read_atomic_bytes(path, max_bytes=_MAX_RESERVATION_BYTES + 1)
+    except FileNotFoundError:
+        return []
+    if len(encoded) > _MAX_RESERVATION_BYTES:
+        raise ValueError("Profile runtime registry is too large")
+    raw: object = json.loads(encoded)
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid profile runtime registry")
+    registry = cast(dict[str, object], raw)
+    records = registry.get("profiles")
+    if registry.get("schema_version") != 1 or not isinstance(records, list):
+        raise ValueError("Invalid profile runtime registry")
+    values_list = cast(list[object], records)
+    if len(values_list) > 1024:
+        raise ValueError("Invalid profile runtime registry")
+    owners: list[RuntimeOwner] = []
+    for record in values_list:
+        if not isinstance(record, dict):
+            raise ValueError("Invalid profile runtime owner")
+        values = cast(dict[str, object], record)
+        roots = _stored_roots(values.get("roots"))
+        if tuple(sorted(set(roots))) != roots or any(_overlaps(roots, item.roots) for item in owners):
+            raise ValueError("Profile runtime registry contains overlapping or invalid roots")
+        active = _engine(values.get("active"))
+        target, job = values.get("candidate"), values.get("job_id")
+        if target is None and job is None:
+            owners.append(RuntimeOwner(roots, active))
+            continue
+        if not isinstance(job, str) or str(UUID(job)) != job:
+            raise ValueError("Invalid profile runtime handoff")
+        owners.append(RuntimeOwner(roots, active, _engine(target), job))
+    return owners
+
+
+def runtime_owner(paths: Iterable[str | Path]) -> RuntimeOwner | None:
+    """Inspect a single exact profile without opening or claiming its data."""
+    roots = _canonical_roots(paths)
+    return next((item for item in _runtime_owners(_lock_directory() / "runtime-owners.json")
+                 if item.roots == roots), None)
+
+
+def _lock_directory() -> Path:
+    return Path.home() / ".nanobot" / "updates" / "data-locks"
 
 
 @dataclass(frozen=True)
@@ -168,6 +246,54 @@ class DataLease:
         # Starting another package mutation revokes every old startup grant.
         _Reservation(self.job_id, self.roots).save(self.reservation_path)
 
+    def stage_runtime_owner(self, active: RuntimeEngine, candidate: RuntimeEngine) -> None:
+        """Enroll a stopped profile and restrict initialization to the handoff job."""
+        if not self.exclusive or self.job_id is None:
+            raise ValueError("Staging a runtime owner requires an exclusive data reservation")
+        self._save_runtime_owner(active, candidate)
+
+    def commit_runtime_owner(self, verified: RuntimeEngine) -> None:
+        """Publish a verified runtime while the coordinator still holds its reservation."""
+        if self.exclusive or self.job_id is None:
+            raise ValueError("Committing a runtime owner requires a shared maintenance handoff")
+        self._save_runtime_owner(verified)
+
+    def _save_runtime_owner(self, active: RuntimeEngine, candidate: RuntimeEngine | None = None) -> None:
+        reservation = _reservation(self.reservation_path)
+        if reservation is None or (reservation.job_id, reservation.roots) != (self.job_id, self.roots):
+            raise ValueError("Runtime owner changes require the exact handoff reservation")
+        path = self.reservation_path.with_name("runtime-owners.json")
+        owners = _runtime_owners(path)
+        current = next((item for item in owners if item.roots == self.roots), None)
+        others = [item for item in owners if item != current]
+        if any(_overlaps(self.roots, item.roots) for item in others):
+            raise ValueError("The selected stores overlap a different managed runtime profile")
+        if candidate is None:
+            if current is None or (current.candidate != active and current.active != active) or (
+                current.job_id is not None and current.job_id != self.job_id
+            ):
+                raise ValueError("The verified runtime does not match this handoff")
+            if current.job_id is not None:
+                # The coordinator must only commit after a candidate (or the original
+                # runtime on rollback) has the independent exclusive process claim.
+                try:
+                    with file_access(path.parent / current.claim_name, exclusive=True):
+                        raise ValueError("The verified runtime no longer holds its exclusive claim")
+                except BlockingIOError:
+                    pass
+        elif current is not None and (current.active != active or current.job_id not in (None, self.job_id)):
+            raise ValueError("The active runtime owner does not match this handoff")
+        owners = [*others, RuntimeOwner(self.roots, active, candidate, self.job_id if candidate else None)]
+        encoded = json.dumps({
+            "schema_version": 1,
+            "profiles": [{"roots": item.roots, "active": item.active, "candidate": item.candidate,
+                          "job_id": item.job_id} for item in sorted(owners, key=lambda item: item.roots)],
+        })
+        if len(owners) > 1024 or len(encoded.encode("utf-8")) + 1 > _MAX_RESERVATION_BYTES:
+            raise ValueError("Profile runtime registry is too large")
+        atomic_write_lines(path, [encoded])
+        path.chmod(0o600)
+
     def grant_startup(self, participant: str, paths: Iterable[str | Path]) -> DataStartupGrant:
         """Authorize one runtime during a shared, job-owned post-install handoff.
 
@@ -203,6 +329,10 @@ class DataLease:
             return
         if (current.job_id, current.roots) != (self.job_id, self.roots):
             raise ValueError("Data maintenance belongs to a different job or scope")
+        if any(owner.job_id == self.job_id for owner in _runtime_owners(
+            self.reservation_path.with_name("runtime-owners.json")
+        )):
+            raise ValueError("The runtime handoff must commit an owner before releasing its reservation")
         # Atomic replacement also flushes the directory; a crash cannot lose an
         # unsynced unlink and resurrect an apparently cleared reservation.
         atomic_write_lines(self.reservation_path, ["null"])
@@ -265,7 +395,7 @@ def profile_data_access(*, home: Path, data_dir: Path, config: Path, workspace: 
     delivery = (data_dir / "delivery").absolute()
     legacy = tuple(path for path in paths if path != delivery)
     if grant is not None:
-        pending = _reservation(Path.home() / ".nanobot/updates/data-locks/maintenance.json")
+        pending = _reservation(_lock_directory() / "maintenance.json")
         if (pending is not None and pending.job_id == grant.job_id
                 and pending.grants.get(grant.participant) == (grant.digest, _canonical_roots(legacy))):
             with data_access(legacy, grant=grant), data_access((delivery,)):
@@ -286,7 +416,7 @@ def finish_data_handoff(paths: Iterable[str | Path], *, job_id: str) -> None:
     roots = _canonical_roots(paths)
     if not roots or str(UUID(job_id)) != job_id:
         raise ValueError("Data handoff completion requires its original identity and scope")
-    directory = Path.home() / ".nanobot" / "updates" / "data-locks"
+    directory = _lock_directory()
     with file_access(directory / "maintenance.lock", exclusive=True):
         DataLease(roots, directory / "maintenance.json", job_id, False).release_reservation()
 
@@ -297,7 +427,7 @@ def require_no_pending_data_update() -> None:
     This is an early check, not a maintenance grant. The worker must still obtain
     exclusive installation/data leases and validate the reservation after shutdown.
     """
-    directory = Path.home() / ".nanobot" / "updates" / "data-locks"
+    directory = _lock_directory()
     try:
         with file_access(directory / "maintenance.lock", exclusive=True):
             if _reservation(directory / "maintenance.json") is not None:
@@ -308,7 +438,8 @@ def require_no_pending_data_update() -> None:
 
 @contextmanager
 def data_access(paths: Iterable[str | Path], *, updating: bool = False,
-                job_id: str | None = None, grant: DataStartupGrant | None = None) -> Generator[DataLease]:
+                job_id: str | None = None, grant: DataStartupGrant | None = None,
+                runtime: RuntimeEngine = "python") -> Generator[DataLease]:
     """Refuse overlapping live writers/maintenance without waiting or killing them.
 
     Writers claim roots in one namespace and ancestors in the other; maintenance
@@ -324,6 +455,9 @@ def data_access(paths: Iterable[str | Path], *, updating: bool = False,
     each granted child holds its own shared data and exclusive participant leases.
     Only the owner releases the reservation after runtime verification; context
     exit never clears it. A grant permits data initialization, not normal work.
+
+    Enrolled profiles also have one exclusive runtime claim per overlapping
+    profile. Unenrolled writers keep their existing shared-runtime behavior.
     """
     canonical = _canonical_roots(paths)
     roots = set(map(Path, canonical))
@@ -342,7 +476,7 @@ def data_access(paths: Iterable[str | Path], *, updating: bool = False,
                 # Conservatively merge case aliases, including on macOS volumes
                 # where normcase alone does not normalize path identity.
                 leases.add((namespace, str(item).casefold()))
-    directory = Path.home() / ".nanobot" / "updates" / "data-locks"
+    directory = _lock_directory()
     with ExitStack() as stack:
         held: list[FileLease] = []
         try:
@@ -373,9 +507,21 @@ def data_access(paths: Iterable[str | Path], *, updating: bool = False,
                 if grant.job_id != owner or pending.grants.get(grant.participant) != (grant.digest, canonical):
                     raise InstallationBusyError("Startup grant does not match this participant's reserved data scope")
             else:
-                requested = set(map(Path, canonical))
-                ancestors = {parent for root in requested for parent in (root, *root.parents)}
-                if any(root in ancestors or any(parent in requested for parent in root.parents)
-                       for root in map(Path, reserved)):
+                if _overlaps(canonical, reserved):
                     raise InstallationBusyError("Nanobot data is reserved by an unfinished update; check its saved job before restarting")
+        if not updating and job_id is None:
+            for owner in _runtime_owners(directory / "runtime-owners.json"):
+                if not _overlaps(canonical, owner.roots):
+                    continue
+                expected = owner.active
+                if owner.job_id is not None:
+                    if grant is None or grant.job_id != owner.job_id or canonical != owner.roots or owner.candidate is None:
+                        raise InstallationBusyError("Runtime ownership handoff is unfinished; resume its saved job")
+                    expected = owner.candidate
+                if runtime != expected:
+                    raise InstallationBusyError(f"The selected stores are owned by the {expected} runtime")
+                try:
+                    held.append(stack.enter_context(file_access(directory / owner.claim_name, exclusive=True)))
+                except BlockingIOError as exc:
+                    raise InstallationBusyError("A runtime still holds the exclusive claim for these stores") from exc
         yield DataLease(canonical, path, job_id, updating, tuple(held))

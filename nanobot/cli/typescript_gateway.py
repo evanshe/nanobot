@@ -168,7 +168,7 @@ def _wheel_launch(bundle: TypeScriptPackage, *, health: ProfileReceipt | None = 
 
 def queue_packaged_trigger(profile: TypeScriptProfile, trigger_id: str, content: str) -> None:
     profile.check_python_tools()
-    with installation_access(), data_access(typescript_profile_data_paths(profile.path)):
+    with installation_access(), data_access(typescript_profile_data_paths(profile.path), runtime="typescript"):
         bundle = TypeScriptPackage.installed()
         executable = bundle.materialize_node(profile.path.parent / "run/typescript-bin")
         launch = _wheel_launch(bundle)
@@ -362,7 +362,8 @@ def run_packaged_gateway(
                 pass
         with (
             owner_scope as owner,
-            data_access(typescript_profile_data_paths(profile.path), grant=startup.grant if startup else None) as data,
+            data_access(typescript_profile_data_paths(profile.path), grant=startup.grant if startup else None,
+                        runtime="typescript") as data,
             runtime.foreground_instance(options),
             record_gateway_profile(
                 instance, runtime, data_dir=instance.config_path.parent, workspace=profile.path.parent / "workspace",

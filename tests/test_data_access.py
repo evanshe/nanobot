@@ -12,6 +12,7 @@ from nanobot.data_access import (
     data_access,
     profile_data_access,
     profile_data_paths,
+    runtime_owner,
 )
 from nanobot.installation_lock import InstallationBusyError
 
@@ -20,7 +21,8 @@ import json, os, sys
 from nanobot.data_access import DataStartupGrant, data_access
 sys.prefix = sys.argv[1]
 grant = DataStartupGrant(**json.loads(os.environ['TEST_DATA_GRANT'])) if 'TEST_DATA_GRANT' in os.environ else None
-with data_access(sys.argv[4:], updating=sys.argv[2] == 'update', job_id=sys.argv[3] or None, grant=grant) as lease:
+with data_access(sys.argv[4:], updating=sys.argv[2] == 'update', job_id=sys.argv[3] or None, grant=grant,
+                 runtime=os.environ['TEST_DATA_RUNTIME']) as lease:
     if sys.argv[3] and sys.argv[2] == 'update':
         lease.reserve()
     print('ready', flush=True)
@@ -38,8 +40,9 @@ def private_home(tmp_path, monkeypatch):
 
 
 @contextmanager
-def process_access(environment, paths, *, updating=False, job_id=None, grant=None):
+def process_access(environment, paths, *, updating=False, job_id=None, grant=None, runtime="python"):
     env = os.environ.copy()
+    env["TEST_DATA_RUNTIME"] = runtime
     if grant is not None:
         env["TEST_DATA_GRANT"] = json.dumps({"job_id": grant.job_id, "participant": grant.participant, "token": grant.token})
     process = subprocess.Popen(
@@ -79,6 +82,44 @@ def test_shared_data_blocks_update_across_installations_until_last_writer_exits(
                     pytest.fail("The other installation's writer was ignored")
         with data_access([store], updating=True):
             pass
+
+
+def test_managed_owner_survives_coordinator_exit_and_excludes_overlapping_processes(private_home, tmp_path):
+    store = tmp_path / "sessions"
+    store.mkdir()
+    job_id = str(uuid4())
+    participant = "1" * 64
+    with data_access([store], updating=True, job_id=job_id) as lease:
+        lease.reserve()
+        lease.stage_runtime_owner("python", "typescript")
+        with pytest.raises(ValueError, match="must commit an owner"):
+            lease.release_reservation()
+
+    assert runtime_owner([store]).job_id == job_id
+    with pytest.raises(InstallationBusyError, match="reserved"):
+        with data_access([store / "chat.jsonl"]):
+            pytest.fail("A writer entered the reserved profile")
+    with data_access([store], job_id=job_id) as lease:
+        grant = lease.grant_startup(participant, [store])
+        with pytest.raises(InstallationBusyError, match="owned by the typescript"):
+            with data_access([store], grant=grant):
+                pytest.fail("The source engine entered with the candidate's grant")
+        with process_access(tmp_path / "other environment", [store], grant=grant, runtime="typescript"):
+            lease.commit_runtime_owner("typescript")
+            lease.release_reservation()
+            for overlap in (store, store / "chat.jsonl", store.parent):
+                with pytest.raises(InstallationBusyError, match="exclusive claim"):
+                    with data_access([overlap], runtime="typescript"):
+                        pytest.fail("A second writer entered an overlapping scope")
+            with data_access([tmp_path / "separate"]):
+                pass
+
+    assert runtime_owner([store]).active == "typescript"
+    with pytest.raises(InstallationBusyError, match="owned by the typescript"):
+        with data_access([store]):
+            pytest.fail("The original engine entered a committed TypeScript profile")
+    with data_access([store], runtime="typescript"):
+        pass
 
 
 @pytest.mark.parametrize("held_parent", [False, True])
