@@ -65,6 +65,7 @@ def _metadata(path: Path) -> Mapping[str, object]:
 @dataclass(frozen=True)
 class TypeScriptProfile:
     path: Path
+    shared_home: Path | None = None
 
     @classmethod
     def open(cls, path: Path) -> TypeScriptProfile:
@@ -72,10 +73,12 @@ class TypeScriptProfile:
             raise RuntimeOwnershipError("Select an explicit canonical TypeScript pilot.json")
         require_windows_local_storage(path)
         _private(path.parent, directory=True)
+        raw = _metadata(path)
+        if raw.get("provenance") == "shared-cutover":
+            return cls._open_shared(path, raw)
         dirs = tuple(path.parent / leaf for leaf in ("config", "state", "workspace"))
         marker_path = path.parent / "config/.typescript-pilot.json"
         check_windows_pilot_acl((path.parent, path, *dirs, marker_path, path.parent / "config/config.json"))
-        raw = _metadata(path)
         if raw.get("schema_version") != 1 or raw.get("runtime") != "typescript":
             raise RuntimeOwnershipError("The selected configuration is not a copied TypeScript pilot")
         for directory in dirs:
@@ -85,11 +88,39 @@ class TypeScriptProfile:
             raise RuntimeOwnershipError("The copied TypeScript profile marker does not match this pilot")
         return cls(path)
 
+    @classmethod
+    def _open_shared(cls, path: Path, raw: Mapping[str, object]) -> TypeScriptProfile:
+        if sys.platform != "linux" or raw.get("schema_version") != 1 or raw.get("runtime") != "typescript":
+            raise RuntimeOwnershipError("Shared TypeScript profiles require the Linux cutover runtime")
+        home_value = raw.get("home")
+        if not isinstance(home_value, str) or not Path(home_value).is_absolute():
+            raise RuntimeOwnershipError("Shared TypeScript profile has no canonical home")
+        home = Path(home_value)
+        config, workspace = home / "config", home / "workspace"
+        account = Path.home().resolve()
+        control = account / ".nanobot/updates/runtime-cutover/profiles"
+        if (raw.get("account") != str(account) or not str(home).isascii() or not str(path).isascii()
+                or path.parent.parent != control or path.is_relative_to(home)
+                or raw.get("target") != {"configRoot": str(config), "stateRoot": str(config / "sessions"),
+                                         "workspaceRoot": str(workspace)}):
+            raise RuntimeOwnershipError("Shared TypeScript stores do not match the cutover profile")
+        for directory in (home, config, config / "sessions", workspace):
+            _private(directory, directory=True)
+        _private(config / "config.json")
+        return cls(path, home)
+
+    @property
+    def data_paths(self) -> tuple[Path, ...]:
+        if self.shared_home is not None:
+            return (self.path, self.shared_home)
+        return typescript_profile_data_paths(self.path)
+
     @property
     def instance(self) -> GatewayInstance:
+        home = self.shared_home or self.path.parent
         return GatewayInstance(
-            home=get_selected_home_path(), config_path=self.path.parent / "config/config.json",
-            workspace=str(self.path.parent / "workspace"),
+            home=self.shared_home or get_selected_home_path(), config_path=home / "config/config.json",
+            workspace=str(home / "workspace"),
             paths=GatewayRuntimePaths.for_instance(data_dir=self.path.parent),
         )
 
@@ -102,13 +133,16 @@ class TypeScriptProfile:
             selected_port = port
         if not 1 <= selected_port <= 65535:
             raise RuntimeOwnershipError("The gateway health port must be between 1 and 65535")
-        home = get_selected_home_path()
+        home = self.shared_home or get_selected_home_path()
         return GatewayStartOptions(
             home=str(home) if home is not None else None, port=selected_port,
             verbose=verbose, runtime="typescript", pilot_profile=str(self.path),
         )
 
     def check_python_tools(self) -> None:
+        if self.shared_home is not None:
+            require_typescript_tool_compatibility(self.instance.config_path)
+            return
         source = _metadata(self.path).get("source")
         config_root = cast(dict[str, object], source).get("configRoot") if isinstance(source, dict) else None
         if not isinstance(config_root, str) or not Path(config_root).is_absolute():
@@ -167,6 +201,8 @@ def _wheel_launch(bundle: TypeScriptPackage, *, health: ProfileReceipt | None = 
 
 
 def queue_packaged_trigger(profile: TypeScriptProfile, trigger_id: str, content: str) -> None:
+    if profile.shared_home is not None:
+        raise RuntimeOwnershipError("Local triggers are unavailable in a shared TypeScript profile")
     profile.check_python_tools()
     with installation_access(), data_access(typescript_profile_data_paths(profile.path), runtime="typescript"):
         bundle = TypeScriptPackage.installed()
@@ -243,6 +279,10 @@ async def _supervise(
     installation: FileLease, data: DataLease, owner: FileLease | None, owner_path: Path,
 ) -> int:
     message = _wheel_launch(bundle, health=receipt, protected=startup is not None)
+    if profile.shared_home is not None:
+        if data.runtime_claim is None:
+            raise RuntimeOwnershipError("Shared runtime launch requires its OS ownership claim")
+        message["sharedOwner"] = {"fd": data.runtime_claim.fileno(), "path": str(data.runtime_claim.path)}
     if os.name == "nt":
         message["windowsLocks"] = {
             "shared": [str(installation.path), *map(str, data.shared_lock_paths())],
@@ -362,13 +402,14 @@ def run_packaged_gateway(
                 pass
         with (
             owner_scope as owner,
-            data_access(typescript_profile_data_paths(profile.path), grant=startup.grant if startup else None,
-                        runtime="typescript") as data,
+            data_access(profile.data_paths, grant=startup.grant if startup else None, runtime="typescript",
+                        require_managed=profile.shared_home is not None) as data,
             runtime.foreground_instance(options),
             record_gateway_profile(
-                instance, runtime, data_dir=instance.config_path.parent, workspace=profile.path.parent / "workspace",
+                instance, runtime, data_dir=instance.config_path.parent, workspace=Path(instance.workspace or ""),
                 port=options.port, verbose=options.verbose, grant=startup.grant if startup else None,
                 cooperative_stop=True, launch_options=options, copied_data_lease=data,
+                shared_profile_home=profile.shared_home,
             ) as receipt,
         ):
             if startup is not None:

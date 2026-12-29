@@ -11,8 +11,15 @@ import type { GatewayChat, ChatPeer } from './chat.ts';
 import { GatewayReadError } from './reads.ts';
 import { object } from '../config/decoder.ts';
 
+function sharedProfileFrame(value: Record<string, unknown>): boolean {
+  if (value.type === 'attach' || value.type === 'new_chat') return value.workspace_scope === undefined;
+  return (value.type === 'message' || value.type === undefined) && typeof value.content === 'string' &&
+    !value.content.trimStart().startsWith('/') &&
+    Object.keys(value).every(key => ['type', 'content', 'chat_id', 'turn_id', 'webui', 'locale'].includes(key));
+}
+
 /** Authenticated loopback transport; WebUI authority comes only from the composed owner. */
-export function bindGatewaySockets(server: Server, credentials: GatewayCredentials, identity: GatewayIdentity, chat?: GatewayChat, attachments?: GatewayAttachments, transcription?: GatewayTranscription, maximumMessageBytes = 1024 * 1024, webui?: GatewayWebUI, paused?: () => boolean): { close(): Promise<void> } {
+export function bindGatewaySockets(server: Server, credentials: GatewayCredentials, identity: GatewayIdentity, chat?: GatewayChat, attachments?: GatewayAttachments, transcription?: GatewayTranscription, maximumMessageBytes = 1024 * 1024, webui?: GatewayWebUI, paused?: () => boolean, sharedProfile = false): { close(): Promise<void> } {
   if (!Number.isSafeInteger(maximumMessageBytes) || maximumMessageBytes < 1024 || maximumMessageBytes > 41943040) throw new RangeError('invalid WebSocket message limit');
   let closed = false;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: maximumMessageBytes, perMessageDeflate: false });
@@ -45,6 +52,10 @@ export function bindGatewaySockets(server: Server, credentials: GatewayCredentia
         let value: unknown;
         try { value = JSON.parse(data.toString()); } catch { connection.send(JSON.stringify({ event: 'error', detail: 'invalid JSON envelope' })); return; }
         if (!object(value)) { peer.send({ event: 'error', detail: 'invalid JSON envelope' }); return; }
+        if (sharedProfile && !sharedProfileFrame(value)) {
+          peer.send({ event: 'error', detail: 'This action is unavailable during shared runtime cutover' });
+          return;
+        }
         if (audience === 'webui' && webui) { void webui.dispatch(true, peer, client, fallback, value, { localBrowser: localGatewayBrowser(request), localResources: localGatewayResources(request) }).catch(error => peer.send({ event: 'error', detail: error instanceof GatewayReadError ? error.message : 'gateway WebUI failed', ...(typeof value.request_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.request_id) ? { request_id: value.request_id } : {}), ...(typeof value.turn_id === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value.turn_id) ? { turn_id: value.turn_id } : {}) })); return; }
         if (audience === 'client' && value.type === 'transcribe_audio' && transcription) { void transcription.dispatch(peer, value); return; }
         if (!chat || audience !== 'client') { peer.send({ event: 'error', detail: 'gateway action is not implemented' }); return; }

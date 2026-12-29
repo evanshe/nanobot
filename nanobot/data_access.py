@@ -221,6 +221,7 @@ class DataLease:
     job_id: str | None
     exclusive: bool
     _files: tuple[FileLease, ...] = field(default=(), repr=False, compare=False)
+    runtime_claim: FileLease | None = field(default=None, repr=False, compare=False)
 
     @contextmanager
     def inherit_for_exec(self) -> Generator[None]:
@@ -439,7 +440,7 @@ def require_no_pending_data_update() -> None:
 @contextmanager
 def data_access(paths: Iterable[str | Path], *, updating: bool = False,
                 job_id: str | None = None, grant: DataStartupGrant | None = None,
-                runtime: RuntimeEngine = "python") -> Generator[DataLease]:
+                runtime: RuntimeEngine = "python", require_managed: bool = False) -> Generator[DataLease]:
     """Refuse overlapping live writers/maintenance without waiting or killing them.
 
     Writers claim roots in one namespace and ancestors in the other; maintenance
@@ -509,6 +510,7 @@ def data_access(paths: Iterable[str | Path], *, updating: bool = False,
             else:
                 if _overlaps(canonical, reserved):
                     raise InstallationBusyError("Nanobot data is reserved by an unfinished update; check its saved job before restarting")
+        managed_claim = None
         if not updating and job_id is None:
             for owner in _runtime_owners(directory / "runtime-owners.json"):
                 if not _overlaps(canonical, owner.roots):
@@ -522,7 +524,12 @@ def data_access(paths: Iterable[str | Path], *, updating: bool = False,
                 if runtime != expected:
                     raise InstallationBusyError(f"The selected stores are owned by the {expected} runtime")
                 try:
-                    held.append(stack.enter_context(file_access(directory / owner.claim_name, exclusive=True)))
+                    claim = stack.enter_context(file_access(directory / owner.claim_name, exclusive=True))
+                    held.append(claim)
+                    if canonical == owner.roots:
+                        managed_claim = claim
                 except BlockingIOError as exc:
                     raise InstallationBusyError("A runtime still holds the exclusive claim for these stores") from exc
-        yield DataLease(canonical, path, job_id, updating, tuple(held))
+        if require_managed and managed_claim is None:
+            raise InstallationBusyError("The selected profile has no enrolled runtime ownership scope")
+        yield DataLease(canonical, path, job_id, updating, tuple(held), managed_claim)

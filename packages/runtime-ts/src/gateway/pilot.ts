@@ -63,7 +63,8 @@ const runtime = await startIsolatedDevelopmentGateway({
   secret: config.channels.websocket.tokenIssueSecret, version: admission.version,
   providerBase: admission.services.providers[0].providerBase, apiKey: admission.services.providers[0].apiKey,
   additionalProviders: admission.services.providers.slice(1), model: admission.model,
-  scopedFileTools: true, scopedExecTools: process.platform === 'linux', scopedHttpTools: true, port,
+  scopedFileTools: !admission.shared, scopedExecTools: !admission.shared && process.platform === 'linux',
+  scopedHttpTools: !admission.shared, port,
 }).catch(async error => { await health?.close(); throw error; });
 ready = true;
 if (maintenance) {

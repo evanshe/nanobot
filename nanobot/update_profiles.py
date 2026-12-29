@@ -54,6 +54,7 @@ class ProfileLaunch(BaseModel):
     lifetime: Literal["explicit", "on_demand"]
     runtime: Literal["python", "typescript"] = "python"
     pilot_profile: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    shared_profile: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def verified_selector(self) -> Self:
@@ -61,6 +62,8 @@ class ProfileLaunch(BaseModel):
             raise ValueError("Protected TypeScript launches require the original pilot selector")
         if self.pilot_profile is not None and (self.config_path is not None or self.workspace is not None):
             raise ValueError("A pilot launch cannot use Python profile selectors")
+        if self.shared_profile and (self.pilot_profile is None or self.home is None):
+            raise ValueError("Shared TypeScript launch requires its manifest and private home")
         return self
 
     @field_validator("home", "config_path", "workspace", "working_directory", "pilot_profile")
@@ -123,7 +126,10 @@ class ProfileReceipt(BaseModel):
         # Preserve individual store paths: leases and backups must reject links,
         # not resolve them into additional read/write authority.
         if self.launch is not None and self.launch.pilot_profile is not None:
-            return typescript_profile_data_paths(Path(self.launch.pilot_profile))
+            pilot = Path(self.launch.pilot_profile)
+            if self.launch.shared_profile:
+                return (pilot, Path(self.home))
+            return typescript_profile_data_paths(pilot)
         return profile_data_paths(home=Path(self.home), data_dir=Path(self.data_dir),
                                   config=Path(self.config), workspace=Path(self.workspace))
 
@@ -195,7 +201,8 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
                            grant: DataStartupGrant | None = None,
                            cooperative_stop: bool = False,
                            launch_options: GatewayStartOptions | None = None,
-                           copied_data_lease: DataLease | None = None) -> Generator[ProfileReceipt]:
+                           copied_data_lease: DataLease | None = None,
+                           shared_profile_home: Path | None = None) -> Generator[ProfileReceipt]:
     """Record an already-claimed gateway and retain its profile after shutdown."""
     state_path = str(instance.paths.state_path.resolve())
     directory = installation_state_dir() / "profiles"
@@ -208,7 +215,7 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
         id=_profile_id(state_path), run_id=uuid4().hex,
         environment=str(Path(sys.prefix).resolve()), python=str(Path(sys.executable).absolute()),
         package=str(Path(nanobot.__file__).resolve()), version=nanobot.__version__,
-        home=str(get_home_path().resolve()), data_dir=str(data_dir.resolve()),
+        home=str((shared_profile_home or get_home_path()).resolve()), data_dir=str(data_dir.resolve()),
         config=str(instance.config_path.resolve()), workspace=str(workspace.resolve()),
         state_path=state_path, log_path=str(instance.paths.log_path.resolve()), port=port,
         launch_mode=status.launch_mode, pid=os.getpid(),
@@ -218,7 +225,8 @@ def record_gateway_profile(instance: GatewayInstance, runtime: GatewayRuntime, *
         launch=ProfileLaunch(home=options.home, config_path=options.config_path,
                              workspace=options.workspace, working_directory=str(Path.cwd().resolve()),
                              verbose=options.verbose, lifetime=status.lifetime,
-                             runtime=options.runtime, pilot_profile=options.pilot_profile),
+                             runtime=options.runtime, pilot_profile=options.pilot_profile,
+                             shared_profile=shared_profile_home is not None),
     )
     if grant is not None and grant.participant != receipt.id:
         raise ValueError("Startup grant belongs to a different gateway instance")

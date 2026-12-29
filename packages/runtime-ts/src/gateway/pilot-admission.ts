@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { object } from '../config/decoder.ts';
 import type { ConfigObject } from '../config/decoder.ts';
 import { canonicalStoragePath, matchesOpenedStoragePath } from '../session/location.ts';
-import { openedStoragePath } from '../session/files.ts';
+import { openedStoragePath, sessionFiles } from '../session/files.ts';
 import { validateGatewayIsolation, GatewayIsolationError } from './isolation.ts';
 import type { GatewayRoots } from './isolation.ts';
 import { GatewayLocalClientAssets } from './local-client-assets.ts';
@@ -57,10 +57,10 @@ async function wheelInstallation(root: string, launch: unknown): Promise<ConfigO
   } finally { await binary.close(); }
   return { schema_version: 1, kind: 'nanobot-private-typescript-pilot', version: record.version, node_version: process.version, python_executable: launch.python, python_sha256: launch.python_sha256, assets: launch.assets, files: record.files };
 }
-/** Admission exists only for an explicitly selected copied profile and verified installed payload. */
+/** Admission requires an explicit profile and a verified installed payload. */
 export class GatewayPilotAdmission {
-  readonly profile: string; readonly installationRoot: string; readonly packaged: boolean; readonly source: GatewayRoots; readonly target: GatewayRoots; readonly services: PilotServices; readonly model: string; readonly version: string; readonly installation: GatewayInstallation; readonly assets: GatewayLocalClientAssets; readonly pythonExecutable: string; readonly resourcesScript: string;
-  private constructor(value: { profile: string; installationRoot: string; packaged: boolean; source: GatewayRoots; target: GatewayRoots; services: PilotServices; model: string; version: string; installation: GatewayInstallation; assets: GatewayLocalClientAssets; pythonExecutable: string; resourcesScript: string }) { this.profile = value.profile; this.installationRoot = value.installationRoot; this.packaged = value.packaged; this.source = value.source; this.target = value.target; this.services = value.services; this.model = value.model; this.version = value.version; this.installation = value.installation; this.assets = value.assets; this.pythonExecutable = value.pythonExecutable; this.resourcesScript = value.resourcesScript; }
+  readonly profile: string; readonly installationRoot: string; readonly packaged: boolean; readonly shared: boolean; readonly source: GatewayRoots; readonly target: GatewayRoots; readonly services: PilotServices; readonly model: string; readonly version: string; readonly installation: GatewayInstallation; readonly assets: GatewayLocalClientAssets; readonly pythonExecutable: string; readonly resourcesScript: string;
+  private constructor(value: { profile: string; installationRoot: string; packaged: boolean; shared: boolean; source: GatewayRoots; target: GatewayRoots; services: PilotServices; model: string; version: string; installation: GatewayInstallation; assets: GatewayLocalClientAssets; pythonExecutable: string; resourcesScript: string }) { this.profile = value.profile; this.installationRoot = value.installationRoot; this.packaged = value.packaged; this.shared = value.shared; this.source = value.source; this.target = value.target; this.services = value.services; this.model = value.model; this.version = value.version; this.installation = value.installation; this.assets = value.assets; this.pythonExecutable = value.pythonExecutable; this.resourcesScript = value.resourcesScript; }
   static async open(profile: string, observer: unknown, wheel?: unknown): Promise<GatewayPilotAdmission> {
     if ((wheel === undefined && process.platform !== 'linux') || process.version !== 'v24.22.3' || !isAbsolute(profile) || await canonicalStoragePath(profile) !== profile) throw new GatewayIsolationError('explicit Node 24.22.3 private pilot selection required');
     const installationRoot = dirname(fileURLToPath(new URL('../../../../manifest.json', import.meta.url)));
@@ -82,16 +82,39 @@ export class GatewayPilotAdmission {
       await verify(installationRoot); if (Object.keys(files).length !== inventory.size) throw new GatewayIsolationError('installed pilot payload is incomplete');
     }
     const raw = await privateJson(profile), profileRoot = dirname(profile), source = roots(raw.source), target = roots(raw.target);
+    const shared = raw.provenance === 'shared-cutover';
     // The profile's version records its creation release. Packaged upgrades and
     // recovery retain the same schema and profile bytes across runtime releases.
     const profileVersionMatches = typeof raw.version === 'string' && raw.version.length > 0 && raw.version.length <= 128
       && (wheel !== undefined || raw.version === manifest.version);
-    if (raw.schema_version !== 1 || raw.runtime !== 'typescript' || !profileVersionMatches || !['synthetic-fixture', 'explicit-source'].includes(String(raw.provenance)) || !object(raw.source_snapshot) || !Object.keys(raw.source_snapshot).length || !Array.isArray(raw.external_owners_disabled) || !['delivery', 'write_recovery'].every(name => (raw.external_owners_disabled as unknown[]).includes(name))) throw new GatewayIsolationError('complete explicit copied pilot profile required');
-    for (const [name, leaf] of [['configRoot', 'config'], ['stateRoot', 'state'], ['workspaceRoot', 'workspace']] as const) if (target[name] !== join(profileRoot, leaf)) throw new GatewayIsolationError('private pilot roots do not match the selected profile');
-    const marker = await privateJson(join(target.configRoot, '.typescript-pilot.json')); if (marker.manifest !== profile || marker.runtime !== 'typescript') throw new GatewayIsolationError('private pilot profile owner mismatch');
+    if (raw.schema_version !== 1 || raw.runtime !== 'typescript' || !profileVersionMatches || !['synthetic-fixture', 'explicit-source', 'shared-cutover'].includes(String(raw.provenance)) || !object(raw.source_snapshot) || !Object.keys(raw.source_snapshot).length || !Array.isArray(raw.external_owners_disabled) || !['delivery', 'write_recovery'].every(name => (raw.external_owners_disabled as unknown[]).includes(name))) throw new GatewayIsolationError('complete explicit TypeScript profile required');
+    if (shared) {
+      if (typeof raw.home !== 'string' || !isAbsolute(raw.home) || typeof raw.account !== 'string' ||
+          !isAbsolute(raw.account) || dirname(profileRoot) !== join(raw.account, '.nanobot', 'updates', 'runtime-cutover', 'profiles') ||
+          ![raw.home, profile].every(path => /^[\x20-\x7e]+$/u.test(path)) ||
+          target.configRoot !== join(raw.home, 'config') || target.stateRoot !== join(target.configRoot, 'sessions') ||
+          target.workspaceRoot !== join(raw.home, 'workspace')) {
+        throw new GatewayIsolationError('shared TypeScript roots do not match the reviewed profile');
+      }
+      const digest = createHash('sha256').update([profile, raw.home].map(path => path.toLowerCase()).sort().join('\0')).digest('hex');
+      const expected = join(raw.account, '.nanobot', 'updates', 'data-locks', 'runtime-owner-' + digest + '.lock');
+      const claim = object(wheel) ? wheel.sharedOwner : undefined;
+      if (process.platform !== 'linux' || !object(claim) || typeof claim.fd !== 'number' ||
+          !Number.isSafeInteger(claim.fd) || claim.fd < 3 || claim.path !== expected ||
+          await openedStoragePath(claim.fd) !== claim.path || !sessionFiles.lock(claim.fd, false, false)) {
+        throw new GatewayIsolationError('shared TypeScript launch requires its inherited profile claim');
+      }
+    } else {
+      for (const [name, leaf] of [['configRoot', 'config'], ['stateRoot', 'state'], ['workspaceRoot', 'workspace']] as const) if (target[name] !== join(profileRoot, leaf)) throw new GatewayIsolationError('private pilot roots do not match the selected profile');
+      const marker = await privateJson(join(target.configRoot, '.typescript-pilot.json')); if (marker.manifest !== profile || marker.runtime !== 'typescript') throw new GatewayIsolationError('private pilot profile owner mismatch');
+    }
     for (const path of [...(wheel === undefined ? [installationRoot] : []), profileRoot, ...Object.values(target)]) { const info = await lstat(path); if (!info.isDirectory() || process.getuid && (info.uid !== process.getuid() || info.mode & 0o077)) throw new GatewayIsolationError('pilot roots must be private owned directories'); }
     const isolation = await validateGatewayIsolation(source, target, { packaged: wheel !== undefined }); if (Object.values(target).some(path => path !== Object.values(isolation.target).find(value => value === path))) throw new GatewayIsolationError('private pilot root alias');
     if (!object(raw.services) || !Array.isArray(raw.services.providers) || !raw.services.providers.length || raw.services.providers.length > 32 || !Array.isArray(raw.services.httpOrigins)) throw new GatewayIsolationError('explicit bounded pilot services required');
+    if (shared && (raw.services.providers.length !== 1 || raw.services.httpOrigins.length ||
+        Object.keys(raw.services).some(key => !['providers', 'httpOrigins'].includes(key)))) {
+      throw new GatewayIsolationError('shared TypeScript launch only permits the reviewed text provider');
+    }
     const mcp = mcpGrants(raw.services.mcp, raw.provenance === 'synthetic-fixture');
     const mcpOAuth = mcpOAuthGrants(raw.services.mcpOAuth, mcp, raw.provenance === 'synthetic-fixture');
     const agentPlugins = agentPluginGrants(raw.services.agentPlugins);
@@ -126,6 +149,6 @@ export class GatewayPilotAdmission {
     if (httpOrigins.length > 64 || new Set(httpOrigins).size !== httpOrigins.length || typeof raw.model !== 'string' || !raw.model.trim()) throw new GatewayIsolationError('invalid pilot model or service scope');
     if (!isAbsolute(manifest.python_executable)) throw new GatewayIsolationError('installed Python interpreter required'); const python = await open(manifest.python_executable, 'r'); try { const hash = createHash('sha256'); for await (const bytes of python.createReadStream({ autoClose: false })) hash.update(bytes); if (hash.digest('hex') !== manifest.python_sha256) throw new GatewayIsolationError('owning Python interpreter changed'); } finally { await python.close(); }
     const assets = await GatewayLocalClientAssets.open(join(base, wheel === undefined ? 'python/nanobot/web/dist' : '../web/dist'), manifest.assets as Record<string, string>, wheel !== undefined), installation = gatewayInstallation(observer, manifest.version);
-    return new GatewayPilotAdmission({ profile, installationRoot: base, packaged: wheel !== undefined, source: isolation.source, target: isolation.target, services: Object.freeze({ providers: Object.freeze(providers), httpOrigins: Object.freeze(httpOrigins), oauthProviders, channels, channelConnect, mcp, mcpOAuth, agentPlugins, cliApps, ...(mcpProxy ? { mcpProxy } : {}), ...(channelDelivery ? { channelDelivery } : {}), ...(channelProxy ? { channelProxy } : {}), ...(dream ? { dream } : {}), ...(cron ? { cron } : {}), ...(triggers ? { triggers } : {}), ...(subagents ? { subagents } : {}), ...(providerProxy ? { providerProxy } : {}) }), model: raw.model, version: manifest.version, installation, assets, pythonExecutable: manifest.python_executable, resourcesScript: join(base, wheel === undefined ? 'python/nanobot/cli/typescript_resources.py' : '../cli/typescript_resources.py') });
+    return new GatewayPilotAdmission({ profile, installationRoot: base, packaged: wheel !== undefined, shared, source: isolation.source, target: isolation.target, services: Object.freeze({ providers: Object.freeze(providers), httpOrigins: Object.freeze(httpOrigins), oauthProviders, channels, channelConnect, mcp, mcpOAuth, agentPlugins, cliApps, ...(mcpProxy ? { mcpProxy } : {}), ...(channelDelivery ? { channelDelivery } : {}), ...(channelProxy ? { channelProxy } : {}), ...(dream ? { dream } : {}), ...(cron ? { cron } : {}), ...(triggers ? { triggers } : {}), ...(subagents ? { subagents } : {}), ...(providerProxy ? { providerProxy } : {}) }), model: raw.model, version: manifest.version, installation, assets, pythonExecutable: manifest.python_executable, resourcesScript: join(base, wheel === undefined ? 'python/nanobot/cli/typescript_resources.py' : '../cli/typescript_resources.py') });
   }
 }

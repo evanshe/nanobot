@@ -53,7 +53,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   if (!Number.isFinite(ttl) || ttl <= 0) throw new RangeError('invalid credential lifetime');
   const credentials = new GatewayCredentials({ maximum: options.maximumTokens });
   // Development compositions remain incomplete; package version alone never grants core.
-  const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: options.pilot ? ['webui.core.v1', 'webui.attachments.binary.v1', 'webui.provider-protocols.v1', ...(options.subagents ? subagentCapabilities : []), ...(options.automations?.cronSupported ? [AUTOMATION_CHAT_CAPABILITY, AUTOMATION_EXECUTION_CAPABILITY] : []), ...(options.settings?.dreamSupported ? ['webui.dream.v1'] : []), ...(options.settings?.oauthSupported ? ['webui.provider-oauth.v1'] : []), ...(options.settings?.channelsSupported ? ['webui.channels.execution.v1'] : []), ...(options.settings?.cliSupported ? [CLI_EXECUTION_CAPABILITY] : []), ...(options.settings?.mcpSupported ? [MCP_EXECUTION_CAPABILITY] : []), ...(options.settings?.pluginsSupported ? [PLUGIN_EXECUTION_CAPABILITY] : [])] : [] } };
+  const identity: GatewayIdentity = { protocolVersion: 1, gatewayId: credentials.gatewayId, webui: { version: options.version, min_protocol: 1, max_protocol: 1, capabilities: options.pilot?.shared ? ['webui.runtime-cutover.v1'] : options.pilot ? ['webui.core.v1', 'webui.attachments.binary.v1', 'webui.provider-protocols.v1', ...(options.subagents ? subagentCapabilities : []), ...(options.automations?.cronSupported ? [AUTOMATION_CHAT_CAPABILITY, AUTOMATION_EXECUTION_CAPABILITY] : []), ...(options.settings?.dreamSupported ? ['webui.dream.v1'] : []), ...(options.settings?.oauthSupported ? ['webui.provider-oauth.v1'] : []), ...(options.settings?.channelsSupported ? ['webui.channels.execution.v1'] : []), ...(options.settings?.cliSupported ? [CLI_EXECUTION_CAPABILITY] : []), ...(options.settings?.mcpSupported ? [MCP_EXECUTION_CAPABILITY] : []), ...(options.settings?.pluginsSupported ? [PLUGIN_EXECUTION_CAPABILITY] : [])] : [] } };
   await options.localResources?.bindGateway(credentials.gatewayId);
   let url = '', closing = false;
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
@@ -70,6 +70,11 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
   async function dispatch(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (closing) { response.setHeader('Connection', 'close'); jsonResponse(response, 503, { error: 'gateway is closing' }); return; }
     const parsed = new URL(request.url ?? '/', 'http://gateway.invalid');
+    if (options.pilot?.shared && (request.method !== 'GET' ||
+        !/^\/(?:health|webui\/(?:bootstrap|terminal)|auth\/token|api\/sessions(?:\/[^/]+\/webui-thread)?|api\/media\/[^/]+\/[^/]+)$/u.test(parsed.pathname))) {
+      jsonResponse(response, 501, { error: 'This route is unavailable during shared runtime cutover' });
+      return;
+    }
     if (parsed.pathname === mcpOAuthCallbackPath && options.settings?.mcpOAuthSupported) {
       if (request.method !== 'GET') { jsonResponse(response, 405, { error: 'Method not allowed' }); return; }
       const flow = await options.settings.mcpOAuthComplete(url + parsed.pathname + parsed.search);
@@ -232,7 +237,7 @@ export async function startGatewayHttp(options: GatewayHttpOptions): Promise<Gat
     }
     jsonResponse(response, 404, { error: 'API route not found' });
   }
-  const sockets = bindGatewaySockets(server, credentials, identity, options.chat, options.attachments, options.transcription, options.maximumMessageBytes, options.pilot ? options.webui : undefined, () => options.admission?.paused === true);
+  const sockets = bindGatewaySockets(server, credentials, identity, options.chat, options.pilot?.shared ? undefined : options.attachments, options.transcription, options.maximumMessageBytes, options.pilot ? options.webui : undefined, () => options.admission?.paused === true, options.pilot?.shared);
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port ?? 0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
   const address = server.address();
   if (!address || typeof address === 'string') { server.close(); throw new Error('gateway listener has no TCP address'); }
