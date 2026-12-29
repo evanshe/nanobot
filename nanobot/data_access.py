@@ -1,9 +1,9 @@
-"""Account-scoped leases for named nanobot stores shared by Python installations.
+"""Account-scoped leases for named stores shared by nanobot runtimes.
 
-Runtimes share leases; backup/install maintenance requires exclusive access. Two
-lease namespaces cover overlapping store roots in both directions. This coordinates
-participating runtimes, not older versions, other accounts, external databases or
-arbitrary project files.
+Unenrolled runtimes share leases. Enrolled profiles also hold an exclusive
+runtime claim. Backup and installation maintenance require exclusive access.
+Two lease namespaces cover overlapping store roots in both directions.
+The leases coordinate participating runtimes within one account.
 Each process must acquire its own lease; a parent's exit must not unlock a pip child.
 """
 

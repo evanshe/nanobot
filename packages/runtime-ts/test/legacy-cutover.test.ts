@@ -267,6 +267,20 @@ with sqlite3.connect(sys.argv[1]) as db:
   await dispatch(['-c', metadataMutation, database, sessionKey, originalMetadata]);
   const reverified = JSON.parse(await dispatch(cutover('resume', '--park')));
   assert.equal(reverified.job.run_id, parked.job.run_id);
+
+  const originalBackupDir = join(firstBackup, '..');
+  await rename(originalBackupDir, originalBackupDir + '.unavailable');
+  await writeFile(attachment, 'late startup data\n');
+  const missing = await run(cutover('rollback')).done;
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /original cutover snapshot is missing/);
+  await assert.rejects(readFile(firstBackup, 'utf8'), { code: 'ENOENT' });
+  assert.equal((await inspect()).job.id, pending.job.id);
+  const stillReserved = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
+  assert.match(stillReserved.stderr, /reserved by an unfinished update/);
+  await rename(originalBackupDir + '.unavailable', originalBackupDir);
+  assert.equal(await readFile(firstBackup, 'utf8'), originalSnapshot);
+  await writeFile(attachment, 'legacy attachment\n');
   const rolledBack = JSON.parse(await dispatch(cutover('rollback')));
   assert.equal(rolledBack.owner, 'python');
   assert.equal(rolledBack.job.rollback, true);

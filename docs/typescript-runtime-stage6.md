@@ -273,7 +273,7 @@ The read-only **Packaged TypeScript acceptance** workflow builds and runs the pr
 
 ## 6.9 Shared profile ownership and recovery
 
-The shared cutover runs on Linux with a wheel that bundles TypeScript. Use a dedicated private instance home with `config/config.json`, `config/sessions` and `workspace`. Start Python against this configuration once so the current session schema and any legacy imports are settled. Both runtimes open the same files in place. The copied-profile pilot keeps its separate store and launch behavior.
+The shared cutover runs on Linux with a wheel that bundles TypeScript. Use a dedicated private instance home at a canonical ASCII path with `config/config.json`, `config/sessions` and `workspace`. Start Python against this configuration once so the current session schema and any legacy imports are settled. Both runtimes open the same files in place. The copied-profile pilot keeps its separate store and launch behavior.
 
 Before preparing a handoff, pause input in the clients and any service manager, wait for active turns to finish, then stop the existing writer. A process that enters the store before the coordinator obtains the lease causes preparation to fail. Every participating writer uses the same account lock namespace. The scope includes the profile home and the reviewed manifest, and the claim also blocks overlapping canonical parent, child and symlink selections.
 
@@ -290,6 +290,8 @@ nanobot gateway cutover rollback --profile-home /absolute/private-instance
 `begin` captures the named profile stores, including SQLite WAL sidecars, then starts a candidate with task intake closed. Inspection reports the recorded owner, job, candidate and phase. A coordinator interruption leaves the same job and its reservation available to `resume`. Activation checks the same process, sends one verification turn to the configured provider and checks that it is committed before publishing the new owner. The verified turn appears in the shared chat history. An interrupted verification checks its saved chat before starting another turn.
 
 An in-flight rollback restarts the original engine under the same reservation after checking the live profile. To roll back after a completed handoff, first drain and stop TypeScript with the exact manifest shown by inspection, then run `rollback`. This creates a reverse job and archives the current stores, including writes made during TypeScript ownership. The original data directories are reused in both directions. The retained archive represents the state at its own handoff and is independent of the live reverse handoff.
+
+Once the job is prepared, an unavailable or changed snapshot keeps the reservation in place. Restore the exact original backup and receipt to the job before retrying. The coordinator verifies them against the saved handoff.
 
 ### Eligible data and capability limits
 

@@ -324,6 +324,13 @@ def _request_digest(profile: CutoverProfile, job: CutoverJob) -> str:
     ).hexdigest()
 
 
+def _verify_snapshot(profile: CutoverProfile, job: CutoverJob) -> None:
+    try:
+        verify_backup(profile.directory(job.id), profile.sources, _request_digest(profile, job))
+    except FileNotFoundError as exc:
+        raise ValueError("The original cutover snapshot is missing; restore it before resuming this handoff") from exc
+
+
 def _prepare(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
     from nanobot.cli.typescript_package import TypeScriptPackage
 
@@ -399,7 +406,7 @@ def _park(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
     if job.phase == "reserving":
         job = _prepare(profile, job)
     with data_access(profile.roots, job_id=job.id) as lease:
-        verify_backup(profile.directory(job.id), profile.sources, _request_digest(profile, job))
+        _verify_snapshot(profile, job)
         parked = _receipt(profile, job, maintenance=True)
         if parked is None:
             instance, _ = profile.instance(job.candidate, job.port)
@@ -581,7 +588,7 @@ async def _smoke_turn(profile: CutoverProfile, job: CutoverJob) -> None:
 def _prepare_replacement(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
     """Capture the current committed state after a previously activated run stops."""
     with data_access(profile.roots, updating=True, job_id=job.id):
-        verify_backup(profile.directory(job.id), profile.sources, _request_digest(profile, job))
+        _verify_snapshot(profile, job)
         if _digest(profile) != job.config_sha256:
             raise ValueError("Configuration changed since this runtime handoff was recorded")
         _check_database(profile)
@@ -602,6 +609,7 @@ def _prepare_replacement(profile: CutoverProfile, job: CutoverJob) -> CutoverJob
 
 def _activate(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
     if job.phase == "verified":
+        _verify_snapshot(profile, job)
         finish_data_handoff(profile.roots, job_id=job.id)
         return profile.save(job, phase="complete")
     if job.phase == "reserving":
@@ -615,7 +623,7 @@ def _activate(profile: CutoverProfile, job: CutoverJob) -> CutoverJob:
         parked = _await_receipt(profile, job, maintenance=True)
     with data_access(profile.roots, job_id=job.id) as lease:
         directory = profile.directory(job.id)
-        verify_backup(directory, profile.sources, _request_digest(profile, job))
+        _verify_snapshot(profile, job)
         if active is None and parked is not None:
             _verify_parked(profile, job, parked)
             job = profile.save(job, phase="activating", run_id=parked.run_id, chat_id=job.chat_id or str(uuid4()))
@@ -687,10 +695,13 @@ def rollback_cutover(home: Path) -> dict[str, Any]:
                     lease.validate_runtime_scope(job.source)
                     _config(profile, job.port)
                     _check_database(profile)
+                    if job.phase != "reserving":
+                        _verify_snapshot(profile, job)
                     lease.reserve()
+                    if job.phase == "reserving":
+                        ensure_backup(profile.directory(job.id), profile.sources, _request_digest(profile, job),
+                                      mutated=False)
                     lease.stage_runtime_owner(job.source, job.source)
-                    ensure_backup(profile.directory(job.id), profile.sources, _request_digest(profile, job),
-                                  mutated=(profile.directory(job.id) / "backup").exists())
                     job = profile.save(job, candidate=job.source, rollback=True, phase="prepared",
                                        run_id=None, chat_id=None, history_sha256=_history_digest(profile))
                 _activate(profile, job)
