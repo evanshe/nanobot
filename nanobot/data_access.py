@@ -270,9 +270,10 @@ class DataLease:
         if any(_overlaps(self.roots, item.roots) for item in others):
             raise ValueError("The selected stores overlap a different managed runtime profile")
         if candidate is None:
-            if current is None or (current.candidate != active and current.active != active) or (
-                current.job_id is not None and current.job_id != self.job_id
-            ):
+            if current is None:
+                raise ValueError("The verified runtime does not match this handoff")
+            expected = current.candidate if current.job_id is not None else current.active
+            if expected != active or current.job_id not in (None, self.job_id):
                 raise ValueError("The verified runtime does not match this handoff")
             if current.job_id is not None:
                 # The coordinator must only commit after a candidate (or the original

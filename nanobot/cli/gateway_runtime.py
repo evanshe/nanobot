@@ -61,7 +61,7 @@ from nanobot.webui.sidebar_state import ensure_webui_session_archives
 
 if TYPE_CHECKING:
     from nanobot.update_profiles import ProfileReceipt
-    from nanobot.update_restart import GatewayStartup
+    from nanobot.update_restart import RuntimeStartup
 
 __all__ = ["_run_gateway"]
 
@@ -398,7 +398,7 @@ def _run_gateway(
     unconfigured_provider_error: str | None = None,
     webui_dev_server: WebUIDevServer | None = None,
     gateway_instance: GatewayInstance | None = None,
-    update_startup: "GatewayStartup | None" = None,
+    update_startup: "RuntimeStartup | None" = None,
 ) -> None:
     from nanobot.config.loader import get_config_path
     from nanobot.update_profiles import record_gateway_profile
@@ -450,7 +450,7 @@ def _run_claimed_gateway(
     health_server_enabled: bool,
     unconfigured_provider_error: str | None,
     webui_dev_server: WebUIDevServer | None,
-    update_startup: "GatewayStartup | None" = None,
+    update_startup: "RuntimeStartup | None" = None,
     update_profile: "ProfileReceipt | None" = None,
 ) -> None:
     from nanobot.agent.model_presets import load_model_preset_catalog
@@ -985,7 +985,7 @@ def _run_claimed_gateway(
                 ),
             ])
             if update_startup is not None:
-                async def activate(startup: "GatewayStartup") -> None:
+                async def activate(startup: "RuntimeStartup") -> None:
                     await startup.wait_for_activation(health_identity)
                     record_python_tool_requirements(gateway_instance.config_path, agent.python_tool_entry_points)
                     startup_gate.close()

@@ -270,3 +270,38 @@ The read-only **Packaged TypeScript acceptance** workflow builds and runs the pr
 - The injected TypeScript startup failure occurs before opening SQLite. A failure later in protected startup, such as a WebUI port conflict after writing configuration or setting the usage ledger's schema version, can change stored bytes and prevent automatic restoration. Preserve the update job and its recovery evidence if a late failure occurs.
 - The macOS authorization path folds case and Unicode conservatively for name checks. On a case-sensitive volume, separately named files may be treated as the same authorized path. Keep copied macOS profiles off case-sensitive volumes pending a filesystem-aware check.
 - Native build checkouts can rewrite text line endings when Windows Git uses `core.autocrlf`. This can make accepted wheel sources differ from the retained candidate's reviewed source bytes. Assemble only after the byte comparison passes, and preserve the original candidate's line endings in native build checkouts.
+
+## 6.9 Shared profile ownership and recovery
+
+The shared cutover runs on Linux with a wheel that bundles TypeScript. Use a dedicated private instance home with `config/config.json`, `config/sessions` and `workspace`. Start Python against this configuration once so the current session schema and any legacy imports are settled. Both runtimes open the same files in place. The copied-profile pilot keeps its separate store and launch behavior.
+
+Before preparing a handoff, pause input in the clients and any service manager, wait for active turns to finish, then stop the existing writer. A process that enters the store before the coordinator obtains the lease causes preparation to fail. Every participating writer uses the same account lock namespace. The scope includes the profile home and the reviewed manifest, and the claim also blocks overlapping canonical parent, child and symlink selections.
+
+Use an unused loopback operator port distinct from the WebSocket port. These commands operate on an isolated instance selected by absolute path.
+
+```sh
+nanobot gateway cutover inspect --profile-home /absolute/private-instance
+nanobot gateway cutover begin --profile-home /absolute/private-instance --target typescript --operator-port 18790
+nanobot gateway cutover resume --profile-home /absolute/private-instance --park
+nanobot gateway cutover resume --profile-home /absolute/private-instance
+nanobot gateway cutover rollback --profile-home /absolute/private-instance
+```
+
+`begin` captures the named profile stores, including SQLite WAL sidecars, then starts a candidate with task intake closed. Inspection reports the recorded owner, job, candidate and phase. A coordinator interruption leaves the same job and its reservation available to `resume`. Activation checks the same process, sends one verification turn to the configured provider and checks that it is committed before publishing the new owner. The verified turn appears in the shared chat history. An interrupted verification checks its saved chat before starting another turn.
+
+An in-flight rollback restarts the original engine under the same reservation after checking the live profile. To roll back after a completed handoff, first drain and stop TypeScript with the exact manifest shown by inspection, then run `rollback`. This creates a reverse job and archives the current stores, including writes made during TypeScript ownership. The original data directories are reused in both directions. The retained archive represents the state at its own handoff and is independent of the live reverse handoff.
+
+### Eligible data and capability limits
+
+The private profile requires authenticated loopback WebSocket access, a single explicit OpenAI-compatible text provider and the current compatible on-disk schemas. Resolve pending input and recovery checkpoints first. Python tool entry points, configured external channels, schedules, local triggers, background compaction, Dream, OAuth, provider fallbacks, MCP, CLI apps and external delivery require their existing runtime or a disjoint copied profile. Shared cutover capabilities cover persistent text turns, canonical and display history reads and retained local attachment files. New attachment ingress, command and settings mutations and full WebUI capability are gated in this mode. Configuration bytes, workspace memory, existing media and compatible usage data stay on disk through rollback. Unsupported format or unresolved recovery state keeps the reservation and the snapshot for diagnosis.
+
+Run the installed acceptance with a disposable Linux wheel environment. The test creates a separate private account and a loopback model fixture, executes a generated systemd command without installing a unit, and exercises process contention, coordinator termination, both rollback paths and Python reads after TypeScript writes.
+
+```sh
+cd packages/runtime-ts
+NANOBOT_CUTOVER_PYTHON=/absolute/installed-venv/bin/python node --test test/legacy-cutover.test.ts
+```
+
+### Default runtime decision
+
+Python remains the default. The shared profile exercises a restricted compatibility surface. Full persisted-format rollback, installed service and updater behavior on the release matrix, and outstanding 6.8 native macOS verification are required before default cutover can be considered.

@@ -15,7 +15,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import nanobot
 from nanobot.data_access import (
@@ -36,6 +36,17 @@ from nanobot.update_worker import JobStatus, Phase, WorkerSpec, read_record, wri
 
 _TOKEN_ENV = "NANOBOT_UPDATE_STARTUP_TOKEN"
 _HANDOFF_PHASES = {Phase.RESTARTING, Phase.ACTIVATING, Phase.FINALIZING, Phase.RESTART_FAILED, Phase.SUCCEEDED, Phase.RESTORED}
+
+
+class RuntimeStartup(Protocol):
+    @property
+    def grant(self) -> DataStartupGrant: ...
+
+    def validate_installation(self) -> None: ...
+
+    def validate_profile(self, current: ProfileReceipt) -> None: ...
+
+    async def wait_for_activation(self, identity: GatewayHealthIdentity) -> None: ...
 
 
 def _read_plan(directory: Path) -> tuple[WorkerSpec, UpdatePlan]:

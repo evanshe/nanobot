@@ -105,6 +105,8 @@ def test_managed_owner_survives_coordinator_exit_and_excludes_overlapping_proces
             with data_access([store], grant=grant):
                 pytest.fail("The source engine entered with the candidate's grant")
         with process_access(tmp_path / "other environment", [store], grant=grant, runtime="typescript"):
+            with pytest.raises(ValueError, match="does not match this handoff"):
+                lease.commit_runtime_owner("python")
             lease.commit_runtime_owner("typescript")
             lease.release_reservation()
             for overlap in (store, store / "chat.jsonl", store.parent):

@@ -106,8 +106,8 @@ function compactCompletedStreams(events: ConfigObject[]): ConfigObject[] {
 }
 /** Snapshot-scoped history projection with bounded complete and fragmented pages. */
 export class GatewayReads {
-  readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #media?: GatewayMedia; readonly #running?: GatewayRunningTurnReader;
-  constructor(state: SessionState, defaults: WorkspaceDefaults, media?: GatewayMedia, running?: GatewayRunningTurnReader) { this.#state = state; this.#defaults = defaults; this.#media = media; this.#running = running; }
+  readonly #state: SessionState; readonly #defaults: WorkspaceDefaults; readonly #media?: GatewayMedia; readonly #running?: GatewayRunningTurnReader; readonly #legacyMedia: boolean;
+  constructor(state: SessionState, defaults: WorkspaceDefaults, media?: GatewayMedia, running?: GatewayRunningTurnReader, legacyMedia = false) { this.#state = state; this.#defaults = defaults; this.#media = media; this.#running = running; this.#legacyMedia = legacyMedia; }
   async #project(key: string, ordinal: number, entries: readonly [number, HistoryFact][], metadata: ConfigObject, generation: string, enrich: boolean): Promise<ConfigObject[]> {
     const result: ConfigObject[] = [];
     for (const [position, fact] of entries) {
@@ -120,7 +120,7 @@ export class GatewayReads {
       }
       const event = projectFact(key, ordinal, position, normalized); if (!event) continue;
 
-      if (paths && enrich) event.media_urls = await this.#media!.descriptors(key, generation, metadata, paths, localPaths);
+      if (paths && enrich) event.media_urls = await this.#media!.descriptors(key, generation, metadata, paths, this.#legacyMedia ? paths : localPaths);
       result.push(event);
     }
     return result;

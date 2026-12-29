@@ -41,7 +41,7 @@ from nanobot.runtime_admission import RuntimeBusyError
 if TYPE_CHECKING:
     from nanobot.execution._windows_job import WindowsJob
     from nanobot.update_profiles import ProfileReceipt
-    from nanobot.update_restart import GatewayStartup
+    from nanobot.update_restart import RuntimeStartup
 
 
 def _private(path: Path, *, directory: bool = False) -> os.stat_result:
@@ -73,12 +73,13 @@ class TypeScriptProfile:
             raise RuntimeOwnershipError("Select an explicit canonical TypeScript pilot.json")
         require_windows_local_storage(path)
         _private(path.parent, directory=True)
+        check_windows_pilot_acl((path.parent, path))
         raw = _metadata(path)
         if raw.get("provenance") == "shared-cutover":
             return cls._open_shared(path, raw)
         dirs = tuple(path.parent / leaf for leaf in ("config", "state", "workspace"))
         marker_path = path.parent / "config/.typescript-pilot.json"
-        check_windows_pilot_acl((path.parent, path, *dirs, marker_path, path.parent / "config/config.json"))
+        check_windows_pilot_acl((*dirs, marker_path, path.parent / "config/config.json"))
         if raw.get("schema_version") != 1 or raw.get("runtime") != "typescript":
             raise RuntimeOwnershipError("The selected configuration is not a copied TypeScript pilot")
         for directory in dirs:
@@ -275,7 +276,7 @@ class _GatewayControl:
 
 async def _supervise(
     profile: TypeScriptProfile, bundle: TypeScriptPackage, runtime: GatewayRuntime,
-    receipt: ProfileReceipt, executable: Path, startup: GatewayStartup | None,
+    receipt: ProfileReceipt, executable: Path, startup: RuntimeStartup | None,
     installation: FileLease, data: DataLease, owner: FileLease | None, owner_path: Path,
 ) -> int:
     message = _wheel_launch(bundle, health=receipt, protected=startup is not None)
@@ -381,7 +382,7 @@ async def _supervise(
 
 def run_packaged_gateway(
     profile: TypeScriptProfile, options: GatewayStartOptions,
-    *, startup: GatewayStartup | None = None,
+    *, startup: RuntimeStartup | None = None,
 ) -> int:
     from nanobot.update_profiles import record_gateway_profile
 

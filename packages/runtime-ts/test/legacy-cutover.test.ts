@@ -1,0 +1,290 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { WebSocket } from 'ws';
+
+const installed = process.env.NANOBOT_CUTOVER_PYTHON;
+
+test('installed Python and TypeScript share a fenced profile and retain new turns after rollback', {
+  skip: !installed && 'provide NANOBOT_CUTOVER_PYTHON from a Linux TypeScript wheel',
+  timeout: 360_000,
+}, async t => {
+  assert.ok(installed);
+  const account = await mkdtemp(join(tmpdir(), 'nanobot-legacy-cutover-'));
+  t.diagnostic('Private cutover fixture: ' + account);
+  const home = join(account, 'instance'), configDir = join(home, 'config'), workspace = join(home, 'workspace');
+  const configPath = join(configDir, 'config.json');
+  const children = new Set<ReturnType<typeof spawn>>();
+  const cleanup: string[][] = [];
+  const env = {
+    HOME: account, USERPROFILE: account, PATH: '', LANG: 'C.UTF-8', COLUMNS: '300',
+    HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1,localhost',
+  };
+  function run(args: string[]) {
+    const child = spawn(installed!, args, { cwd: account, env });
+    children.add(child);
+    let stdout = '', stderr = '';
+    child.stdout?.on('data', chunk => { stdout += chunk; });
+    child.stderr?.on('data', chunk => { stderr += chunk; });
+    const done = once(child, 'close').then(([status, signal]) => {
+      children.delete(child);
+      return { status, signal, stdout, stderr };
+    });
+    return { child, done };
+  }
+  async function dispatch(args: string[]) {
+    const result = await run(args).done;
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return result.stdout;
+  }
+  const cli = ['-m', 'nanobot'];
+  const cutover = (action: string, ...args: string[]) =>
+    [...cli, 'gateway', 'cutover', action, '--profile-home', home, ...args];
+  async function inspect() {
+    const result = await dispatch(cutover('inspect'));
+    return JSON.parse(result);
+  }
+  t.after(async () => {
+    for (const child of children) child.kill('SIGKILL');
+    for (const command of cleanup) await run(command).done;
+    if (process.env.NANOBOT_CUTOVER_KEEP !== '1') await rm(account, { recursive: true, force: true });
+  });
+
+  async function listen(port = 0) {
+    const server = createServer();
+    server.listen(port, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    return { server, port: address.port };
+  }
+  async function sparePort() {
+    const { server, port } = await listen();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    return port;
+  }
+  const { server, port: providerPort } = await listen();
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const requests: string[] = [];
+  server.on('request', (request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const parsed = JSON.parse(body);
+      const prompt = String(parsed.messages?.at(-1)?.content ?? '');
+      requests.push(prompt);
+      const content = prompt.includes('confirm this runtime handoff') ? 'ready' : 'reply to ' + prompt;
+      const base = { id: 'chatcmpl-cutover', created: 1, model: 'cutover-model' };
+      const usage = { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 };
+      if (parsed.stream) {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end('data: ' + JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] }) +
+          '\n\ndata: ' + JSON.stringify({ ...base, object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage }) + '\n\ndata: [DONE]\n\n');
+      } else {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ ...base, object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }], usage }));
+      }
+    });
+  });
+
+  const appPort = await sparePort(), operator = await sparePort();
+  for (const path of [home, configDir, join(configDir, 'sessions'), workspace, join(workspace, 'memory'), join(configDir, 'media')]) {
+    await mkdir(path, { mode: 0o700 });
+  }
+  const config = JSON.stringify({
+    agents: { defaults: { workspace, model: 'cutover-model', provider: 'openai', dream: { enabled: false },
+      langfuseEnabled: false, idleCompactAfterMinutes: 0 } },
+    gateway: { host: '127.0.0.1', port: operator, heartbeat: { enabled: false } },
+    providers: { openai: { apiBase: 'http://127.0.0.1:' + providerPort + '/v1', apiKey: 'fixture-key' } },
+    channels: { websocket: { enabled: true, host: '127.0.0.1', port: appPort, path: '/ws',
+      tokenIssueSecret: 'cutover-fixture-secret', websocketRequiresToken: true } },
+    tools: { file: { enable: false }, exec: { enable: false }, web: { enable: false }, cliApps: { enable: false } },
+    transcription: { enabled: false },
+  });
+  await writeFile(configPath, config, { mode: 0o600 });
+  const memory = join(workspace, 'memory', 'MEMORY.md'), attachment = join(configDir, 'media', 'fixture.txt');
+  await writeFile(memory, 'legacy memory\n', { mode: 0o600 });
+  await writeFile(attachment, 'legacy attachment\n', { mode: 0o600 });
+  const pythonGateway = [...cli, '--home', home, 'gateway'];
+  const stopPython = [...pythonGateway, 'stop', '--config', configPath];
+  cleanup.push(stopPython);
+  const timeout = async <T>(probe: () => Promise<T | undefined>): Promise<T> => {
+    for (let attempt = 0; attempt < 160; attempt++) {
+      const result = await probe();
+      if (result !== undefined) return result;
+      await delay(200);
+    }
+    assert.fail('local gateway did not reach its expected state');
+  };
+  async function active() {
+    await timeout(async () => {
+      try {
+        const result = await fetch('http://127.0.0.1:' + operator + '/health');
+        const body = await result.json();
+        return result.ok && body.ready === true && body.maintenance === false ? true : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+  }
+  const base = 'http://127.0.0.1:' + appPort;
+  async function bootstrap() {
+    const response = await fetch(base + '/webui/bootstrap', { headers: { Authorization: 'Bearer cutover-fixture-secret' } });
+    assert.equal(response.status, 200);
+    return await response.json();
+  }
+  async function turn(chat: string, content: string, attachmentText?: string) {
+    const session = await bootstrap();
+    const turnId = 'fixture:' + randomUUID();
+    const socket = new WebSocket('ws://127.0.0.1:' + appPort + session.ws_path + '?token=' + session.token);
+    try {
+      const ready = once(socket, 'message');
+      const completion = new Promise<void>((resolve, reject) => {
+        socket.on('error', reject);
+        socket.on('message', data => {
+          const frame = JSON.parse(data.toString());
+          if (frame.event === 'error') reject(new Error(JSON.stringify(frame)));
+          if (frame.event === 'turn_end' && frame.turn_id === turnId) resolve();
+        });
+      });
+      await once(socket, 'open');
+      const frame: Record<string, unknown> = { type: 'message', content, chat_id: chat, turn_id: turnId, webui: true };
+      if (attachmentText) {
+        const [data] = await ready;
+        const capability = JSON.parse(String(data)).upload;
+        const response = await fetch(base + capability.path, { method: 'POST', body: attachmentText,
+          headers: { Authorization: 'Bearer ' + capability.token, 'Content-Type': 'text/csv', 'X-Attachment-Name': 'legacy.csv' } });
+        assert.equal(response.status, 201);
+        frame.media = [{ reference: (await response.json()).reference, name: 'legacy.csv' }];
+      }
+      socket.send(JSON.stringify(frame));
+      await Promise.race([completion, delay(20_000, undefined, { ref: false }).then(() => assert.fail('model turn timed out'))]);
+    } finally {
+      socket.terminate();
+    }
+  }
+  async function thread(chat: string) {
+    const session = await bootstrap();
+    const response = await fetch(base + '/api/sessions/' + encodeURIComponent('websocket:' + chat) + '/webui-thread', {
+      headers: { Authorization: 'Bearer ' + session.api_token },
+    });
+    assert.equal(response.status, 200);
+    return JSON.stringify(await response.json());
+  }
+  async function expectAttachment(chat: string, text: string) {
+    const history = await thread(chat);
+    const events = JSON.parse(history).events as Array<{ media_urls?: Array<{ url: string }> }>;
+    const descriptor = events.flatMap(event => event.media_urls ?? []).find(item => item.url.startsWith('/api/media/'));
+    assert.ok(descriptor, history);
+    const response = await fetch(base + descriptor.url);
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), text);
+  }
+
+  await dispatch([...pythonGateway, '--runtime', 'python', '--background', '--config', configPath, '--port', String(operator)]);
+  await active();
+  const chat = randomUUID();
+  const legacyMediaChat = randomUUID(), legacyMediaText = 'column\nlegacy-record\n';
+  await turn(chat, 'original Python turn');
+  assert.match(await thread(chat), /reply to original Python turn/);
+  await turn(legacyMediaChat, 'original Python attachment turn', legacyMediaText);
+  await expectAttachment(legacyMediaChat, legacyMediaText);
+  const blockedWhileRunning = await run(cutover('begin', '--target', 'typescript', '--operator-port', String(operator))).done;
+  assert.notEqual(blockedWhileRunning.status, 0);
+  assert.match(blockedWhileRunning.stderr, /data is in use/);
+  await dispatch(stopPython);
+
+  const { server: occupied } = await listen(appPort);
+  t.after(() => occupied.close());
+  const killed = run(cutover('begin', '--target', 'typescript', '--operator-port', String(operator)));
+  const pending = await timeout(async () => {
+    const state = await inspect();
+    return state.job?.phase === 'prepared' ? state : undefined;
+  });
+  const manifest = pending.profile_manifest;
+  const stopTS = [...cli, 'gateway', 'stop', '--pilot-profile', manifest];
+  cleanup.unshift(stopTS);
+  const firstBackup = join(manifest, '..', 'jobs', pending.job.id, 'backup', 'receipt.json');
+  const originalSnapshot = await readFile(firstBackup, 'utf8');
+  assert.equal(killed.child.kill('SIGKILL'), true);
+  assert.equal((await killed.done).signal, 'SIGKILL');
+  const denied = await run([...pythonGateway, '--runtime', 'python', '--foreground', '--config', configPath]).done;
+  assert.match(denied.stderr, /reserved by an unfinished update/);
+  const unit = await dispatch([...pythonGateway, 'install-service', '--manager', 'systemd', '--dry-run',
+    '--config', configPath, '--port', String(operator)]);
+  const service = /^ExecStart=(.+)$/mu.exec(unit)?.[1].split(' ');
+  assert.ok(service);
+  assert.ok(service.includes('--runtime') && service.includes('python'));
+  const deniedService = await run(service.slice(1)).done;
+  assert.match(deniedService.stderr, /reserved by an unfinished update/);
+
+  const failedStartup = run(cutover('resume', '--park'));
+  const candidateLog = join(manifest, '..', 'logs', 'gateway.log');
+  await timeout(async () => {
+    const log = await readFile(candidateLog, 'utf8').catch(() => '');
+    return log.includes('EADDRINUSE') ? true : undefined;
+  });
+  failedStartup.child.kill('SIGKILL');
+  await failedStartup.done;
+  await run(stopTS).done;
+  await new Promise<void>((resolve, reject) => occupied.close(error => error ? reject(error) : resolve()));
+  const parked = JSON.parse(await dispatch(cutover('resume', '--park')));
+  assert.equal(parked.job.id, pending.job.id);
+  assert.equal(parked.job.phase, 'parked');
+  assert.equal((await fetch(base + '/health')).status, 503);
+  const rolledBack = JSON.parse(await dispatch(cutover('rollback')));
+  assert.equal(rolledBack.owner, 'python');
+  assert.equal(rolledBack.job.rollback, true);
+  assert.equal(await readFile(firstBackup, 'utf8'), originalSnapshot);
+  assert.match(await thread(chat), /reply to original Python turn/);
+  await expectAttachment(legacyMediaChat, legacyMediaText);
+  await dispatch(stopPython);
+
+  await dispatch(cutover('begin', '--target', 'typescript', '--operator-port', String(operator)));
+  const ts = JSON.parse(await dispatch(cutover('resume')));
+  assert.equal(ts.owner, 'typescript');
+  assert.equal(ts.job.phase, 'complete');
+  assert.deepEqual((await bootstrap()).terminal.webui.capabilities, ['webui.runtime-cutover.v1']);
+  assert.equal((await fetch(base + '/api/attachments', { method: 'POST' })).status, 501);
+  assert.match(await thread(chat), /reply to original Python turn/);
+  await expectAttachment(legacyMediaChat, legacyMediaText);
+  await turn(chat, 'TypeScript follow-up');
+  assert.match(await thread(chat), /reply to TypeScript follow-up/);
+  const alias = join(account, 'alternate-config.json');
+  await symlink(configPath, alias);
+  const sdk = await run(['-c', 'import sys; from nanobot import Nanobot; Nanobot.from_config(sys.argv[1])', alias]).done;
+  assert.match(sdk.stderr, /owned by the typescript runtime/);
+  const otherConfig = join(account, 'separate.json');
+  const nested = join(workspace, 'nested');
+  await writeFile(otherConfig, config.replace(workspace, nested), { mode: 0o600 });
+  const overlapping = await run([...cli, 'gateway', '--runtime', 'python', '--foreground',
+    '--config', otherConfig, '--workspace', nested]).done;
+  assert.match(overlapping.stderr, /owned by the typescript runtime/);
+  const parallelTS = await run([...cli, 'gateway', '--runtime', 'typescript', '--pilot-profile', manifest, '--foreground']).done;
+  assert.notEqual(parallelTS.status, 0);
+  await dispatch(stopTS);
+
+  const python = JSON.parse(await dispatch(cutover('rollback')));
+  assert.equal(python.owner, 'python');
+  assert.notEqual(python.job.id, ts.job.id);
+  const history = await thread(chat);
+  assert.match(history, /reply to original Python turn/);
+  assert.match(history, /reply to TypeScript follow-up/);
+  await expectAttachment(legacyMediaChat, legacyMediaText);
+  await turn(chat, 'Python after rollback');
+  assert.match(await thread(chat), /reply to Python after rollback/);
+  assert.equal(await readFile(configPath, 'utf8'), config);
+  assert.equal(await readFile(memory, 'utf8'), 'legacy memory\n');
+  assert.equal(await readFile(attachment, 'utf8'), 'legacy attachment\n');
+  assert.equal(requests.filter(prompt => prompt.startsWith('TypeScript follow-up')).length, 1);
+  const archives = await readdir(join(manifest, '..', 'jobs'));
+  assert.ok(archives.includes(ts.job.id) && archives.includes(python.job.id));
+  assert.ok((await readFile(join(manifest, '..', 'jobs', python.job.id, 'backup', 'receipt.json'))).length);
+});

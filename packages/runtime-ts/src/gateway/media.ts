@@ -39,10 +39,11 @@ export class GatewayMedia {
   readonly #tasks = new Map<Promise<unknown>, string | undefined>(); #closed = false;
   #track<T>(task: Promise<T>, key?: string): Promise<T> { this.#tasks.set(task, key); void task.finally(() => this.#tasks.delete(task)).catch(() => {}); return task; }
   private constructor(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { authorizeRead?: (path: string) => Promise<void>; now?: () => number; ttlSeconds?: number; localAttachments?: GatewayLocalAttachments }) { this.#authorizeRead = options.authorizeRead; this.#localAttachments = options.localAttachments; this.#root = root; this.#state = state; this.#defaults = { ...defaults }; this.#now = options.now ?? (() => performance.now() / 1000); this.#ttl = options.ttlSeconds ?? 300; if (!Number.isFinite(this.#ttl) || this.#ttl <= 0) throw new RangeError('invalid media URL lifetime'); }
-  static async create(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { authorizeRead?: (path: string) => Promise<void>; now?: () => number; ttlSeconds?: number; localAttachments?: GatewayLocalAttachments } = {}): Promise<GatewayMedia> {
+  static async create(root: string, state: SessionState, defaults: WorkspaceDefaults, options: { authorizeRead?: (path: string) => Promise<void>; now?: () => number; ttlSeconds?: number; localAttachments?: GatewayLocalAttachments; requireSettled?: boolean } = {}): Promise<GatewayMedia> {
     await mkdir(root, { recursive: true, mode: 0o700 }); const path = await realpath(root), journal = join(path, '.pending-media'); await mkdir(journal, { recursive: true, mode: 0o700 });
     let retainedFiles: Set<string> | undefined;
     let scanned = 0; for await (const marker of await opendir(journal)) {
+      if (options.requireSettled) throw new GatewayReadError(409, 'Resolve pending attachment recovery before shared cutover');
       if (++scanned > 4096) throw new Error('media journal exceeds capacity'); if (!marker.isFile() || !marker.name.endsWith('.json') || !idPattern.test(marker.name.slice(0, -5))) continue;
       const file = await open(join(journal, marker.name), 'r'); let raw: unknown;
       try { const bytes = Buffer.alloc(4097), read = await file.read(bytes, 0, bytes.length, 0); if (read.bytesRead > 4096) throw new Error('invalid media journal'); raw = JSON.parse(bytes.subarray(0, read.bytesRead).toString()); } finally { await file.close(); }

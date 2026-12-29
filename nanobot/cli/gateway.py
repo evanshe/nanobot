@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import typer
 from loguru import logger
@@ -60,6 +61,42 @@ def create_gateway_app(
         invoke_without_command=True,
         no_args_is_help=False,
     )
+
+    @gateway_app.command("cutover")
+    def cutover(  # pyright: ignore[reportUnusedFunction]
+        action: Literal["inspect", "begin", "resume", "rollback"] = typer.Argument(...),
+        profile_home: Path = typer.Option(..., "--profile-home", help="Dedicated, canonical profile home"),
+        target: Literal["python", "typescript"] | None = typer.Option(None, "--target"),
+        operator_port: int | None = typer.Option(None, "--operator-port", min=1, max=65535),
+        park: bool = typer.Option(False, "--park", help="Resume with the verified candidate still parked"),
+    ) -> None:
+        """Inspect or transfer the exclusive runtime owner of a private profile."""
+        from nanobot.runtime_cutover import (
+            begin_cutover,
+            inspect_cutover,
+            resume_cutover,
+            rollback_cutover,
+        )
+
+        if action == "begin" and (target is None or operator_port is None):
+            raise typer.BadParameter("Begin requires --target and --operator-port")
+        if action != "begin" and (target is not None or operator_port is not None):
+            raise typer.BadParameter("Only begin accepts --target and --operator-port")
+        if park and action != "resume":
+            raise typer.BadParameter("--park is available with resume")
+        try:
+            if action == "begin" and target is not None and operator_port is not None:
+                result = begin_cutover(profile_home, target, operator_port)
+            elif action == "resume":
+                result = resume_cutover(profile_home, park=park)
+            elif action == "rollback":
+                result = rollback_cutover(profile_home)
+            else:
+                result = inspect_cutover(profile_home)
+        except (ValueError, OSError) as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(1) from exc
+        typer.echo(json.dumps(result))
 
     def configure_logging(verbose: bool) -> None:
         if not verbose:
