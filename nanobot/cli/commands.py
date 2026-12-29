@@ -54,7 +54,11 @@ from nanobot.cli.webui_support import (  # noqa: E402
     _validate_gateway_startup,
 )
 from nanobot.config.paths import get_workspace_path  # noqa: E402
-from nanobot.config.runtime_owner import require_python_profile, require_python_storage  # noqa: E402
+from nanobot.config.runtime_owner import (  # noqa: E402
+    python_profile_write,
+    require_python_profile,
+    require_python_storage,
+)
 from nanobot.config.schema import Config  # noqa: E402
 from nanobot.utils.helpers import sanitize_surrogates as _sanitize_surrogates  # noqa: E402,F401
 from nanobot.utils.helpers import (  # noqa: E402
@@ -180,12 +184,12 @@ def onboard(
         require_python_storage(config_path, loaded.workspace_path, data_dir=loaded.runtime_data_dir)
         return loaded
 
-    loaded_config: Config | None = None
+    result_message = f"Config saved at {config_path}"
     if config_path.exists():
         if wizard:
             loaded_config = _apply_workspace_override(load_config(config_path))
         else:
-            should_refresh = non_interactive_refresh
+            overwrite = False
             if not non_interactive_refresh:
                 console.print(f"[yellow]Config already exists at {config_path}[/yellow]")
                 console.print(
@@ -194,27 +198,16 @@ def onboard(
                 console.print(
                     "  [bold]N[/bold] = refresh config, keeping existing values and adding new fields"
                 )
-                if typer.confirm("Overwrite?"):
-                    loaded_config = _apply_workspace_override(Config())
-                    save_config(loaded_config, config_path)
-                    console.print(f"[green]✓[/green] Config reset to defaults at {config_path}")
-                else:
-                    should_refresh = True
-
-            if should_refresh:
-                loaded_config = _apply_workspace_override(load_config(config_path))
-                save_config(loaded_config, config_path)
-                console.print(
-                    f"[green]✓[/green] Config refreshed at {config_path} (existing values preserved)"
-                )
+                overwrite = typer.confirm("Overwrite?")
+            loaded_config = _apply_workspace_override(Config() if overwrite else load_config(config_path))
+            result_message = (
+                f"Config reset to defaults at {config_path}" if overwrite
+                else f"Config refreshed at {config_path} (existing values preserved)"
+            )
     else:
         loaded_config = _apply_workspace_override(Config())
-        # In wizard mode, don't save yet - the wizard will handle saving if should_save=True
         if not wizard:
-            save_config(loaded_config, config_path)
-            console.print(f"[green]✓[/green] Created config at {config_path}")
-
-    assert loaded_config is not None
+            result_message = f"Created config at {config_path}"
 
     if wizard:
         from nanobot.cli.onboard import run_onboard
@@ -227,20 +220,19 @@ def onboard(
 
             loaded_config = result.config
             require_python_storage(config_path, loaded_config.workspace_path, data_dir=loaded_config.runtime_data_dir)
-            save_config(loaded_config, config_path)
-            console.print(f"[green]✓[/green] Config saved at {config_path}")
         except Exception as e:
             console.print(f"[red]✗[/red] Error during configuration: {e}")
             console.print("[yellow]Please run 'nanobot onboard' again to complete setup.[/yellow]")
             raise typer.Exit(1)
-    _onboard_plugins(config_path)
-
-    workspace_path = get_workspace_path(loaded_config.workspace_path)
-    if not workspace_path.exists():
-        workspace_path.mkdir(parents=True, exist_ok=True)
-        console.print(f"[green]✓[/green] Created workspace at {workspace_path}")
-
-    sync_workspace_templates(workspace_path)
+    with python_profile_write(config_path, loaded_config.workspace_path):
+        save_config(loaded_config, config_path)
+        console.print(f"[green]✓[/green] {result_message}")
+        _onboard_plugins(config_path)
+        workspace_path = get_workspace_path(loaded_config.workspace_path)
+        if not workspace_path.exists():
+            workspace_path.mkdir(parents=True, exist_ok=True)
+            console.print(f"[green]✓[/green] Created workspace at {workspace_path}")
+        sync_workspace_templates(workspace_path)
 
     webui_cmd = "nanobot webui"
     if explicit_config:
@@ -341,6 +333,7 @@ def trigger(
             raise typer.Exit(1) from exc
         return
 
+    from nanobot.config.loader import get_config_path
     from nanobot.triggers.local_store import (
         LocalTriggerStore,
         TriggerDisabledError,
@@ -350,9 +343,9 @@ def trigger(
 
     runtime_config = _load_runtime_config(config, workspace)
     content = _read_trigger_cli_message(message)
-    store = LocalTriggerStore(runtime_config.workspace_path)
     try:
-        delivery = store.enqueue(trigger_id, content)
+        with python_profile_write(get_config_path(), runtime_config.workspace_path):
+            delivery = LocalTriggerStore(runtime_config.workspace_path).enqueue(trigger_id, content)
     except (TriggerNotFoundError, TriggerDisabledError) as exc:
         console.print(f"[red]Error: {exc}[/red]")
         raise typer.Exit(1) from exc
@@ -427,7 +420,7 @@ def channels_login(
     from nanobot.bus.queue import MessageBus
     from nanobot.channels.registry import discover_all
 
-    _, loaded = _load_inspection_config(config=config)
+    config_path, loaded = _load_inspection_config(config=config)
     channel_cfg: Any = getattr(loaded.channels, channel_name, None) or {}
 
     all_channels = discover_all()
@@ -439,9 +432,9 @@ def channels_login(
     console.print(f"{__logo__} {all_channels[channel_name].display_name} Login\n")
 
     channel_factory = all_channels[channel_name]
-    channel = channel_factory(channel_cfg, bus=MessageBus())
-
-    success = asyncio.run(channel.login(force=force))
+    with python_profile_write(config_path, loaded.workspace_path):
+        channel = channel_factory(channel_cfg, bus=MessageBus())
+        success = asyncio.run(channel.login(force=force))
 
     if not success:
         raise typer.Exit(1)
@@ -486,12 +479,12 @@ def plugins_enable(
     _set_nanobot_logs(logs)
 
     try:
-        require_python_profile(resolved_config_path)
-        payload = feature_support.enable_optional_feature(
-            name,
-            config_path=resolved_config_path,
-            runner=feature_support.run_install_command,
-        )
+        with python_profile_write(resolved_config_path):
+            payload = feature_support.enable_optional_feature(
+                name,
+                config_path=resolved_config_path,
+                runner=feature_support.run_install_command,
+            )
     except (feature_support.OptionalFeatureError, ValueError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc
@@ -514,8 +507,8 @@ def plugins_disable(
     resolved_config_path = resolved_config_path or get_config_path()
 
     try:
-        require_python_profile(resolved_config_path)
-        payload = feature_support.disable_optional_feature(name, config_path=resolved_config_path)
+        with python_profile_write(resolved_config_path):
+            payload = feature_support.disable_optional_feature(name, config_path=resolved_config_path)
     except (feature_support.OptionalFeatureError, ValueError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(1) from exc

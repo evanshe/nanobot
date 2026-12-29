@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import stat
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import cast
 
@@ -68,6 +70,24 @@ def require_python_storage(
         home=home or get_home_path(), data_dir=data_dir or config.expanduser().resolve().parent,
         config=config, workspace=workspace,
     ))
+
+
+@contextmanager
+def python_profile_write(config: Path, workspace: Path | None = None) -> Generator[None]:
+    """Guard a standalone Python command before its first profile mutation."""
+    from nanobot.config.home import get_home_path
+    from nanobot.data_access import data_access, profile_data_paths
+
+    selected = config.expanduser().resolve()
+    if workspace is None:
+        require_python_profile(config)
+        paths = (selected, selected.parent / "auth")
+    else:
+        require_python_storage(config, workspace)
+        paths = profile_data_paths(home=get_home_path(), data_dir=selected.parent,
+                                   config=selected, workspace=workspace)
+    with data_access(paths):
+        yield
 
 
 def _tool_receipt(config: Path) -> Path:

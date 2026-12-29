@@ -515,7 +515,8 @@ def data_access(paths: Iterable[str | Path], *, updating: bool = False,
                     continue
                 expected = owner.active
                 if owner.job_id is not None:
-                    if grant is None or grant.job_id != owner.job_id or canonical != owner.roots or owner.candidate is None:
+                    if (grant is None or grant.job_id != owner.job_id or not _covered(canonical, owner.roots)
+                            or owner.candidate is None):
                         raise InstallationBusyError("Runtime ownership handoff is unfinished; resume its saved job")
                     expected = owner.candidate
                 if runtime != expected:

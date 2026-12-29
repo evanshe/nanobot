@@ -88,9 +88,22 @@ class Nanobot:
         *,
         config: Config | None = None,
         mcp_provider: MCPProvider | None = None,
+        _profile_access: ExitStack | None = None,
     ) -> None:
         require_python_workspace(loop.workspace)
-        self._profile_access = ExitStack()
+        if _profile_access is None:
+            from nanobot.config.home import get_home_path
+            from nanobot.config.loader import get_config_path
+            from nanobot.data_access import data_access, profile_data_paths
+
+            selected = get_config_path()
+            require_python_storage(selected, loop.workspace)
+            roots = profile_data_paths(home=get_home_path(), data_dir=selected.parent,
+                                       config=selected, workspace=loop.workspace)
+            with ExitStack() as access:
+                access.enter_context(data_access((*roots, loop.sessions.sessions_dir.absolute())))
+                _profile_access = access.pop_all()
+        self._profile_access = _profile_access
         self._lifecycle = SDKLifecycle()
         self._close_task: asyncio.Task[None] | None = None
         self._loop = loop
@@ -171,7 +184,7 @@ class Nanobot:
                 builtin_assembly=install_goal,
             )
             record_python_tool_requirements(selected, loop.python_tool_entry_points)
-            bot = cls(loop, config=config, mcp_provider=mcp_provider)
+            bot = cls(loop, config=config, mcp_provider=mcp_provider, _profile_access=access)
             bot._profile_access = access.pop_all()
             return bot
 

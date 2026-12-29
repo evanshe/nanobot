@@ -98,6 +98,7 @@ def webui(
     """Prepare the local WebUI, start the gateway, and open the browser workbench."""
     from nanobot.config.loader import resolve_config_env_vars, save_config
     from nanobot.config.runtime_owner import (
+        python_profile_write,
         require_python_profile,
         require_python_storage,
         require_python_tool_dependencies,
@@ -185,12 +186,10 @@ def webui(
         console.print(f"[red]Error: invalid WebUI channel config: {exc}[/red]")
         raise typer.Exit(1) from exc
 
-    if created_config or provider_error or changed_webui or workspace:
-        save_config(setup_config, config_path)
-
-    workspace_path = get_workspace_path(setup_config.workspace_path)
-    workspace_path.mkdir(parents=True, exist_ok=True)
-    sync_workspace_templates(workspace_path, silent=True)
+    with python_profile_write(config_path, setup_config.workspace_path):
+        if created_config or provider_error or changed_webui or workspace:
+            save_config(setup_config, config_path)
+        sync_workspace_templates(get_workspace_path(setup_config.workspace_path), silent=True)
 
     runtime_config = resolved_webui_config
     effective_gateway_port = gateway_port if gateway_port is not None else runtime_config.gateway.port

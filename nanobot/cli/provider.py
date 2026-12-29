@@ -163,6 +163,9 @@ def provider_login(
     config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
 ):
     """Authenticate with an OAuth provider."""
+    from nanobot.config.loader import get_config_path
+    from nanobot.config.runtime_owner import python_profile_write
+
     spec = _resolve_oauth_provider(provider)
 
     handler = _LOGIN_HANDLERS.get(spec.name)
@@ -177,10 +180,11 @@ def provider_login(
         set_config_path(resolved_config_path)
         console.print(f"[dim]Using config: {resolved_config_path}[/dim]")
 
-    console.print(f"{__logo__} OAuth Login - {spec.label}\n")
-    handler()
-    if set_main or model:
-        _set_oauth_provider_as_main(spec.name, model=model, config_path=config)
+    with python_profile_write(get_config_path()):
+        console.print(f"{__logo__} OAuth Login - {spec.label}\n")
+        handler()
+        if set_main or model:
+            _set_oauth_provider_as_main(spec.name, model=model, config_path=config)
 
 
 @provider_app.command("logout")
@@ -192,6 +196,9 @@ def provider_logout(
     config: str | None = typer.Option(None, "--config", "-c", help="Path to config file"),
 ):
     """Log out from an OAuth provider."""
+    from nanobot.config.loader import get_config_path
+    from nanobot.config.runtime_owner import python_profile_write
+
     spec = _resolve_oauth_provider(provider)
 
     handler = _LOGOUT_HANDLERS.get(spec.name)
@@ -206,8 +213,9 @@ def provider_logout(
         set_config_path(resolved_config_path)
         console.print(f"[dim]Using config: {resolved_config_path}[/dim]")
 
-    console.print(f"{__logo__} OAuth Logout - {spec.label}\n")
-    handler()
+    with python_profile_write(get_config_path()):
+        console.print(f"{__logo__} OAuth Logout - {spec.label}\n")
+        handler()
 
 
 def _login_openai_codex() -> None:

@@ -122,6 +122,33 @@ def test_managed_owner_survives_coordinator_exit_and_excludes_overlapping_proces
         pass
 
 
+def test_python_commands_and_sdk_refuse_reserved_data_before_initialization(private_home, tmp_path):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    workspace = profile / "workspace"
+    config = profile / "config.json"
+    original = json.dumps({"agents": {"defaults": {"workspace": str(workspace)}}})
+    config.write_text(original, encoding="utf-8")
+    job_id = str(uuid4())
+    with data_access([profile], updating=True, job_id=job_id) as lease:
+        lease.reserve()
+        lease.stage_runtime_owner("python", "typescript")
+
+    cli = [sys.executable, "-m", "nanobot", "--home", str(profile)]
+    for command in (
+        [*cli, "onboard", "--refresh", "--config", str(config)],
+        [*cli, "trigger", "test-id", "message", "--config", str(config)],
+        [*cli, "gateway", "--runtime", "python", "--foreground", "--config", str(config)],
+        [sys.executable, "-c", "import sys; from nanobot import Nanobot; Nanobot.from_config(sys.argv[1])",
+         str(config)],
+    ):
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        assert result.returncode != 0, result.stdout
+        assert "reserved by an unfinished update" in result.stderr, result.stderr
+        assert config.read_text(encoding="utf-8") == original
+        assert not workspace.exists() and not (profile / "sessions").exists()
+
+
 @pytest.mark.parametrize("held_parent", [False, True])
 def test_overlapping_roots_block_but_siblings_remain_usable(private_home, tmp_path, held_parent):
     parent = tmp_path / "sessions"
